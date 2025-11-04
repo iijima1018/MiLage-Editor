@@ -1,4 +1,42 @@
-import React, { useState, useEffect, useCallback } from 'react';
+// ==================== SlideThumbnails（ダミー実装） ====================
+const SlideThumbnails = ({ slides, currentSlideIndex, onSlideSelect, onDragStart, onDragOver, onDrop, onContextMenu, height }) => {
+  return (
+    <div className="w-full bg-gray-100 border-t border-gray-300 flex overflow-x-auto" style={{ height: height || 100 }}>
+      {slides && slides.length > 0 ? (
+        slides.map((slide, idx) => (
+          <div
+            key={idx}
+            className={`flex flex-col items-center justify-center px-2 py-1 cursor-pointer ${currentSlideIndex === idx ? 'bg-blue-200 border-blue-500 border-b-4' : ''}`}
+            onClick={() => onSlideSelect && onSlideSelect(idx)}
+            draggable
+            onDragStart={e => onDragStart && onDragStart(e, idx)}
+            onDragOver={onDragOver}
+            onDrop={e => onDrop && onDrop(e, idx)}
+            onContextMenu={e => onContextMenu && onContextMenu(e, idx)}
+            style={{ minWidth: 80, minHeight: 60, margin: 4, border: '1px solid #ccc', borderRadius: 4, background: '#fff' }}
+          >
+            <div className="text-xs text-gray-600">{`#${idx + 1}`}</div>
+            <div className="w-16 h-8 bg-gray-200 rounded mt-1 flex items-center justify-center text-xs text-gray-400">サムネイル</div>
+          </div>
+        ))
+      ) : (
+        <div className="text-gray-400 p-4">スライドなし</div>
+      )}
+    </div>
+  );
+};
+// ==================== UnifiedSemanticEditor（ダミー実装） ====================
+const UnifiedSemanticEditor = ({ slides, currentSlideIndex, semanticData, onSemanticChange, markdown, selectedSemanticRow, setSelectedSemanticRow, onRowHover, setHighlightedMetaAreas, metaCognitionAreaCount }) => {
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center text-gray-500">
+      <div>UnifiedSemanticEditor（ダミー）</div>
+      <div>スライド数: {slides?.length ?? 0}</div>
+      <div>現在のスライド: {currentSlideIndex + 1}</div>
+      <div>セマンティックデータ件数: {Object.values(semanticData || {}).flat().length}</div>
+    </div>
+  );
+};
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 // ==================== 行番号付きテキストエリア（ダミー） ====================
 const LineNumberTextarea = ({ value, onChange, textareaRef, placeholder, highlightedLines, onContextMenu }) => (
   <textarea
@@ -69,34 +107,32 @@ function calculateSlideStartLine(slideIndex: number, markdown: string): number {
   return line;
 }
 
+// 行選択時にメタ認知知識の領域をハイライトする処理
+const handleSelectRow = (row: any, isSelected: boolean, setSelectedSemanticRow: any, setHighlightedMetaAreas: any) => {
+  setSelectedSemanticRow(isSelected ? null : row.globalIndex);
+  // メタ認知知識が不使用以外ならハイライト
+  if (!isSelected && row.metacognition && row.metacognition.trim() !== '') {
+    // 領域番号（カンマ区切り）を配列に変換し、1始まり→0始まりに
+    const areaNums = row.metacognition.split(',').map((v: string) => parseInt(v)).filter((n: number) => !isNaN(n)).map((n: number) => n - 1);
+    if (setHighlightedMetaAreas) setHighlightedMetaAreas(areaNums);
+  } else if (!isSelected && setHighlightedMetaAreas) {
+    setHighlightedMetaAreas([]);
+  }
+  // チェックを外したときはハイライト解除
+  if (isSelected && setHighlightedMetaAreas) {
+    setHighlightedMetaAreas([]);
+  }
+};
+
+// 行の背景色を決定する関数
+const getRowBgColor = (row: any, globalIndex: any, isSelected: any, isHovered: any, styles: any) => {
+  if (isSelected) return styles.semantic.selected;
+  if (isHovered) return styles.semantic.hovered;
+  const visibility = row.visibility || 'explicit';
+  return visibility === 'implicit' ? styles.semantic.implicit : styles.semantic.explicit;
+};
+
 function findTextPosition(lines: string[], text: string): number {
-
-  // 行選択時にメタ認知知識の領域をハイライトする処理
-  const handleSelectRow = (row: any, isSelected: boolean) => {
-    setSelectedSemanticRow(isSelected ? null : row.globalIndex);
-    // メタ認知知識が不使用以外ならハイライト
-    if (!isSelected && row.metacognition && row.metacognition.trim() !== '') {
-      // 領域番号（カンマ区切り）を配列に変換し、1始まり→0始まりに
-      const areaNums = row.metacognition.split(',').map((v: string) => parseInt(v)).filter((n: number) => !isNaN(n)).map((n: number) => n - 1);
-      if (setHighlightedMetaAreas) setHighlightedMetaAreas(areaNums);
-    } else if (!isSelected && setHighlightedMetaAreas) {
-      setHighlightedMetaAreas([]);
-    }
-    // チェックを外したときはハイライト解除
-    if (isSelected && setHighlightedMetaAreas) {
-      setHighlightedMetaAreas([]);
-    }
-
-
-  // 行の背景色を決定する関数
-  const getRowBgColor = (row: any, globalIndex: any, isSelected: any, isHovered: any) => {
-    if (isSelected) return styles.semantic.selected;
-    if (isHovered) return styles.semantic.hovered;
-    const visibility = row.visibility || 'explicit';
-    return visibility === 'implicit' ? styles.semantic.implicit : styles.semantic.explicit;
-
-
-  // allSemanticData: semanticDataが配列ならそのまま、オブジェクトなら全スライド分をまとめて配列化
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].includes(text.substring(0, 10))) return i;
   }
@@ -126,6 +162,7 @@ function findTextPosition(lines: string[], text: string): number {
       setIsLoading(false);
     }
 
+  };
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -163,58 +200,7 @@ function findTextPosition(lines: string[], text: string): number {
       reader.readAsText(file);
     }
 
-  return (
-    <div className="w-full h-full flex items-center justify-center">
-      <div className="w-full max-w-2xl">
-        <input
-          type="file"
-          ref={fileInputRef}
-          onChange={handleFileUpload}
-          accept=".xml"
-          className="hidden"
-        />
-        
-        <div
-          className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-blue-400 transition-colors cursor-pointer"
-          onClick={() => fileInputRef.current?.click()}
-          onDragOver={handleDragOver}
-          onDrop={handleDrop}
-        >
-          {isLoading ? (
-            <div className="flex flex-col items-center gap-4">
-              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
-              <p className="text-gray-600">ファイルを読み込み中...</p>
-            </div>
-          ) : fileName ? (
-            <div className="flex flex-col items-center gap-4">
-              <Type className="w-12 h-12 text-green-500" />
-              <p className="text-gray-700 font-medium">{fileName}</p>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  fileInputRef.current?.click();
-                }}
-                className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 transition"
-              >
-                別のファイルを選択
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-4">
-              <Upload className="w-12 h-12 text-gray-400" />
-              <div>
-                <p className="text-gray-600 mb-2">XMLファイルをドロップまたはクリックして選択</p>
-                <p className="text-sm text-gray-400">対応形式: .xml</p>
-              </div>
-              <button className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 transition">
-                ファイルを選択
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+// 不要なreturn(JSX)部分を削除し、関数のスコープを正しく閉じる
   return (
     <div className="w-full h-full flex items-center justify-center">
       <div className="w-full max-w-2xl">
@@ -329,6 +315,8 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
     </div>
   </div>
   );
+
+};
 
 // ==================== メタ認知知識パネル ====================
 const MetaCognitionPanel = ({ highlightedIndices }: { highlightedIndices: number[] }) => {
