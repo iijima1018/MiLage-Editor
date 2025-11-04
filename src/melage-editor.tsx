@@ -1,143 +1,1369 @@
-// ==================== SlideThumbnails（ダミー実装） ====================
-const SlideThumbnails = ({ slides, currentSlideIndex, onSlideSelect, onDragStart, onDragOver, onDrop, onContextMenu, height }) => {
-  return (
-    <div className="w-full bg-gray-100 border-t border-gray-300 flex overflow-x-auto" style={{ height: height || 100 }}>
-      {slides && slides.length > 0 ? (
-        slides.map((slide, idx) => (
-          <div
-            key={idx}
-            className={`flex flex-col items-center justify-center px-2 py-1 cursor-pointer ${currentSlideIndex === idx ? 'bg-blue-200 border-blue-500 border-b-4' : ''}`}
-            onClick={() => onSlideSelect && onSlideSelect(idx)}
-            draggable
-            onDragStart={e => onDragStart && onDragStart(e, idx)}
-            onDragOver={onDragOver}
-            onDrop={e => onDrop && onDrop(e, idx)}
-            onContextMenu={e => onContextMenu && onContextMenu(e, idx)}
-            style={{ minWidth: 80, minHeight: 60, margin: 4, border: '1px solid #ccc', borderRadius: 4, background: '#fff' }}
-          >
-            <div className="text-xs text-gray-600">{`#${idx + 1}`}</div>
-            <div className="w-16 h-8 bg-gray-200 rounded mt-1 flex items-center justify-center text-xs text-gray-400">サムネイル</div>
-          </div>
-        ))
-      ) : (
-        <div className="text-gray-400 p-4">スライドなし</div>
-      )}
-    </div>
-  );
-};
-// ==================== UnifiedSemanticEditor（ダミー実装） ====================
-const UnifiedSemanticEditor = ({ slides, currentSlideIndex, semanticData, onSemanticChange, markdown, selectedSemanticRow, setSelectedSemanticRow, onRowHover, setHighlightedMetaAreas, metaCognitionAreaCount }) => {
-  return (
-    <div className="w-full h-full flex flex-col items-center justify-center text-gray-500">
-      <div>UnifiedSemanticEditor（ダミー）</div>
-      <div>スライド数: {slides?.length ?? 0}</div>
-      <div>現在のスライド: {currentSlideIndex + 1}</div>
-      <div>セマンティックデータ件数: {Object.values(semanticData || {}).flat().length}</div>
-    </div>
-  );
-};
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-// ==================== 行番号付きテキストエリア（ダミー） ====================
-const LineNumberTextarea = ({ value, onChange, textareaRef, placeholder, highlightedLines, onContextMenu }) => (
-  <textarea
-    ref={textareaRef}
-    value={value}
-    onChange={onChange}
-    placeholder={placeholder}
-    onContextMenu={onContextMenu}
-    className="w-full h-40 border border-gray-300 rounded p-2 font-mono text-sm"
-    style={{ resize: 'vertical', minHeight: 80 }}
-  />
-);
-// ==================== Divider（ダミー） ====================
-const Divider = ({ orientation, onResize, style }) => (
-  <div
-    className={
-      orientation === 'vertical'
-        ? 'w-2 cursor-col-resize bg-gray-200 hover:bg-blue-200 transition-colors'
-        : 'h-2 cursor-row-resize bg-gray-200 hover:bg-blue-200 transition-colors'
-    }
-    style={style}
-    onMouseDown={() => {}}
-  />
-);
-// ==================== スライドプレビューコンポーネント（ダミー） ====================
-const SlidePreview = ({ currentSlideIndex, slides, onPrevSlide, onNextSlide, onSlideMouseOver, onSlideMouseOut }) => (
-  <div className="w-full flex flex-col items-center justify-center">
-    <div className="flex items-center mb-2">
-      <button onClick={onPrevSlide} className="px-2 py-1 bg-gray-200 rounded mr-2">前へ</button>
-      <span className="text-sm">{currentSlideIndex + 1} / {slides.length}</span>
-      <button onClick={onNextSlide} className="px-2 py-1 bg-gray-200 rounded ml-2">次へ</button>
-    </div>
-    <div className="w-full text-center text-gray-500 text-xs">スライドプレビュー（ダミー）</div>
-	</div>
-);
-// ==================== ツールバーコンポーネント（ダミー） ====================
-const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide }) => (
-  <div className="w-full h-10 bg-gray-200 flex items-center px-2 gap-2 border-b border-gray-300">
-    <button className="px-2 py-1 bg-blue-500 text-white rounded" onClick={() => onInsert && onInsert('サンプルテキスト')}>挿入</button>
-    <button className="px-2 py-1 bg-green-500 text-white rounded" onClick={() => onFormat && onFormat()}>整形</button>
-    <button className="px-2 py-1 bg-gray-500 text-white rounded" onClick={() => onExportSlide && onExportSlide()}>PNG出力</button>
-    <span className="ml-4 text-sm">スライド: {currentSlide + 1}</span>
-    <button className="ml-2 px-2 py-1 bg-gray-400 text-white rounded" onClick={() => onSlideAction && onSlideAction('add')}>スライド追加</button>
-  </div>
-);
-// ==================== ヘッダーコンポーネント（ダミー） ====================
-const Header = () => (
-  <div className="w-full h-12 bg-blue-700 text-white flex items-center px-4 text-lg font-bold shadow">
-    MeLAGE Editor
-  </div>
-);
-// --- ダミー関数: Markdownパース・行番号計算・テキスト位置検索 ---
-function parseMarkdown(markdown: string): any[] {
-  // スライド区切り（---）で分割し、各スライドのcontentとhtmlを返す
-  return markdown.split('---').map((content, i) => ({
-    content,
-    html: `<div>${content.replace(/\n/g, '<br/>')}</div>`
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { 
+  ChevronLeft, 
+  ChevronRight, 
+  Plus, 
+  Trash2, 
+  Copy, 
+  Move, 
+  Type, 
+  Image, 
+  List, 
+  Bold, 
+  Italic, 
+  Underline,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Palette,
+  Settings,
+  Play,
+  Save,
+  Download,
+  Upload,
+  Search,
+  ZoomIn,
+  ZoomOut,
+  Pause
+} from 'lucide-react';
+
+// ==================== ユーティリティ関数 ====================
+
+// マークダウンをパースしてスライドに変換する関数
+const parseMarkdown = (markdown: any) => {
+  return markdown.split('---').map((slideContent: any, index: any) => ({
+    id: index,
+    content: slideContent.trim(),
+    html: `<div class="slide-content h-full">
+      ${slideContent
+        .trim()
+        .replace(/^# (.+)$/gm, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>')
+        .replace(/^## (.+)$/gm, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>')
+        .replace(/^### (.+)$/gm, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>')
+        .replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
+        .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>')
+        .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>')
+        .replace(/\n\n/g, '<br/><br/>')
+      }
+    </div>`
   }));
-}
+};
+// スライドの開始行を計算
+const calculateSlideStartLine = (slideIndex: any, markdown: any) => {
+  const slideMarkdowns = markdown.split('---');
+  return slideMarkdowns
+    .slice(0, slideIndex)
+  .reduce((acc: any, slide: any) => acc + slide.split('\n').length + 1, 0);
+};
 
-function calculateSlideStartLine(slideIndex: number, markdown: string): number {
-  // 各スライドの開始行番号を返す（0始まり）
-  const slides = markdown.split('---');
-  let line = 0;
-  for (let i = 0; i < slideIndex; i++) {
-    line += slides[i].split('\n').length;
-  }
-  return line;
-}
+// テキスト内容の新しい位置を検索
+const findTextPosition = (lines: any, textContent: any) => {
+  const searchLines = textContent.split('\n');
+  const firstLine = searchLines[0]?.trim();
+  
+  if (!firstLine) return -1;
+  
+  // 完全一致を最初に試す
+  const exactMatchIndex = lines.findIndex((_: any, i: any) => {
+    if (i > lines.length - searchLines.length) return false;
+    return searchLines.every((searchLine: any, j: any) => 
+      lines[i + j]?.trim() === searchLine?.trim()
+    );
+  });
+  
+  if (exactMatchIndex !== -1) return exactMatchIndex;
+  
+  // 部分一致で検索
+  return lines.findIndex((line: any) => 
+    line.includes(firstLine) || firstLine.includes(line.trim())
+  );
+};
 
-// 行選択時にメタ認知知識の領域をハイライトする処理
-const handleSelectRow = (row: any, isSelected: boolean, setSelectedSemanticRow: any, setHighlightedMetaAreas: any) => {
-  setSelectedSemanticRow(isSelected ? null : row.globalIndex);
-  // メタ認知知識が不使用以外ならハイライト
-  if (!isSelected && row.metacognition && row.metacognition.trim() !== '') {
-    // 領域番号（カンマ区切り）を配列に変換し、1始まり→0始まりに
-    const areaNums = row.metacognition.split(',').map((v: string) => parseInt(v)).filter((n: number) => !isNaN(n)).map((n: number) => n - 1);
-    if (setHighlightedMetaAreas) setHighlightedMetaAreas(areaNums);
-  } else if (!isSelected && setHighlightedMetaAreas) {
-    setHighlightedMetaAreas([]);
-  }
-  // チェックを外したときはハイライト解除
-  if (isSelected && setHighlightedMetaAreas) {
-    setHighlightedMetaAreas([]);
+// ==================== スタイル定数 ====================
+
+const styles = {
+  button: {
+    base: "p-2 hover:bg-gray-100 rounded tooltip",
+    primary: "bg-green-50 hover:bg-green-100",
+    danger: "text-red-600 hover:bg-red-50"
+  },
+  panel: {
+    divider: "border-r border-gray-200 pr-3"
+  },
+  slide: {
+    thumbnail: "relative flex-shrink-0 border rounded-lg bg-white shadow p-2 w-32 h-24 cursor-pointer overflow-hidden transition-all hover:shadow-md",
+    selected: "border-blue-500 ring-2 ring-blue-300",
+    notSelected: "border-gray-300"
+  },
+  semantic: {
+    rowBase: "transition-colors",
+    selected: "bg-yellow-200 hover:bg-yellow-300 border-2 border-yellow-600",
+    hovered: "bg-pink-100 bg-opacity-50",
+    implicit: "bg-cyan-100 hover:bg-cyan-200",
+    explicit: "bg-green-100 hover:bg-green-200",
+    currentSlide: "bg-blue-50 hover:bg-blue-100"
   }
 };
 
-// 行の背景色を決定する関数
-const getRowBgColor = (row: any, globalIndex: any, isSelected: any, isHovered: any, styles: any) => {
-  if (isSelected) return styles.semantic.selected;
-  if (isHovered) return styles.semantic.hovered;
-  const visibility = row.visibility || 'explicit';
-  return visibility === 'implicit' ? styles.semantic.implicit : styles.semantic.explicit;
+// ==================== 初期データ ====================
+const initialMarkdown = `# メタ認知知識の3つの構成要素
+- (a) いつ考えるのが有効か: 何を考えるときに
+- (b) 何を考えるのが有効か: 具体的な思考内容
+- (c) なぜそれを考えるのが有効か: 思考の有効性・合目的性
+
+これらをメタ認知知識を表すオントロジーの構成素として定義`;
+
+// ==================== コンポーネント ====================
+
+// ==================== ヘッダーコンポーネント ====================
+
+const Header = () => (
+  <div className="flex flex-row h-12 bg-gray-800 text-white p-3">
+    <h1 className="text-xl font-bold">セマンティクスアウェア教材エディタ</h1>
+  </div>
+);
+
+// ==================== リサイザーコンポーネント ====================
+const Divider = ({ orientation, onResize }: any) => {
+  const dividerRef = useRef(null);
+  const isHorizontal = orientation === 'horizontal';
+  const isDragging = useRef(false);
+  const startPos = useRef(0);
+  const lastDelta = useRef(0);
+
+  const handleMouseDown = useCallback((e: any) => {
+    isDragging.current = true;
+    startPos.current = isHorizontal ? e.clientY : e.clientX;
+    lastDelta.current = 0;
+    document.body.style.cursor = isHorizontal ? 'row-resize' : 'col-resize';
+    document.body.style.userSelect = 'none';
+    
+  const handleMouseMove = (e: any) => {
+      if (!isDragging.current) return;
+      const currentPos = isHorizontal ? e.clientY : e.clientX;
+      const delta = currentPos - startPos.current;
+      const incrementalDelta = delta - lastDelta.current;
+      lastDelta.current = delta;
+      
+      if (typeof onResize === 'function') {
+        onResize(incrementalDelta);
+      }
+    };
+
+    const handleMouseUp = () => {
+      isDragging.current = false;
+      document.body.style.cursor = 'default';
+      document.body.style.userSelect = 'auto';
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    e.preventDefault();
+  }, [isHorizontal, onResize]);
+
+  const dividerClass = isHorizontal 
+    ? 'cursor-row-resize h-3 w-full bg-gray-200 hover:bg-gray-300 transition-colors'
+    : 'cursor-col-resize w-3 h-full bg-gray-200 hover:bg-gray-300 transition-colors';
+  
+  const indicatorClass = isHorizontal ? 'w-12 h-1' : 'h-12 w-1';
+
+  return (
+    <div 
+      ref={dividerRef}
+      className={`flex items-center justify-center ${dividerClass}`}
+      onMouseDown={handleMouseDown}
+    >
+      <div className={`${indicatorClass} bg-gray-400`}></div>
+    </div>
+  );
 };
 
-function findTextPosition(lines: string[], text: string): number {
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].includes(text.substring(0, 10))) return i;
+// ==================== 行番号付きテキストエリアコンポーネント ====================
+const LineNumberTextarea = ({ value, onChange, textareaRef, className, placeholder, highlightedLines = [], onContextMenu }: any) => {
+  const lineNumbersRef = useRef(null);
+  const containerRef = useRef(null);
+  
+  const lineCount = useMemo(() => value.split('\n').length, [value]);
+  
+  const handleScroll = useCallback((e: any) => {
+    if (lineNumbersRef.current) {
+  (lineNumbersRef.current as any).scrollTop = e.target.scrollTop;
+    }
+  }, []);
+  
+  const lineNumbers = useMemo(() => 
+  Array.from({ length: lineCount }, (_: any, i: any) => {
+      const isHighlighted = highlightedLines.includes(i);
+      return (
+        <div 
+          key={i} 
+          className={`text-right select-none leading-5 text-sm ${
+            isHighlighted ? 'bg-yellow-300 text-gray-800' : 'text-gray-500'
+          }`}
+        >
+          {i + 1}
+        </div>
+      );
+    }), [lineCount, highlightedLines]);
+  
+  const highlightedBackground = useMemo(() => {
+    if (highlightedLines.length === 0) return null;
+    
+    const lines = value.split('\n');
+    return (
+      <div 
+        className="absolute top-0 left-0 pointer-events-none font-mono text-sm leading-5"
+        style={{ 
+          fontSize: '14px',
+          lineHeight: '20px',
+          padding: '16px 8px 16px 16px',
+          zIndex: 1
+        }}
+      >
+  {lines.map((line: any, index: any) => (
+          <div 
+            key={index}
+            className={highlightedLines.includes(index) ? 'bg-yellow-300' : ''}
+            style={{ minHeight: '20px' }}
+          >
+            {highlightedLines.includes(index) ? line : ''}
+          </div>
+        ))}
+      </div>
+    );
+  }, [value, highlightedLines]);
+  
+  return (
+    <div ref={containerRef} className="flex h-full rounded-lg overflow-hidden border border-gray-300 relative">
+      <div 
+        ref={lineNumbersRef}
+        className="bg-gray-800 text-gray-400 p-4 pr-2 overflow-hidden min-w-12 relative z-10"
+        style={{ 
+          fontSize: '14px',
+          fontFamily: 'monospace',
+          lineHeight: '20px'
+        }}
+      >
+        {lineNumbers}
+      </div>
+      
+      {highlightedBackground}
+      
+      <textarea
+        ref={textareaRef}
+        value={value}
+        onChange={onChange}
+        onScroll={handleScroll}
+        onContextMenu={onContextMenu}
+        className={`flex-1 p-4 pl-2 text-sm font-mono resize-none bg-gray-900 text-green-400 overflow-auto leading-5 relative z-20 ${className}`}
+        placeholder={placeholder}
+        style={{ 
+          fontSize: '14px',
+          lineHeight: '20px'
+        }}
+      />
+    </div>
+  );
+};
+
+// ==================== ツールバーボタングループコンポーネント ====================
+const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
+  <div className={`flex items-center space-x-1 ${className}`}>
+  {buttons.map((btn: any, idx: any) => (
+      <button 
+        key={idx}
+        onClick={btn.action}
+        className={`${styles.button.base} ${btn.className || ''}`}
+        title={btn.tooltip}
+      >
+        <btn.icon size={16} />
+      </button>
+    ))}
+  </div>
+);
+
+// ==================== ツールバーコンポーネント ====================
+const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide }: any) => {
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  
+  const formatButtons = [
+    { icon: Bold, action: () => onFormat('**', '**'), tooltip: '太字' },
+    { icon: Italic, action: () => onFormat('*', '*'), tooltip: '斜体' },
+    { icon: Underline, action: () => onFormat('<u>', '</u>'), tooltip: '下線' },
+  ];
+
+  const alignButtons = [
+    { icon: AlignLeft, action: () => onFormat('\n', '\n'), tooltip: '左揃え' },
+    { icon: AlignCenter, action: () => onFormat('\n<center>', '</center>\n'), tooltip: '中央揃え' },
+    { icon: AlignRight, action: () => onFormat('\n<div align="right">', '</div>\n'), tooltip: '右揃え' },
+  ];
+
+  const insertButtons = [
+    { icon: Type, action: () => onInsert('# タイトル\n'), tooltip: 'タイトル追加' },
+    { icon: List, action: () => onInsert('- リスト項目\n'), tooltip: 'リスト追加' },
+    { icon: Image, action: () => onInsert('![画像](url)\n'), tooltip: '画像追加' },
+  ];
+
+  const fileButtons = [
+    { icon: Save, action: () => {}, tooltip: '保存' },
+    { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
+    { icon: Upload, action: () => {}, tooltip: 'アップロード' },
+  ];
+
+  const slideButtons = [
+    { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: styles.button.primary },
+    { icon: Copy, action: () => onSlideAction('copy'), tooltip: 'スライドをコピー' },
+    { icon: Trash2, action: () => onSlideAction('delete'), tooltip: 'スライドを削除', className: styles.button.danger },
+  ];
+
+  return (
+    <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
+      <ToolbarButtonGroup buttons={fileButtons} className={styles.panel.divider} />
+      <ToolbarButtonGroup buttons={slideButtons} className={styles.panel.divider} />
+      <ToolbarButtonGroup buttons={insertButtons} className={styles.panel.divider} />
+      <ToolbarButtonGroup buttons={formatButtons} className={styles.panel.divider} />
+      <ToolbarButtonGroup buttons={alignButtons} className={styles.panel.divider} />
+      
+      <div className="flex items-center space-x-1">
+        <div className="relative">
+          <button 
+            onClick={() => setShowColorPicker(!showColorPicker)}
+            className={styles.button.base}
+            title="テーマ色"
+          >
+            <Palette size={16} />
+          </button>
+          {showColorPicker && (
+            <ColorPicker onSelect={() => setShowColorPicker(false)} />
+          )}
+        </div>
+        <button className={styles.button.base} title="プレゼンテーション開始">
+          <Play size={16} />
+        </button>
+        <button className={styles.button.base} title="設定">
+          <Settings size={16} />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ==================== カラーピッカーコンポーネント ====================
+const ColorPicker = ({ onSelect }: any) => {
+  const colors = ['blue', 'green', 'purple', 'red', 'yellow', 'pink', 'indigo', 'gray'];
+  
+  return (
+    <div className="absolute top-10 left-0 bg-white border border-gray-200 rounded-lg p-2 shadow-lg z-10">
+      <div className="grid grid-cols-4 gap-2">
+        {colors.map(color => (
+          <div 
+            key={color}
+            className={`w-6 h-6 bg-${color}-500 rounded cursor-pointer hover:scale-110 transition-transform`}
+            onClick={onSelect}
+          />
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ==================== コンテキストメニューコンポーネント ====================
+const ContextMenu = ({ x, y, onClose, onAction, slideIndex }: any) => {
+  const menuItems = [
+    { label: '新しいスライドを挿入', action: () => onAction('insert', slideIndex) },
+    { label: 'スライドをコピー', action: () => onAction('copy', slideIndex) },
+    { label: 'スライドを削除', action: () => onAction('delete', slideIndex) },
+    { label: '---', divider: true },
+    { label: '上に移動', action: () => onAction('moveUp', slideIndex) },
+    { label: '下に移動', action: () => onAction('moveDown', slideIndex) },
+  ];
+
+  return (
+    <div 
+      className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50"
+      style={{ left: x, top: y }}
+      onMouseLeave={onClose}
+    >
+  {menuItems.map((item: any, idx: any) => (
+        item.divider ? (
+          <div key={idx} className="border-t border-gray-200 my-1" />
+        ) : (
+          <button
+            key={idx}
+            onClick={item.action}
+            className="w-full text-left px-4 py-2 hover:bg-gray-100 text-sm"
+          >
+            {item.label}
+          </button>
+        )
+      ))}
+    </div>
+  );
+};
+
+// ==================== マークダウンコンテキストメニューコンポーネント ====================
+const MarkdownContextMenu = ({ x, y, onClose, onCreateNew, onAttachExisting, selectedRange, hasSelectedSemantic }: any) => (
+  <div 
+    className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50"
+    style={{ left: x, top: y }}
+    onMouseLeave={onClose}
+  >
+    <div className="px-3 py-1 text-xs text-gray-500 border-b border-gray-200">
+      選択範囲: {selectedRange?.startLine}行目 〜 {selectedRange?.endLine}行目
+    </div>
+    <button
+      onClick={onCreateNew}
+      className="w-full text-left px-4 py-2 hover:bg-gray-100 text-sm flex items-center"
+    >
+      <Plus size={14} className="mr-2" />
+      新規セマンティクスを作る
+    </button>
+    <button
+      onClick={hasSelectedSemantic ? onAttachExisting : undefined}
+      className={`w-full text-left px-4 py-2 text-sm flex items-center ${
+        hasSelectedSemantic 
+          ? 'hover:bg-gray-100 cursor-pointer' 
+          : 'text-gray-400 cursor-not-allowed'
+      }`}
+      disabled={!hasSelectedSemantic}
+    >
+      <Copy size={14} className="mr-2" />
+      既存セマンティスに付与する
+    </button>
+  </div>
+);
+
+// ==================== ドラッグ可能なスライドサムネイル ====================
+const DraggableSlide = ({ slide, index, isSelected, onSelect, onDragStart, onDragOver, onDrop, onContextMenu }: any) => {
+  const thumbnailClass = `${styles.slide.thumbnail} ${
+    isSelected ? styles.slide.selected : styles.slide.notSelected
+  }`;
+
+  return (
+    <div
+      className={thumbnailClass}
+      draggable
+      onDragStart={(e) => onDragStart(e, index)}
+      onDragOver={onDragOver}
+      onDrop={(e) => onDrop(e, index)}
+      onClick={() => onSelect(index)}
+      onContextMenu={(e) => onContextMenu(e, index)}
+    >
+      <div 
+        className="absolute inset-0 overflow-hidden"
+        style={{ 
+          transform: 'scale(0.15)', 
+          transformOrigin: 'top left',
+          width: '640px',
+          height: '480px'
+        }}
+      >
+        <div 
+          className="bg-white p-8"
+          dangerouslySetInnerHTML={{ __html: slide.html }} 
+        />
+      </div>
+      <div className="absolute bottom-1 right-2 text-xs bg-gray-100 px-1 rounded z-10">
+        {index + 1}
+      </div>
+      <div className="absolute top-1 left-1 opacity-0 hover:opacity-100 transition-opacity z-10">
+        <Move size={12} className="text-gray-400" />
+      </div>
+    </div>
+  );
+};
+
+// ==================== スライドプレビューコンポーネント ====================
+const SlidePreview = ({ currentSlideIndex, slides, onPrevSlide, onNextSlide, onSlideMouseOver, onSlideMouseOut }: any) => (
+  <div className="flex justify-between mb-2">
+    <div className="flex items-center">
+      <button 
+        onClick={onPrevSlide}
+        className="p-1 mr-2 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50"
+        disabled={currentSlideIndex === 0}
+      >
+        <ChevronLeft size={16} />
+      </button>
+      <span className="mx-2 text-sm bg-gray-100 px-2 py-1 rounded">
+        {currentSlideIndex + 1} / {slides.length}
+      </span>
+      <button 
+        onClick={onNextSlide}
+        className="p-1 ml-2 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50"
+        disabled={currentSlideIndex === slides.length - 1}
+      >
+        <ChevronRight size={16} />
+      </button>
+    </div>
+  </div>
+);
+
+// ==================== カラムリサイザーコンポーネント ====================
+const ColumnResizer = ({ columnKey, columnWidths, onResize }: any) => {
+  const resizerRef = useRef(null);
+  const isDragging = useRef(false);
+  const startX = useRef(0);
+  const startWidth = useRef(0);
+
+  const handleMouseDown = useCallback((e: any) => {
+    isDragging.current = true;
+    startX.current = e.clientX;
+    startWidth.current = columnWidths[columnKey];
+    document.body.style.cursor = 'col-resize';
+    
+  const handleMouseMove = (e: any) => {
+      if (!isDragging.current) return;
+      const deltaX = e.clientX - startX.current;
+      const newWidth = startWidth.current + deltaX;
+      onResize(columnKey, newWidth);
+    };
+
+    const handleMouseUp = () => {
+      isDragging.current = false;
+      document.body.style.cursor = 'default';
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+    e.preventDefault();
+  }, [columnKey, columnWidths, onResize]);
+
+  return (
+    <div
+      ref={resizerRef}
+      className="absolute top-0 right-0 w-1 h-full cursor-col-resize bg-transparent hover:bg-blue-300 transition-colors"
+      onMouseDown={handleMouseDown}
+      style={{ zIndex: 10 }}
+    />
+  );
+};
+
+// ==================== 統合セマンティクスエディタコンポーネント ====================
+const UnifiedSemanticEditor = ({ 
+  slides, 
+  currentSlideIndex, 
+  semanticData, 
+  onSemanticChange, 
+  markdown, 
+  selectedSemanticRow, 
+  setSelectedSemanticRow, 
+  onRowHover,
+  setHighlightedMetaAreas,
+  metaCognitionAreaCount
+}: any) => {
+
+  // 行削除関数
+  const deleteRow = (globalIndex) => {
+    const row = allSemanticData[globalIndex];
+    if (!row) return;
+    const { originalSlideIndex, localIndex } = row;
+    const currentSlideData = semanticData[originalSlideIndex] || [];
+  const newSlideData = currentSlideData.filter((_: any, idx: any) => idx !== localIndex);
+        const metaCognitionAreaCount = 3; // メタ認知領域数
+  };
+  const [editingCell, setEditingCell] = useState(null);
+  const [tempValue, setTempValue] = useState('');
+  const [hoveredRow, setHoveredRow] = useState(null);
+  const tableRef = useRef(null);
+  
+  const [columnWidths, setColumnWidths] = useState({
+    select: 40,
+    slide: 60,
+    startLine: 80,
+    endLine: 80,
+    subject: 120,
+    predicate: 120,
+    object: 120,
+    metacognition: 140,
+    visibility: 100,
+    delete: 60
+  });
+
+  // 行番号からスライド番号を計算する関数
+  const getSlideIndexFromLineNumber = useCallback((lineNumber: any, markdown: any) => {
+    const lines = markdown.split('\n');
+    let currentLine = 0;
+    let slideIndex = 0;
+    
+    for (let i = 0; i < lines.length && currentLine < lineNumber - 1; i++) {
+      currentLine++;
+      if (lines[i].trim() === '---') {
+        slideIndex++;
+      }
+    }
+    
+    return slideIndex;
+  }, []);
+
+  // 全スライドのセマンティクスデータを統合
+  const allSemanticData = useMemo(() => {
+    const combinedData: any[] = [];
+    (slides as any[]).forEach((slide: any, slideIndex: any) => {
+      const slideData = semanticData[slideIndex] || [];
+      (slideData as any[]).forEach((row: any, rowIndex: any) => {
+        // 開始行からスライド番号を自動計算
+        const calculatedSlideIndex = getSlideIndexFromLineNumber(row.startLine, markdown);
+        combinedData.push({
+          ...row,
+          slideIndex: calculatedSlideIndex,
+          globalIndex: combinedData.length,
+          localIndex: rowIndex,
+          originalSlideIndex: slideIndex
+        });
+      });
+    });
+    return combinedData;
+  }, [slides, semanticData, markdown, getSlideIndexFromLineNumber]);
+
+  // 現在のスライドのセマンティクス行を自動スクロール
+  useEffect(() => {
+    if (tableRef.current) {
+      const currentSlideRows = allSemanticData.filter(row => row.slideIndex === currentSlideIndex);
+      if (currentSlideRows.length > 0) {
+        const firstRowIndex = currentSlideRows[0].globalIndex;
+  const rowElements = (tableRef.current as any).querySelectorAll('tbody tr');
+        if (rowElements[firstRowIndex]) {
+          rowElements[firstRowIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+    }
+  }, [currentSlideIndex, allSemanticData]);
+
+  const handleColumnResize = useCallback((columnKey: any, newWidth: any) => {
+    setColumnWidths(prev => ({
+      ...prev,
+      [columnKey]: Math.max(60, newWidth)
+    }));
+  }, []);
+
+  const updateTextContentForRow = useCallback((row: any, slideIndex: any) => {
+    const slideContent = slides[slideIndex]?.content || '';
+    const lines = slideContent.split('\n');
+    const slideStartLine = calculateSlideStartLine(slideIndex, markdown);
+    const relativeStartLine = row.startLine - slideStartLine - 1;
+    const relativeEndLine = row.endLine - slideStartLine - 1;
+    
+    if (relativeStartLine >= 0 && relativeEndLine < lines.length) {
+      const textContent = lines.slice(relativeStartLine, relativeEndLine + 1).join('\n');
+      return { ...row, textContent, lastKnownPosition: row.startLine };
+    }
+    return row;
+  }, [slides, markdown]);
+
+  const startEditing = useCallback((globalIndex: any, field: any) => {
+    const row = allSemanticData[globalIndex];
+    if (!row) return;
+    
+    setEditingCell({ 
+      globalIndex, 
+      field, 
+      slideIndex: row.slideIndex, 
+      localIndex: row.localIndex,
+      originalSlideIndex: row.originalSlideIndex 
+    });
+    setTempValue(row[field] || '');
+  }, [allSemanticData]);
+
+  const finishEditing = useCallback(() => {
+    if (!editingCell) return;
+    
+    const { slideIndex, localIndex, field, originalSlideIndex } = editingCell;
+    const currentSlideData = semanticData[originalSlideIndex] || [];
+    
+    const updatedRow = {
+      ...currentSlideData[localIndex],
+      [field]: tempValue
+    };
+
+    if (field === 'startLine' || field === 'endLine') {
+      updatedRow[field] = parseInt(tempValue) || updatedRow[field];
+    }
+
+    const newSlideData = [...currentSlideData];
+    newSlideData[localIndex] = updateTextContentForRow(updatedRow, originalSlideIndex);
+    
+    onSemanticChange(originalSlideIndex, newSlideData);
+    setEditingCell(null);
+    setTempValue('');
+  }, [editingCell, tempValue, semanticData, onSemanticChange, updateTextContentForRow]);
+
+  const addRow = useCallback((slideIndex: any) => {
+    try {
+      console.log('addRow called with slideIndex:', slideIndex);
+      const slideStartLine = calculateSlideStartLine(slideIndex, markdown);
+      const newRow = {
+        id: Date.now() + Math.random(),
+        subject: '',
+        predicate: '',
+        object: '',
+        metacognition: '',
+        visibility: 'explicit',
+        startLine: slideStartLine + 1,
+        endLine: slideStartLine + 1,
+        textContent: '',
+        lastKnownPosition: slideStartLine + 1
+      };
+      const currentSlideData = semanticData[slideIndex] || [];
+      console.log('currentSlideData:', currentSlideData);
+      onSemanticChange(slideIndex, [...currentSlideData, newRow]);
+    } catch (e) {
+      const err = e as any;
+      console.error('addRow error:', err);
+      alert('addRow error: ' + (err && err.message ? err.message : String(err)));
+    }
+  }, [markdown, semanticData, onSemanticChange]);
+
+  // --- renderCell: セル描画 ---
+  const renderCell = useCallback((globalIndex: any, field: any, value: any, row: any) => {
+    const isEditing = editingCell?.globalIndex === globalIndex && editingCell?.field === field;
+    if (isEditing) {
+      // 全ての編集セルで高さ・line-heightを完全統一
+      const unifiedHeight = '24px';
+      const unifiedLineHeight = '16px';
+      if (field === 'metacognition') {
+        const areaCount = metaCognitionAreaCount;
+        const handleBlur = () => {
+          if (setHighlightedMetaAreas) setHighlightedMetaAreas([]);
+          finishEditing();
+        };
+        const handleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+          setTempValue(e.target.value);
+          if (setHighlightedMetaAreas) {
+            const idx = parseInt(e.target.value);
+            setHighlightedMetaAreas(isNaN(idx) ? [] : [idx - 1]);
+          }
+        };
+        return (
+          <select
+            value={tempValue}
+            onChange={handleChange}
+            onBlur={handleBlur}
+            autoFocus
+            className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
+            style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
+          >
+            <option value="">不使用</option>
+            {Array.from({ length: areaCount }, (_, idx) => (
+              <option key={idx + 1} value={String(idx + 1)}>
+                領域{idx + 1}
+              </option>
+            ))}
+          </select>
+        );
+      }
+      if (field === 'visibility') {
+        const handleBlur = () => finishEditing();
+        const handleChange = (e) => {
+          setTempValue(e.target.value);
+        };
+        return (
+          <select
+            value={tempValue}
+            onChange={handleChange}
+            onBlur={handleBlur}
+            autoFocus
+            className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
+            style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
+          >
+            <option value="explicit">明示的</option>
+            <option value="implicit">暗黙的</option>
+          </select>
+        );
+      }
+      // スライド番号もinputで編集できるように
+      if (field === 'slide') {
+        const handleBlur = () => finishEditing();
+        const handleKeyDown = (e) => {
+          if (e.key === 'Enter') finishEditing();
+        };
+        return (
+          <input
+            type="number"
+            value={tempValue}
+            onChange={(e) => setTempValue(e.target.value)}
+            onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
+            autoFocus
+            className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
+            style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
+          />
+        );
+      }
+      // どのフィールドでもinputは同じ高さ
+      const handleBlur = () => finishEditing();
+      const handleKeyDown = (e) => {
+        if (e.key === 'Enter') finishEditing();
+      };
+      return (
+        <input
+          type="text"
+          value={tempValue}
+          onChange={(e) => setTempValue(e.target.value)}
+          onBlur={handleBlur}
+          onKeyDown={handleKeyDown}
+          autoFocus
+          className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
+          style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
+        />
+      );
+    }
+    
+  // 統一高さ
+  const unifiedHeight = '24px';
+  const unifiedLineHeight = '16px';
+  const commonClasses = "whitespace-pre-wrap break-words px-1 py-0.5 text-sm cursor-pointer text-gray-900 border border-gray-300 rounded bg-white min-w-0";
+  const commonStyle = { height: unifiedHeight, lineHeight: unifiedLineHeight, minHeight: 0, width: '100%', boxSizing: 'border-box' };
+    switch (field) {
+      case 'startLine':
+      case 'endLine':
+        return (
+          <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
+        );
+      case 'subject':
+      case 'predicate':
+      case 'object':
+        return (
+          <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
+        );
+      case 'slide':
+        return (
+          <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
+        );
+      case 'metacognition': {
+        // クリックで編集モードに入る（領域番号選択UIに切り替わる）
+        const areaNums = value.split(',').map((v: any) => parseInt(v)).filter((n: any) => !isNaN(n));
+        const handleClick = () => {
+          if (setHighlightedMetaAreas) setHighlightedMetaAreas(areaNums);
+          startEditing(globalIndex, field);
+        };
+        return (
+          <div
+            className={commonClasses}
+            style={commonStyle}
+            tabIndex={0}
+            onClick={handleClick}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') handleClick(); }}
+            role="button"
+            aria-label="メタ認知領域を編集"
+          >
+            {value && value.trim() !== ''
+              ? value.split(',').map((v: any, i: any) => (
+                  <span key={i} style={{ display: 'inline-block', marginRight: 2, padding: '1px 6px', borderRadius: 4, background: '#e5e7eb', color: '#222', fontSize: '12px', lineHeight: unifiedLineHeight }}>領域{v}</span>
+                ))
+              : '不使用'}
+          </div>
+        );
+      }
+      case 'visibility':
+        // クリックで編集モードに入る（selectに切り替わる）
+        return (
+          <div
+            className={commonClasses}
+            style={commonStyle}
+            tabIndex={0}
+            onClick={() => startEditing(globalIndex, field)}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') startEditing(globalIndex, field); }}
+            role="button"
+            aria-label="顕在性を編集"
+          >
+            {value === 'explicit' ? '明示的' : '暗黙的'}
+          </div>
+        );
+      default:
+        return (
+          <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
+        );
+    }
+  }, [editingCell, tempValue, allSemanticData, selectedSemanticRow, semanticData]);
+
+  const getRowBgColor = useCallback((row: any, globalIndex: any, isSelected: any, isHovered: any) => {
+    if (isSelected) return styles.semantic.selected;
+    if (isHovered) return styles.semantic.hovered;
+    const visibility = row.visibility || 'explicit';
+    return visibility === 'implicit' ? styles.semantic.implicit : styles.semantic.explicit;
+  }, []);
+
+  return (
+    <div className="h-full flex flex-col">
+      <div className="flex justify-between items-center mb-4">
+        <h3 className="text-lg font-semibold">セマンティクス一覧</h3>
+      </div>
+
+      <div className="flex-1 overflow-auto border border-gray-300 rounded" ref={tableRef} style={{ height: '45%' }}>
+        <table className="w-full text-sm" style={{ tableLayout: 'fixed' }}>
+          <thead className="bg-gray-100 sticky top-0">
+            <tr>
+              <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.select}px` }}>
+                選択
+              </th>
+              <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide}px` }}>
+                スライド
+              </th>
+              {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition', 'visibility'].map(key => (
+                <th key={key} className="border border-gray-300 p-2 text-center relative" style={{ width: `${columnWidths[key]}px` }}>
+                  {key === 'startLine' ? '開始行' :
+                   key === 'endLine' ? '終了行' :
+                   key === 'subject' ? '主語' :
+                   key === 'predicate' ? '述語' :
+                   key === 'object' ? '目的語' :
+                   key === 'metacognition' ? 'メタ認知知識' :
+                   '顕在性'}
+                  <ColumnResizer columnKey={key} columnWidths={columnWidths} onResize={handleColumnResize} />
+                </th>
+              ))}
+              <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.delete}px` }}>
+                削除
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {allSemanticData.map((row) => {
+              const isSelected = selectedSemanticRow === row.globalIndex;
+              const isHovered = hoveredRow === row.globalIndex;
+              const rowBgColor = getRowBgColor(row, row.globalIndex, isSelected, isHovered);
+
+              return (
+                <tr 
+                  key={row.globalIndex} 
+                  className={`${styles.semantic.rowBase} ${rowBgColor}`}
+                  onMouseEnter={() => setHoveredRow(row.globalIndex)}
+                  onMouseLeave={() => setHoveredRow(null)}
+                >
+                  <td className="border border-gray-300 p-2 text-center">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => setSelectedSemanticRow(isSelected ? null : row.globalIndex)}
+                      className="cursor-pointer"
+                    />
+                  </td>
+                  <td className="border border-gray-300 p-0">
+                    {renderCell(row.globalIndex, 'slide', row.slideIndex + 1, row)}
+                  </td>
+                  {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition', 'visibility'].map(field => (
+                    <td key={field} className="border border-gray-300 p-0">
+                      {renderCell(row.globalIndex, field, row[field], row)}
+                    </td>
+                  ))}
+                  <td className="border border-gray-300 p-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => deleteRow(row.globalIndex)}
+                      className="text-red-500 hover:text-red-700 text-xs"
+                      title="削除"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+            
+            <tr className="bg-gray-50 hover:bg-gray-100">
+              <td colSpan={10} className="border border-gray-300 p-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => addRow(currentSlideIndex)}
+                  className="flex items-center justify-center w-full py-1 text-blue-600 hover:text-blue-800 font-medium"
+                  title="新しい行を追加"
+                >
+                  <Plus size={16} className="mr-1" />
+                  行を追加
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex-1 overflow-auto" style={{ height: '50%' }}>
+        <NetworkVisualization 
+          semanticData={semanticData}
+          currentSlideIndex={currentSlideIndex}
+          selectedSemanticRow={selectedSemanticRow}
+        />
+      </div>
+    </div>
+  );
+};
+
+// ==================== ネットワークビジュアライゼーションコンポーネント ====================
+const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow }) => {
+  const networkRef = useRef(null);
+  const [networkError, setNetworkError] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  
+  useEffect(() => {
+    if (!networkRef.current) return;
+    // vis.jsのスクリプトを動的に読み込む
+    const loadVisJs = async () => {
+      // ...existing vis.js loading logic...
+    };
+    
+
+    const initializeNetwork = () => {
+      try {
+        // ネットワークデータの準備
+        const nodes = [];
+        const edges = [];
+        const nodeMap = new Map();
+        let edgeId = 0;
+        
+        // 全スライドのセマンティクスデータからノードとエッジを生成
+        Object.entries(semanticData).forEach(([slideIndex, slideData]) => {
+          slideData?.forEach((row) => {
+            // 主語と目的語の両方が存在する場合のみ処理
+            if (!row.subject || !row.object || !row.predicate) return;
+            
+            // 主語ノード（重複チェック）
+            if (!nodeMap.has(row.subject)) {
+              const node = {
+                id: row.subject,
+                label: row.subject,
+                shape: 'ellipse',
+                color: {
+                  background: '#86efac', // デフォルトは明示的（緑）
+                  border: '#1f2937',
+                  highlight: {
+                    background: '#22c55e',
+                    border: '#111827'
+                  },
+                },
+                font: { 
+                  color: '#1f2937',
+                  size: 14,
+                  face: 'sans-serif'
+                },
+                widthConstraint: {
+                  minimum: 60,
+                  maximum: 200
+                }
+              };
+              nodes.push(node);
+              nodeMap.set(row.subject, node);
+            }
+            
+            // 目的語ノード（重複チェック）
+            if (!nodeMap.has(row.object)) {
+              const node = {
+                id: row.object,
+                label: row.object,
+                shape: 'ellipse',
+                color: {
+                  background: '#86efac', // デフォルトは明示的（緑）
+                  border: '#1f2937',
+                  highlight: {
+                    background: '#22c55e',
+                    border: '#111827'
+                  },
+                },
+                font: { 
+                  color: '#1f2937',
+                  size: 14,
+                  face: 'sans-serif'
+                },
+                widthConstraint: {
+                  minimum: 60,
+                  maximum: 200
+                }
+              };
+              nodes.push(node);
+              nodeMap.set(row.object, node);
+            }
+            
+            // 顕在性に基づいてノードの色を更新
+            // 暗黙的な関係に関わるノードは水色にする
+            if (row.visibility === 'implicit') {
+              const subjectNode = nodeMap.get(row.subject);
+              const objectNode = nodeMap.get(row.object);
+              if (subjectNode) {
+                subjectNode.color.background = '#67e8f9'; // 水色
+                subjectNode.color.highlight.background = '#06b6d4';
+              }
+              if (objectNode) {
+                objectNode.color.background = '#67e8f9'; // 水色
+                objectNode.color.highlight.background = '#06b6d4';
+              }
+            }
+            
+            // エッジ（述語）- 主語から目的語への有向エッジ
+            const edgeConfig = {
+              id: edgeId++,
+              from: row.subject,
+              to: row.object,
+              label: row.predicate,
+              arrows: {
+                to: {
+                  enabled: true,
+                  type: 'arrow',
+                  scaleFactor: 1
+                }
+              },
+              color: {
+                color: row.visibility === 'implicit' ? '#9ca3af' : '#6b7280',
+                highlight: row.visibility === 'implicit' ? '#6b7280' : '#374151'
+              },
+              dashes: row.visibility === 'implicit' ? [5, 5] : false,
+              font: { 
+                color: '#374151', 
+                strokeWidth: 3, 
+                strokeColor: '#ffffff',
+                size: 12,
+                background: 'rgba(255, 255, 255, 0.8)'
+              },
+              smooth: {
+                enabled: true,
+                type: 'dynamic'
+              }
+            };
+            
+            // 自己ループの場合の特別な設定
+            if (row.subject === row.object) {
+              edgeConfig.selfReferenceSize = 50;
+              edgeConfig.smooth = {
+                enabled: true,
+                type: 'curvedCW',
+                roundness: 0.6
+              };
+            }
+            
+            edges.push(edgeConfig);
+          });
+        });
+        
+        // vis.jsのデータセット
+        const data = {
+          nodes: new window.vis.DataSet(nodes),
+          edges: new window.vis.DataSet(edges)
+        };
+        
+        // ネットワークオプション
+        const options = {
+          nodes: {
+            shape: 'ellipse',
+            size: 30,
+            borderWidth: 2,
+            borderWidthSelected: 3,
+            font: {
+              size: 14,
+              face: 'sans-serif',
+              multi: true,
+              align: 'center'
+            },
+            scaling: {
+              min: 30,
+              max: 60,
+              label: {
+                enabled: true,
+                min: 12,
+                max: 16
+              }
+            }
+          },
+          edges: {
+            width: 2,
+            font: {
+              size: 12,
+              align: 'middle',
+              face: 'sans-serif'
+            },
+            smooth: {
+              type: 'dynamic',
+              roundness: 0.5
+            }
+          },
+          physics: {
+            enabled: true,
+            barnesHut: {
+              gravitationalConstant: -3000,
+              centralGravity: 0.1,
+              springLength: 150,
+              springConstant: 0.04,
+              damping: 0.09,
+              avoidOverlap: 0.5
+            },
+            stabilization: {
+              enabled: true,
+              iterations: 1000,
+              updateInterval: 50,
+              onlyDynamicEdges: false,
+              fit: true
+            }
+          },
+          layout: {
+            improvedLayout: true,
+            hierarchical: false
+          },
+          interaction: {
+            hover: true,
+            tooltipDelay: 200,
+            hideEdgesOnDrag: true,
+            navigationButtons: false,
+            keyboard: false,
+            zoomView: true,
+            dragView: true
+          }
+        };
+        
+        // ネットワークを作成
+        const network = new window.vis.Network(networkRef.current, data, options);
+        
+        // イベントハンドラ
+        network.on('stabilizationProgress', function(params) {
+          const maxWidth = 496;
+          const minWidth = 20;
+          const widthFactor = params.iterations / params.total;
+          const width = Math.max(minWidth, maxWidth * widthFactor);
+          
+          // プログレスバーを表示する場合はここに追加
+        });
+        
+        network.once('stabilizationIterationsDone', function() {
+          network.setOptions({ physics: { enabled: false } });
+          setIsLoading(false);
+        });
+        
+        // ウィンドウリサイズ時の再描画
+        const handleResize = () => {
+          network.fit();
+        };
+        window.addEventListener('resize', handleResize);
+        
+        // クリーンアップ
+        return () => {
+          window.removeEventListener('resize', handleResize);
+          if (network) {
+            network.destroy();
+          }
+        };
+        
+      } catch (error) {
+        console.error('ネットワーク初期化エラー:', error);
+        setNetworkError(true);
+        setIsLoading(false);
+      }
+    };
+    
+    loadVisJs();
+    
+  }, [semanticData, currentSlideIndex, selectedSemanticRow]);
+  
+  if (networkError) {
+    return (
+      <div className="h-full p-3 bg-gray-50 rounded">
+        <div className="w-full h-full bg-white border border-gray-300 rounded flex items-center justify-center text-gray-500">
+          ネットワークの読み込みに失敗しました
+        </div>
+      </div>
+    );
   }
-  return -1;
-}
+  
+  return (
+    <div className="h-full p-3 bg-gray-50 rounded">
+      <div className="w-full h-full bg-white border border-gray-300 rounded relative">
+        <div ref={networkRef} className="w-full h-full" />
+        {isLoading && (
+          <div className="absolute inset-0 bg-white bg-opacity-75 flex items-center justify-center">
+            <div className="text-gray-600">ネットワークを読み込み中...</div>
+          </div>
+        )}
+        <div className="absolute top-2 right-2 text-xs text-gray-500 bg-white px-2 py-1 rounded shadow">
+          マウスホイール: ズーム | ドラッグ: ノード移動
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ==================== スライドサムネイル一覧コンポーネント ====================
+const SlideThumbnails = ({ slides, currentSlideIndex, onSlideSelect, onDragStart, onDragOver, onDrop, onContextMenu, height }) => (
+  <div
+    className="border-t border-gray-300 bg-gray-50 p-4 overflow-x-auto"
+    style={{ height: `${height}px` }}
+  >
+    <div className="flex space-x-4">
+      {slides.map((slide, index) => (
+        <DraggableSlide
+          key={index}
+          slide={slide}
+          index={index}
+          isSelected={currentSlideIndex === index}
+          onSelect={onSlideSelect}
+          onDragStart={onDragStart}
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+          onContextMenu={onContextMenu}
+        />
+      ))}
+    </div>
+  </div>
+);
+
+// ==================== オントロジーXMLローダーコンポーネント ====================
+const OntologyXMLLoader = ({ onDataLoaded, onError }) => {
+  const [isLoading, setIsLoading] = useState(false);
+  const [fileName, setFileName] = useState('');
+  const fileInputRef = useRef(null);
+
+  const parseXML = (xmlText, fileName) => {
+    try {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(xmlText, 'text/xml');
+      
+      // パースエラーチェック
+      const parseError = xmlDoc.querySelector('parsererror');
+      if (parseError) {
+        throw new Error('XMLパースエラー: ' + parseError.textContent);
+      }
+      
+      // 基本概念の解析
+      const conceptNodes = xmlDoc.querySelectorAll('W_CONCEPTS > CONCEPT');
+      const parsedConcepts = Array.from(conceptNodes).map(node => ({
+        id: node.getAttribute('id'),
+        label: node.querySelector('LABEL')?.textContent || '',
+        x: parseInt(node.querySelector('POS')?.getAttribute('x') || '0'),
+        y: parseInt(node.querySelector('POS')?.getAttribute('y') || '0'),
+        def: node.querySelector('DEF')?.textContent || '',
+        slots: Array.from(node.querySelectorAll('SLOT')).map(slot => ({
+          id: slot.getAttribute('id'),
+          role: slot.getAttribute('role'),
+          classConstraint: slot.getAttribute('class_constraint')
+        }))
+      }));
+
+      // ISA関係の解析
+      const isaNodes = xmlDoc.querySelectorAll('ISA');
+      const parsedRelations = Array.from(isaNodes).map(node => ({
+        id: node.getAttribute('id'),
+        parent: node.getAttribute('parent'),
+        child: node.getAttribute('child'),
+        type: 'isa'
+      }));
+
+      // データ検証
+      if (parsedConcepts.length === 0) {
+        throw new Error('概念が見つかりませんでした');
+      }
+
+      return {
+        concepts: parsedConcepts,
+        relations: parsedRelations,
+        metadata: {
+          fileName,
+          conceptCount: parsedConcepts.length,
+          relationCount: parsedRelations.length,
+          loadedAt: new Date().toISOString()
+        }
+      };
+    } catch (error) {
+      throw new Error(`XMLパース中にエラーが発生しました: ${error.message}`);
+    }
+  };
 
   const handleFileUpload = async (event) => {
     const file = event.target.files[0];
@@ -161,7 +1387,6 @@ function findTextPosition(lines: string[], text: string): number {
     } finally {
       setIsLoading(false);
     }
-
   };
 
   const handleDragOver = (e) => {
@@ -199,8 +1424,8 @@ function findTextPosition(lines: string[], text: string): number {
       };
       reader.readAsText(file);
     }
+  };
 
-// 不要なreturn(JSX)部分を削除し、関数のスコープを正しく閉じる
   return (
     <div className="w-full h-full flex items-center justify-center">
       <div className="w-full max-w-2xl">
@@ -253,70 +1478,548 @@ function findTextPosition(lines: string[], text: string): number {
       </div>
     </div>
   );
-}
+};
 
 // ==================== オントロジーグラフビューアコンポーネント ====================
 const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: true } }) => {
+  const [filteredConcepts, setFilteredConcepts] = useState([]);
+  const [filteredRelations, setFilteredRelations] = useState([]);
+  const [selectedConcept, setSelectedConcept] = useState(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  const [isSimulating, setIsSimulating] = useState(true);
+  const [nodePositions, setNodePositions] = useState({});
+  const [nodeVelocities, setNodeVelocities] = useState({});
+  const [isSidebarVisible, setIsSidebarVisible] = useState(true);
+  
+  const canvasRef = useRef(null);
+  const animationFrameRef = useRef(null);
 
-  // ...existing logic above...
+  // 物理シミュレーションのパラメータ
+  const REPULSION_FORCE = 10000;
+  const ATTRACTION_FORCE = 0.01;
+  const DAMPING = 0.9;
+  const MIN_DISTANCE = 200;
+  const MAX_VELOCITY = 10;
 
-  // JSX部分（サイドバーとグラフエリア）をreturnで返す
+  // データのフィルタリング
+  useEffect(() => {
+    if (!data) return;
+
+    const { concepts, relations } = data;
+
+    if (filterConfig.includeResearchCognitive) {
+      // 「研究活動における」を含む認知活動の概念を見つける
+      const researchCognitiveConcepts = concepts.filter(c => 
+        c.label.includes('研究活動における') && c.label.includes('認知活動')
+      );
+
+      // 子孫を再帰的に収集する関数
+      const collectDescendants = (conceptLabels, visited = new Set()) => {
+        const descendants = new Set(conceptLabels);
+        
+        conceptLabels.forEach(label => {
+          if (visited.has(label)) return;
+          visited.add(label);
+          
+          const children = relations
+            .filter(r => r.parent === label)
+            .map(r => r.child);
+          
+          const childDescendants = collectDescendants(children, visited);
+          childDescendants.forEach(d => descendants.add(d));
+        });
+        
+        return descendants;
+      };
+
+      const targetLabels = collectDescendants(researchCognitiveConcepts.map(c => c.label));
+      
+      const filtered = concepts.filter(c => targetLabels.has(c.label));
+      const filteredRels = relations.filter(r => 
+        targetLabels.has(r.parent) && targetLabels.has(r.child)
+      );
+
+      setFilteredConcepts(filtered);
+      setFilteredRelations(filteredRels);
+
+      // 初期位置設定
+      const childLabels = new Set(filteredRels.map(r => r.child));
+      const rootConcepts = filtered.filter(c => !childLabels.has(c.label));
+
+      const initialPositions = {};
+      const initialVelocities = {};
+      filtered.forEach((concept, index) => {
+        if (rootConcepts.some(r => r.id === concept.id)) {
+          initialPositions[concept.id] = {
+            x: -400 + (rootConcepts.findIndex(r => r.id === concept.id) * 200),
+            y: -250
+          };
+        } else {
+          initialPositions[concept.id] = {
+            x: concept.x / 20,
+            y: concept.y / 20
+          };
+        }
+        initialVelocities[concept.id] = { x: 0, y: 0 };
+      });
+      setNodePositions(initialPositions);
+      setNodeVelocities(initialVelocities);
+    } else {
+      setFilteredConcepts(concepts);
+      setFilteredRelations(relations);
+
+      const initialPositions = {};
+      const initialVelocities = {};
+      concepts.forEach((concept) => {
+        initialPositions[concept.id] = {
+          x: concept.x / 20,
+          y: concept.y / 20
+        };
+        initialVelocities[concept.id] = { x: 0, y: 0 };
+      });
+      setNodePositions(initialPositions);
+      setNodeVelocities(initialVelocities);
+    }
+  }, [data, filterConfig]);
+
+  // Force-Directed Layout の計算
+  const calculateForces = () => {
+    const forces = {};
+    const positions = { ...nodePositions };
+    const velocities = { ...nodeVelocities };
+
+    const childLabels = new Set(filteredRelations.map(r => r.child));
+    const rootConcepts = filteredConcepts.filter(c => !childLabels.has(c.label));
+    const rootIds = new Set(rootConcepts.map(c => c.id));
+
+    filteredConcepts.forEach(concept => {
+      forces[concept.id] = { x: 0, y: 0 };
+    });
+
+    // 反発力の計算
+    for (let i = 0; i < filteredConcepts.length; i++) {
+      for (let j = i + 1; j < filteredConcepts.length; j++) {
+        const node1 = filteredConcepts[i];
+        const node2 = filteredConcepts[j];
+        const pos1 = positions[node1.id];
+        const pos2 = positions[node2.id];
+
+        if (!pos1 || !pos2) continue;
+
+        const dx = pos2.x - pos1.x;
+        const dy = pos2.y - pos1.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance > 0 && distance < MIN_DISTANCE * 3) {
+          const force = REPULSION_FORCE / (distance * distance);
+          const fx = (dx / distance) * force;
+          const fy = (dy / distance) * force;
+
+          forces[node1.id].x -= fx;
+          forces[node1.id].y -= fy;
+          forces[node2.id].x += fx;
+          forces[node2.id].y += fy;
+        }
+      }
+    }
+
+    // 引力の計算
+    filteredRelations.forEach(relation => {
+      const parentConcept = filteredConcepts.find(c => c.label === relation.parent);
+      const childConcept = filteredConcepts.find(c => c.label === relation.child);
+
+      if (parentConcept && childConcept) {
+        const pos1 = positions[parentConcept.id];
+        const pos2 = positions[childConcept.id];
+
+        if (!pos1 || !pos2) return;
+
+        const dx = pos2.x - pos1.x;
+        const dy = pos2.y - pos1.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance > MIN_DISTANCE) {
+          const force = ATTRACTION_FORCE * (distance - MIN_DISTANCE);
+          const fx = (dx / distance) * force;
+          const fy = (dy / distance) * force;
+
+          forces[parentConcept.id].x += fx;
+          forces[parentConcept.id].y += fy;
+          forces[childConcept.id].x -= fx;
+          forces[childConcept.id].y -= fy;
+        }
+      }
+    });
+
+    // 速度と位置の更新
+    filteredConcepts.forEach(concept => {
+      if (rootIds.has(concept.id) || selectedConcept?.id === concept.id) {
+        return;
+      }
+
+      velocities[concept.id].x += forces[concept.id].x;
+      velocities[concept.id].y += forces[concept.id].y;
+
+      velocities[concept.id].x *= DAMPING;
+      velocities[concept.id].y *= DAMPING;
+
+      const speed = Math.sqrt(
+        velocities[concept.id].x * velocities[concept.id].x +
+        velocities[concept.id].y * velocities[concept.id].y
+      );
+      if (speed > MAX_VELOCITY) {
+        velocities[concept.id].x = (velocities[concept.id].x / speed) * MAX_VELOCITY;
+        velocities[concept.id].y = (velocities[concept.id].y / speed) * MAX_VELOCITY;
+      }
+
+      positions[concept.id].x += velocities[concept.id].x;
+      positions[concept.id].y += velocities[concept.id].y;
+    });
+
+    setNodePositions(positions);
+    setNodeVelocities(velocities);
+  };
+
+  // シミュレーションループ
+  useEffect(() => {
+    if (isSimulating && filteredConcepts.length > 0) {
+      const animate = () => {
+        calculateForces();
+        animationFrameRef.current = requestAnimationFrame(animate);
+      };
+      animationFrameRef.current = requestAnimationFrame(animate);
+    } else if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+    }
+
+    return () => {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+      }
+    };
+  }, [isSimulating, filteredConcepts.length]);
+
+  // Canvas描画処理
+  useEffect(() => {
+    if (!canvasRef.current || filteredConcepts.length === 0) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    
+    canvas.width = canvas.offsetWidth;
+    canvas.height = canvas.offsetHeight;
+
+    ctx.fillStyle = '#f8f9fa';
+    ctx.fillRect(0, 0, 1920, 1080);
+
+    ctx.save();
+    ctx.translate(pan.x + canvas.width / 2, pan.y + canvas.height / 2);
+    ctx.scale(zoom, zoom);
+
+    // グリッド描画
+    ctx.strokeStyle = '#e0e0e0';
+    ctx.lineWidth = 0.5;
+    const gridSize = 50;
+    const gridRange = 2000;
+    for (let x = -gridRange; x < gridRange; x += gridSize) {
+      ctx.beginPath();
+      ctx.moveTo(x, -gridRange);
+      ctx.lineTo(x, gridRange);
+      ctx.stroke();
+    }
+    for (let y = -gridRange; y < gridRange; y += gridSize) {
+      ctx.beginPath();
+      ctx.moveTo(-gridRange, y);
+      ctx.lineTo(gridRange, y);
+      ctx.stroke();
+    }
+
+    // 関係線の描画
+    filteredRelations.forEach(relation => {
+      const parentConcept = filteredConcepts.find(c => c.label === relation.parent);
+      const childConcept = filteredConcepts.find(c => c.label === relation.child);
+      
+      if (parentConcept && childConcept) {
+        const parentPos = nodePositions[parentConcept.id] || { x: 0, y: 0 };
+        const childPos = nodePositions[childConcept.id] || { x: 0, y: 0 };
+
+        ctx.beginPath();
+        ctx.strokeStyle = '#666';
+        ctx.lineWidth = 2;
+        ctx.moveTo(parentPos.x, parentPos.y);
+        ctx.lineTo(childPos.x, childPos.y);
+        ctx.stroke();
+
+        const angle = Math.atan2(
+          childPos.y - parentPos.y,
+          childPos.x - parentPos.x
+        );
+        const arrowLength = 10;
+        ctx.beginPath();
+        ctx.moveTo(childPos.x, childPos.y);
+        ctx.lineTo(
+          childPos.x - arrowLength * Math.cos(angle - Math.PI / 6),
+          childPos.y - arrowLength * Math.sin(angle - Math.PI / 6)
+        );
+        ctx.moveTo(childPos.x, childPos.y);
+        ctx.lineTo(
+          childPos.x - arrowLength * Math.cos(angle + Math.PI / 6),
+          childPos.y - arrowLength * Math.sin(angle + Math.PI / 6)
+        );
+        ctx.stroke();
+      }
+    });
+
+    // 概念ノードの描画
+    const childLabels = new Set(filteredRelations.map(r => r.child));
+    
+    filteredConcepts.forEach(concept => {
+      const pos = nodePositions[concept.id] || { x: 0, y: 0 };
+      
+      ctx.font = '14px monospace';
+      const textMetrics = ctx.measureText(concept.label);
+      const padding = 20;
+      const width = textMetrics.width + padding * 2;
+      const height = 40;
+
+      const isRoot = !childLabels.has(concept.label);
+      const isHighlighted = searchTerm && concept.label.toLowerCase().includes(searchTerm.toLowerCase());
+      
+      ctx.fillStyle = isRoot 
+        ? 'rgba(200, 100, 100, 0.8)'
+        : selectedConcept?.id === concept.id 
+        ? 'rgba(255, 127, 80, 0.8)' 
+        : isHighlighted 
+        ? 'rgba(100, 200, 100, 0.8)'
+        : 'rgba(240, 230, 140, 1.0)';
+      ctx.strokeStyle = isRoot ? '#800' : '#333';
+      ctx.lineWidth = isRoot ? 3 : 2;
+      
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.2)';
+      ctx.shadowBlur = 5;
+      ctx.shadowOffsetX = 2;
+      ctx.shadowOffsetY = 2;
+      
+      ctx.fillRect(pos.x - width/2, pos.y - height/2, width, height);
+      ctx.strokeRect(pos.x - width/2, pos.y - height/2, width, height);
+      
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+
+      ctx.fillStyle = '#000';
+      ctx.font = '14px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(concept.label, pos.x, pos.y);
+    });
+
+    ctx.restore();
+  }, [filteredConcepts, filteredRelations, selectedConcept, searchTerm, zoom, pan, nodePositions]);
+
+  // マウスイベントハンドラ
+  const handleCanvasClick = (event) => {
+    const canvas = canvasRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left - pan.x - canvas.width / 2) / zoom;
+    const y = (event.clientY - rect.top - pan.y - canvas.height / 2) / zoom;
+
+    const clickedConcept = filteredConcepts.find(concept => {
+      const pos = nodePositions[concept.id] || { x: 0, y: 0 };
+      
+      const ctx = canvas.getContext('2d');
+      ctx.font = '14px monospace';
+      const textMetrics = ctx.measureText(concept.label);
+      const padding = 20;
+      const width = textMetrics.width + padding * 2;
+      const height = 40;
+      
+      return x >= pos.x - width/2 && x <= pos.x + width/2 &&
+             y >= pos.y - height/2 && y <= pos.y + height/2;
+    });
+
+    setSelectedConcept(clickedConcept || null);
+  };
+
+  const handleMouseDown = (e) => {
+    if (e.shiftKey) {
+      setIsDragging(true);
+      setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+    }
+  };
+
+  const handleMouseMove = (e) => {
+    if (isDragging) {
+      setPan({
+        x: e.clientX - dragStart.x,
+        y: e.clientY - dragStart.y
+      });
+    }
+  };
+
+  const handleMouseUp = () => {
+    setIsDragging(false);
+  };
+
+  const handleWheel = (e) => {
+    e.preventDefault();
+    const delta = e.deltaY > 0 ? 0.9 : 1.1;
+    setZoom(prev => Math.max(0.3, Math.min(3, prev * delta)));
+  };
+
+  const handleZoomIn = () => setZoom(prev => Math.min(prev * 1.2, 3));
+  const handleZoomOut = () => setZoom(prev => Math.max(prev / 1.2, 0.3));
+  const handleResetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  if (!data) {
+    return (
+      <div className="flex items-center justify-center h-full">
+        <p className="text-gray-500">データがロードされていません</p>
+      </div>
+    );
+  }
+
   return (
-  <div className="flex h-full">
-    {isSidebarVisible && (
-      <div className="w-64 bg-gray-100 border-r border-gray-300 p-4 overflow-y-auto">
-        <button
-          className="mb-4 px-2 py-1 bg-blue-500 text-white rounded hover:bg-blue-600"
-          onClick={() => setIsSidebarVisible(false)}
-        >
-          サイドバーを隠す
-        </button>
-        <div className="mb-4">
-          <input
-            type="text"
-            className="w-full p-2 border border-gray-300 rounded"
-            placeholder="概念検索..."
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-          />
-        </div>
-        <div>
-          <h4 className="font-semibold mb-2">概念一覧</h4>
-          <ul>
-            {filteredConcepts
-              .filter(c => c.label.includes(searchTerm))
-              .map(c => (
-                <li
-                  key={c.id}
-                  className={`p-2 rounded cursor-pointer ${selectedConcept?.id === c.id ? 'bg-blue-200' : 'hover:bg-gray-200'}`}
-                  onClick={() => setSelectedConcept(c)}
-                >
-                  {c.label}
-                </li>
-              ))}
-          </ul>
+    <div className="flex h-full">
+      {/* サイドパネル */}
+      <div className={`bg-white border-r overflow-y-auto transition-all duration-300 ${
+        isSidebarVisible ? 'w-80' : 'w-0'
+      }`}>
+        <div className={`${isSidebarVisible ? 'p-4' : 'overflow-hidden'}`}>
+          {/* 検索ボックス */}
+          <div className="mb-4">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
+              <input
+                type="text"
+                placeholder="概念を検索..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+
+          {/* メタデータ表示 */}
+          {data.metadata && (
+            <div className="mb-4 p-3 bg-gray-50 rounded-lg text-sm">
+              <p className="text-gray-600">ファイル: {data.metadata.fileName}</p>
+              <p className="text-gray-600">概念数: {filteredConcepts.length} / {data.metadata.conceptCount}</p>
+              <p className="text-gray-600">関係数: {filteredRelations.length} / {data.metadata.relationCount}</p>
+            </div>
+          )}
+
+          {/* シミュレーション制御 */}
+          <div className="mb-4">
+            <button
+              onClick={() => setIsSimulating(!isSimulating)}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded transition"
+            >
+              {isSimulating ? <Pause size={16} /> : <Play size={16} />}
+              {isSimulating ? 'シミュレーション停止' : 'シミュレーション開始'}
+            </button>
+          </div>
+
+          {/* 選択された概念の詳細 */}
+          {selectedConcept && (
+            <div className="p-4 bg-blue-50 rounded-lg">
+              <h3 className="font-bold text-lg mb-2">{selectedConcept.label}</h3>
+              {selectedConcept.def && (
+                <p className="text-sm text-gray-600 mb-2">{selectedConcept.def}</p>
+              )}
+              {selectedConcept.slots.length > 0 && (
+                <div className="mt-2">
+                  <p className="text-sm font-semibold">スロット:</p>
+                  <ul className="text-sm text-gray-600">
+                    {selectedConcept.slots.map(slot => (
+                      <li key={slot.id}>• {slot.role} ({slot.classConstraint})</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
-    )}
-    <div className="flex-1 relative">
-      {!isSidebarVisible && (
-        <button
-          className="absolute top-2 left-2 px-2 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 z-10"
-          onClick={() => setIsSidebarVisible(true)}
-        >
-          サイドバーを表示
-        </button>
-      )}
-      <canvas
-        ref={canvasRef}
-        width={1200}
-        height={800}
-      />
-    </div>
-  </div>
-  );
 
+      {/* グラフ表示エリア */}
+      <div className="flex-1 relative">
+        {/* サイドバートグルボタン */}
+        <button
+          onClick={() => setIsSidebarVisible(!isSidebarVisible)}
+          className="absolute top-4 left-4 z-10 p-2 bg-white rounded-lg shadow-md hover:bg-gray-100"
+          title={isSidebarVisible ? 'サイドバーを隠す' : 'サイドバーを表示'}
+        >
+          {isSidebarVisible ? (
+            <ChevronLeft size={20} />
+          ) : (
+            <ChevronRight size={20} />
+          )}
+        </button>
+
+        {/* ズームコントロール */}
+        <div className="absolute top-4 right-4 flex flex-col gap-2 bg-white rounded-lg shadow-md p-2">
+          <button
+            onClick={handleZoomIn}
+            className="p-2 hover:bg-gray-100 rounded"
+            title="ズームイン"
+          >
+            <ZoomIn size={20} />
+          </button>
+          <button
+            onClick={handleZoomOut}
+            className="p-2 hover:bg-gray-100 rounded"
+            title="ズームアウト"
+          >
+            <ZoomOut size={20} />
+          </button>
+          <button
+            onClick={handleResetView}
+            className="p-2 hover:bg-gray-100 rounded"
+            title="リセット"
+          >
+            <Move size={20} />
+          </button>
+        </div>
+
+        {/* 操作説明 */}
+        <div className="absolute bottom-4 left-4 bg-white rounded-lg shadow-md p-3 text-sm text-gray-600">
+          <p>Shift + ドラッグ: 画面移動</p>
+          <p>マウスホイール: ズーム</p>
+          <p>クリック: 概念選択</p>
+          <p className="text-xs mt-1">ルートノード（赤）と選択中のノードは固定</p>
+        </div>
+
+        {/* ズームレベル表示 */}
+        <div className={`absolute top-4 ${isSidebarVisible ? 'left-16' : 'left-16'} bg-white rounded-lg shadow-md px-3 py-2 text-sm text-gray-700`}>
+          ズーム: {Math.round(zoom * 100)}%
+        </div>
+
+        {/* Canvas */}
+        <canvas
+          ref={canvasRef}
+          className="w-full h-full cursor-crosshair"
+          onClick={handleCanvasClick}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
+          onWheel={handleWheel}
+        />
+      </div>
+    </div>
+  );
 };
+
+{/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
 const MetaCognitionPanel = ({ highlightedIndices }: { highlightedIndices: number[] }) => {
@@ -342,18 +2045,12 @@ const MetaCognitionPanel = ({ highlightedIndices }: { highlightedIndices: number
         ))}
       </div>
       <div className="mt-4 text-xs text-gray-500">※ 各領域の内容はご要望に応じて編集できます</div>
-	</div>
+    </div>
   );
-}
+};
 
 // ==================== メインコンポーネント ====================
 function MelageEditor() {
-  // スライドプレビュー用: マウスオーバー/アウトのダミー関数
-  const handleSlideMouseOver = useCallback(() => {}, []);
-  // フォーマットボタン用のダミー関数
-  const handleFormat = useCallback(() => {
-    alert('フォーマット処理（ダミー）');
-  }, []);
   // メタ認知知識パネル外クリックでハイライト解除
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -368,8 +2065,6 @@ function MelageEditor() {
   // メタ認知知識の複数ハイライト用
   const [highlightedMetaAreas, setHighlightedMetaAreas] = useState<number[]>([]);
   const [highlightedMetaArea, setHighlightedMetaArea] = useState<number | null>(null);
-  // 初期マークダウン（空文字列で初期化）
-  const initialMarkdown = '';
   const [markdown, setMarkdown] = useState(initialMarkdown);
   const [slides, setSlides] = useState([]);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
@@ -486,29 +2181,29 @@ function MelageEditor() {
     const newMarkdown = markdown.substring(0, start) + text + markdown.substring(end);
     setMarkdown(newMarkdown);
     
-    useEffect(() => {
-      if (!networkRef.current) return;
-      let cleanup = () => {};
-      const loadVisJs = async () => {
-        try {
-          // ...existing vis.js loading logic...
-          // ここにネットワーク初期化処理を記述
-          // クリーンアップ関数をセット
-          cleanup = () => {
-            window.removeEventListener('resize', handleResize);
-            if (network) {
-              network.destroy();
-            }
-          };
-        } catch (error) {
-          console.error('ネットワーク初期化エラー:', error);
-          setNetworkError(true);
-          setIsLoading(false);
-        }
-      };
-      loadVisJs();
-      return () => cleanup();
-    }, [semanticData, currentSlideIndex, selectedSemanticRow]);
+    setTimeout(() => {
+      textareaRef.current.setSelectionRange(start + text.length, start + text.length);
+      textareaRef.current.focus();
+    }, 0);
+  }, [markdown]);
+
+  const handleFormat = useCallback((prefix, suffix) => {
+    if (!textareaRef.current) return;
+    
+    const start = textareaRef.current.selectionStart;
+    const end = textareaRef.current.selectionEnd;
+    const selectedText = markdown.substring(start, end);
+    const formattedText = prefix + selectedText + suffix;
+    const newMarkdown = markdown.substring(0, start) + formattedText + markdown.substring(end);
+    setMarkdown(newMarkdown);
+    
+    setTimeout(() => {
+      textareaRef.current.setSelectionRange(start + prefix.length, start + prefix.length + selectedText.length);
+      textareaRef.current.focus();
+    }, 0);
+  }, [markdown]);
+
+  const handleSlideMouseOver = useCallback((event) => {
     const target = event.target;
     if (!target) return;
     
@@ -1017,7 +2712,7 @@ function MelageEditor() {
       />
     </div>
   );
-}
+};
 
 // ==================== ステータスバーコンポーネント ====================
 const StatusBar = ({ slideCount, currentSlide, characterCount }) => (
@@ -1034,5 +2729,3 @@ const StatusBar = ({ slideCount, currentSlide, characterCount }) => (
 );
 
 export default MelageEditor;
-
-
