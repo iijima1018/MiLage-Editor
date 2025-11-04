@@ -552,6 +552,8 @@ const UnifiedSemanticEditor = ({
   markdown, 
   selectedSemanticRow, 
   setSelectedSemanticRow, 
+  selectedSemanticRows,
+  setSelectedSemanticRows,
   onRowHover,
   setHighlightedMetaAreas,
   metaCognitionAreaCount
@@ -836,7 +838,14 @@ const UnifiedSemanticEditor = ({
         );
       case 'metacognition': {
         // クリックで編集モードに入る（領域番号選択UIに切り替わる）
-        const areaNums = value.split(',').map((v: any) => parseInt(v)).filter((n: any) => !isNaN(n));
+        // 保存されている値は 1-based ("1" = 領域1) のため、表示側でクリックスタート時に
+        // MetaCognitionPanel に渡すインデックスは 0-based に変換する。
+        const areaNums = (String(value || '').split(',')
+          .map((v: any) => parseInt(v))
+          .filter((n: any) => !isNaN(n))
+          .map((n: number) => n - 1)
+          .filter((n: number) => n >= 0)
+        );
         const handleClick = () => {
           if (setHighlightedMetaAreas) setHighlightedMetaAreas(areaNums);
           startEditing(globalIndex, field);
@@ -923,7 +932,8 @@ const UnifiedSemanticEditor = ({
           </thead>
           <tbody>
             {allSemanticData.map((row) => {
-              const isSelected = selectedSemanticRow === row.globalIndex;
+              // isSelected は単一選択(selectedSemanticRow) か、複数選択(selectedSemanticRows) のいずれかに含まれる場合に true
+              const isSelected = selectedSemanticRow === row.globalIndex || selectedSemanticRows.includes(row.globalIndex);
               const isHovered = hoveredRow === row.globalIndex;
               const rowBgColor = getRowBgColor(row, row.globalIndex, isSelected, isHovered);
 
@@ -938,7 +948,35 @@ const UnifiedSemanticEditor = ({
                     <input
                       type="checkbox"
                       checked={isSelected}
-                      onChange={() => setSelectedSemanticRow(isSelected ? null : row.globalIndex)}
+                      onChange={() => {
+                        const wasSelected = selectedSemanticRow === row.globalIndex || selectedSemanticRows.includes(row.globalIndex);
+                        if (wasSelected) {
+                          // 抜く（複数選択配列から除外）
+                          const newRows = selectedSemanticRows.filter(i => i !== row.globalIndex);
+                          setSelectedSemanticRows(newRows);
+                          if (selectedSemanticRow === row.globalIndex) {
+                            setSelectedSemanticRow(newRows.length > 0 ? newRows[0] : null);
+                          }
+                          setHighlightedMetaAreas([]);
+                        } else {
+                          // 追加（複数選択配列に追加）
+                          const newRows = Array.from(new Set([...selectedSemanticRows, row.globalIndex]));
+                          setSelectedSemanticRows(newRows);
+                          setSelectedSemanticRow(row.globalIndex);
+                          // ハイライトはその行のメタ認知に基づく（最初の値を使う）
+                          if (row?.metacognition && String(row.metacognition).trim() !== '') {
+                            const first = String(row.metacognition).split(',')[0];
+                            const idx = parseInt(first);
+                            if (!isNaN(idx)) {
+                              setHighlightedMetaAreas([idx - 1]);
+                            } else {
+                              setHighlightedMetaAreas([]);
+                            }
+                          } else {
+                            setHighlightedMetaAreas([]);
+                          }
+                        }
+                      }}
                       className="cursor-pointer"
                     />
                   </td>
@@ -2022,7 +2060,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices }: { highlightedIndices: number[] }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick }: { highlightedIndices: number[], onAreaClick?: (index: number) => void }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const areas = [
     '領域1', '領域2', '領域3', '領域4', '領域5', '領域6', '領域7'
@@ -2030,6 +2068,10 @@ const MetaCognitionPanel = ({ highlightedIndices }: { highlightedIndices: number
   useEffect(() => {
     setSelectedIndices(highlightedIndices.filter(idx => idx >= 0 && idx < areas.length));
   }, [highlightedIndices]);
+  const handleClick = (idx: number) => {
+    setSelectedIndices([idx]);
+    if (onAreaClick) onAreaClick(idx);
+  };
   return (
     <div className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col">
       <h2 className="text-lg font-semibold mb-4 text-blue-800">メタ認知知識 (Meta-cognitive Knowledge)</h2>
@@ -2038,7 +2080,7 @@ const MetaCognitionPanel = ({ highlightedIndices }: { highlightedIndices: number
           <div
             key={idx}
             className={`border rounded p-3 cursor-pointer transition-colors ${selectedIndices.includes(idx) ? 'bg-blue-200 border-blue-500' : 'bg-gray-50'}`}
-            onClick={() => setSelectedIndices([idx])}
+            onClick={() => handleClick(idx)}
           >
             {label}
           </div>
@@ -2071,7 +2113,9 @@ function MelageEditor() {
   const [contextMenu, setContextMenu] = useState(null);
   const [draggedSlide, setDraggedSlide] = useState(null);
   const [semanticData, setSemanticData] = useState({});
-  const [selectedSemanticRow, setSelectedSemanticRow] = useState(null);
+  const [selectedSemanticRow, setSelectedSemanticRow] = useState<number | null>(null);
+  // 複数選択対応: MetaCognitionPanel の領域クリック時に複数行を選択するための配列
+  const [selectedSemanticRows, setSelectedSemanticRows] = useState<number[]>([]);
   const [highlightedLines, setHighlightedLines] = useState([]);
   const [semanticHighlightedLines, setSemanticHighlightedLines] = useState([]);
   const [markdownContextMenu, setMarkdownContextMenu] = useState(null);
@@ -2106,6 +2150,37 @@ function MelageEditor() {
     const parsedSlides = parseMarkdown(markdown);
     setSlides(parsedSlides);
   }, [markdown]);
+
+  // メタ認知パネルで領域をクリックしたときに、該当するセマンティクス行を選択する
+  const handleMetaAreaClick = useCallback((areaIndex0: number) => {
+    // areaIndex0 は 0-based。データ中の metacognition は 1-based の数字で保存されているはず。
+    // 全スライドを走査して、該当領域を持つ行のグローバルインデックスを全て集める
+    const matches: number[] = [];
+    let global = 0;
+    for (let s = 0; s < slides.length; s++) {
+      const slideData = semanticData[s] || [];
+      for (let r = 0; r < slideData.length; r++) {
+        const row = slideData[r];
+        const areas = String(row.metacognition || '').split(',').map((v: any) => parseInt(v)).filter((n: any) => !isNaN(n));
+        if (areas.includes(areaIndex0 + 1)) {
+          matches.push(global);
+        }
+        global++;
+      }
+    }
+
+    if (matches.length > 0) {
+      // 見つかった行を全て選択状態にする
+      setSelectedSemanticRows(matches);
+      setSelectedSemanticRow(matches[0]);
+      setHighlightedMetaAreas([areaIndex0]);
+    } else {
+      // 見つからなければ選択解除して領域だけハイライト
+      setSelectedSemanticRows([]);
+      setSelectedSemanticRow(null);
+      setHighlightedMetaAreas([areaIndex0]);
+    }
+  }, [slides, semanticData]);
 
   const updateSemanticDataOnMarkdownChange = useCallback((newMarkdown) => {
     const newSlides = parseMarkdown(newMarkdown);
@@ -2650,7 +2725,7 @@ function MelageEditor() {
         <div className="flex-1 flex flex-col min-w-0 bg-white p-0" style={{overflow: 'hidden'}}>
           <div className="meta-semantic-container flex flex-col" style={{ height: '100%', width: '100%' }}>
             <div style={{ height: metaPanelHeight, minHeight: 0, overflow: 'auto', flex: 'none' }}>
-              <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} />
+              <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} onAreaClick={handleMetaAreaClick} />
             </div>
             <Divider orientation="horizontal" onResize={handleVerticalResize} style={{height: DIVIDER_HEIGHT, minHeight: DIVIDER_HEIGHT, maxHeight: DIVIDER_HEIGHT}} />
             <div style={{ height: semanticEditorHeight, minHeight: 0, overflow: 'auto', flex: 'none' }}>
@@ -2663,6 +2738,8 @@ function MelageEditor() {
                 markdown={markdown}
                 selectedSemanticRow={selectedSemanticRow}
                 setSelectedSemanticRow={setSelectedSemanticRow}
+                selectedSemanticRows={selectedSemanticRows}
+                setSelectedSemanticRows={setSelectedSemanticRows}
                 onRowHover={() => {}}
                 setHighlightedMetaAreas={setHighlightedMetaAreas}
                 metaCognitionAreaCount={7} // MetaCognitionPanelのareas配列長と合わせる
