@@ -15,7 +15,8 @@
     "dependencies": {
         "lucide-react": "^0.513.0",
         "react": "^19.1.0",
-        "react-dom": "^19.1.0"
+        "react-dom": "^19.1.0",
+        "react-textarea-autosize": "^8.5.9"
     },
     "devDependencies": {
         "@types/react": "^19.1.6",
