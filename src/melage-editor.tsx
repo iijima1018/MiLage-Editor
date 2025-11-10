@@ -31,23 +31,29 @@ import {
 
 // マークダウンをパースしてスライドに変換する関数
 const parseMarkdown = (markdown: any) => {
-  return markdown.split('---').map((slideContent: any, index: any) => ({
-    id: index,
-    content: slideContent.trim(),
-    html: `<div class="slide-content h-full">
-      ${slideContent
-        .trim()
-        .replace(/^# (.+)$/gm, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>')
-        .replace(/^## (.+)$/gm, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>')
-        .replace(/^### (.+)$/gm, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>')
-        .replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
-        .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>')
-        .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>')
-        .replace(/\n\n/g, '<br/><br/>')
-      }
-    </div>`
-  }));
+  return markdown.split('---').map((slideContent: any, index: any) => {
+    const raw = slideContent.trim();
+    let processed = raw
+      .replace(/^# (.+)$/gm, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>')
+      .replace(/^## (.+)$/gm, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>')
+      .replace(/^### (.+)$/gm, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>')
+      .replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
+      .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>')
+      .replace(/\n\n/g, '<br/><br/>');
+
+    // 連続する <li> 要素を <ul> でラップしてリスト表示を整える
+    processed = processed.replace(/((?:<li class="mb-1">[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
+      return `<ul class="ml-6 list-disc space-y-1">${match}</ul>`;
+    });
+
+    return {
+      id: index,
+      content: raw,
+      html: `<div class="slide-content h-full">${processed}</div>`
+    };
+  });
 };
 // スライドの開始行を計算
 const calculateSlideStartLine = (slideIndex: any, markdown: any) => {
@@ -286,7 +292,7 @@ const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
 );
 
 // ==================== ツールバーコンポーネント ====================
-const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide }: any) => {
+const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -345,6 +351,14 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
         </button>
         <button className={styles.button.base} title="設定">
           <Settings size={16} />
+        </button>
+        {/* MetaCognitionPanel トグル（ツールバー右側） */}
+        <button
+          onClick={onToggleMetaPanel}
+          className="px-2 py-1 ml-2 text-sm bg-gray-100 hover:bg-gray-200 rounded"
+          title={isMetaPanelVisible ? 'メタ認知パネルを非表示' : 'メタ認知パネルを表示'}
+        >
+          {isMetaPanelVisible ? 'メタ認知非表示' : 'メタ認知表示'}
         </button>
       </div>
     </div>
@@ -565,8 +579,19 @@ const UnifiedSemanticEditor = ({
     if (!row) return;
     const { originalSlideIndex, localIndex } = row;
     const currentSlideData = semanticData[originalSlideIndex] || [];
-  const newSlideData = currentSlideData.filter((_: any, idx: any) => idx !== localIndex);
-        const metaCognitionAreaCount = 3; // メタ認知領域数
+    const newSlideData = currentSlideData.filter((_: any, idx: any) => idx !== localIndex);
+    // 更新コールバックを親に渡してデータを反映
+    if (typeof onSemanticChange === 'function') {
+      onSemanticChange(originalSlideIndex, newSlideData);
+    }
+    // 選択状態が削除された行を指していたら解除
+    if (selectedSemanticRow === globalIndex) {
+      setSelectedSemanticRow(null);
+    }
+    // 複数選択配列にも含まれていれば削除
+    if (selectedSemanticRows && selectedSemanticRows.length > 0) {
+      setSelectedSemanticRows(selectedSemanticRows.filter(i => i !== globalIndex));
+    }
   };
   const [editingCell, setEditingCell] = useState(null);
   const [tempValue, setTempValue] = useState('');
@@ -2098,7 +2123,12 @@ function MelageEditor() {
     const handleClick = (e: MouseEvent) => {
       const panel = document.querySelector('.meta-cognition-panel');
       if (panel && !panel.contains(e.target as Node)) {
+        // もし MetaCognitionPanel の外をクリックしたら、
+        // - メタ認知領域のハイライトを消し
+        // - MetaCognition に紐づくテーブルの選択状態（複数・単一とも）を解除する
         setHighlightedMetaAreas([]);
+        setSelectedSemanticRows([]);
+        setSelectedSemanticRow(null);
       }
     };
     document.addEventListener('mousedown', handleClick);
@@ -2133,6 +2163,8 @@ function MelageEditor() {
   const INIT_SEMANTIC_HEIGHT = 420; // px (初期値)
   const [metaPanelHeight, setMetaPanelHeight] = useState(INIT_META_HEIGHT);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState(INIT_SEMANTIC_HEIGHT);
+  // メタ認知パネルの表示・非表示フラグ
+  const [isMetaPanelVisible, setIsMetaPanelVisible] = useState(true);
   const handleVerticalResize = useCallback((delta: number) => {
     setMetaPanelHeight(prevMeta => {
       const container = document.querySelector('.meta-semantic-container') as HTMLElement | null;
@@ -2615,6 +2647,8 @@ function MelageEditor() {
         currentSlide={currentSlideIndex}
         onSlideAction={handleSlideAction}
         onExportSlide={exportSlideAsPNG}
+        isMetaPanelVisible={isMetaPanelVisible}
+        onToggleMetaPanel={() => setIsMetaPanelVisible(v => !v)}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -2724,11 +2758,16 @@ function MelageEditor() {
         <Divider orientation="vertical" onResize={handleHorizontalResize} />
         <div className="flex-1 flex flex-col min-w-0 bg-white p-0" style={{overflow: 'hidden'}}>
           <div className="meta-semantic-container flex flex-col" style={{ height: '100%', width: '100%' }}>
-            <div style={{ height: metaPanelHeight, minHeight: 0, overflow: 'auto', flex: 'none' }}>
-              <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} onAreaClick={handleMetaAreaClick} />
+            <div style={{ height: isMetaPanelVisible ? metaPanelHeight : 0, minHeight: 0, overflow: 'auto', flex: 'none' }}>
+              {isMetaPanelVisible && (
+                <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} onAreaClick={handleMetaAreaClick} />
+              )}
             </div>
-            <Divider orientation="horizontal" onResize={handleVerticalResize} style={{height: DIVIDER_HEIGHT, minHeight: DIVIDER_HEIGHT, maxHeight: DIVIDER_HEIGHT}} />
-            <div style={{ height: semanticEditorHeight, minHeight: 0, overflow: 'auto', flex: 'none' }}>
+            {isMetaPanelVisible && (
+              <Divider orientation="horizontal" onResize={handleVerticalResize} style={{height: DIVIDER_HEIGHT, minHeight: DIVIDER_HEIGHT, maxHeight: DIVIDER_HEIGHT}} />
+            )}
+
+            <div style={{ height: isMetaPanelVisible ? semanticEditorHeight : (metaPanelHeight + semanticEditorHeight), minHeight: 0, overflow: 'auto', flex: 'none' }}>
               {/* MetaCognitionPanelの領域数を取得して渡す */}
               <UnifiedSemanticEditor
                 slides={slides}
