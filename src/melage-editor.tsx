@@ -2111,7 +2111,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick }: { highlightedIn
           </div>
         ))}
       </div>
-      <div className="mt-4 text-xs text-gray-500">※ 各領域の内容はご要望に応じて編集できます</div>
+      
     </div>
   );
 };
@@ -2151,6 +2151,7 @@ function MelageEditor() {
   const [markdownContextMenu, setMarkdownContextMenu] = useState(null);
   const [selectedRange, setSelectedRange] = useState(null);
   const textareaRef = useRef(null);
+  const lastHoveredEl = useRef<HTMLElement | null>(null);
   const [leftPanelWidth, setLeftPanelWidth] = useState(40);
   const [previewHeight, setPreviewHeight] = useState(40);
   const [thumbnailHeight, setThumbnailHeight] = useState(150);
@@ -2311,34 +2312,49 @@ function MelageEditor() {
   }, [markdown]);
 
   const handleSlideMouseOver = useCallback((event) => {
-    const target = event.target;
-    if (!target) return;
-    
-    target.style.backgroundColor = 'rgba(255, 255, 0, 0.2)';
-    
+    const rawTarget = event.target as HTMLElement | null;
+    if (!rawTarget) return;
+
+    // 近傍の意味ある要素を探す（li, h1-3, p 等）
+    const el = (rawTarget.closest && (rawTarget.closest('li, h1, h2, h3, p') as HTMLElement)) || rawTarget;
+    if (!el) return;
+
+    // 以前ハイライトした要素があればクリア
+    if (lastHoveredEl.current && lastHoveredEl.current !== el) {
+      try { lastHoveredEl.current.style.backgroundColor = ''; } catch (e) {}
+    }
+
+    try { el.style.backgroundColor = 'rgba(255, 255, 0, 0.08)'; } catch (e) {}
+    lastHoveredEl.current = el;
+
     const slideContent = slides[currentSlideIndex]?.content || '';
     const lines = slideContent.split('\n');
-    const elementText = target.textContent?.trim();
-    
+    const elementText = (el.textContent || '').trim();
+
     if (elementText) {
-      const matchingLines = lines.reduce((acc, line, index) => {
-        if (line.includes(elementText.substring(0, 20))) {
-          return [...acc, index];
-        }
+      // まず厳密位置を探す
+      const pos = findTextPosition(lines, elementText);
+      if (pos !== -1) {
+        setHighlightedLines([pos]);
+        return;
+      }
+
+      // フォールバック: 部分一致で複数行をハイライト
+      const snippet = elementText.substring(0, 20);
+      const matchingLines = lines.reduce((acc: number[], line: string, index: number) => {
+        if (line.includes(snippet)) return [...acc, index];
         return acc;
       }, []);
-      
-      if (matchingLines.length > 0) {
-        setHighlightedLines(matchingLines);
-      }
+      if (matchingLines.length > 0) setHighlightedLines(matchingLines);
     }
   }, [slides, currentSlideIndex]);
 
   const handleSlideMouseOut = useCallback((event) => {
-    const target = event.target;
-    if (!target) return;
-    
-    target.style.backgroundColor = '';
+    // クリアは lastHoveredEl を使って確実に行う
+    if (lastHoveredEl.current) {
+      try { lastHoveredEl.current.style.backgroundColor = ''; } catch (e) {}
+      lastHoveredEl.current = null;
+    }
     setHighlightedLines([]);
   }, []);
 
