@@ -32,7 +32,9 @@ import {
 // マークダウンをパースしてスライドに変換する関数
 const parseMarkdown = (markdown: any) => {
   return markdown.split('---').map((slideContent: any, index: any) => {
-    const raw = slideContent.trim();
+    // Do NOT trim here: preserve user's leading/trailing blank lines so
+    // round-trip editing between markdown <-> slide-content doesn't change spacing.
+    const raw = slideContent;
     let processed = raw
       .replace(/^# (.+)$/gm, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>')
       .replace(/^## (.+)$/gm, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>')
@@ -40,8 +42,15 @@ const parseMarkdown = (markdown: any) => {
       .replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
       .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>')
       .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
-      .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>')
-      .replace(/\n\n/g, '<br/><br/>');
+      .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>');
+
+    // Preserve paragraphs and explicit blank lines: convert double newlines to a visible gap
+    // while keeping single newlines as line breaks within a paragraph.
+    processed = processed.split(/\n{2,}/g).map(block => block.replace(/\n/g, '<br/>')).join('<br/><br/>');
+
+    // remove accidental <br/> that were inserted between list items so they remain adjacent
+    // e.g. turn '</li><br/><li...' back into '</li><li...'
+    processed = processed.replace(/<\/li>\s*<br\s*\/?>(\s*)<li/g, '</li><li');
 
     // 連続する <li> 要素を <ul> でラップしてリスト表示を整える
     processed = processed.replace(/((?:<li class="mb-1">[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
@@ -264,11 +273,12 @@ const LineNumberTextarea = ({ value, onChange, textareaRef, className, placehold
         onChange={onChange}
         onScroll={handleScroll}
         onContextMenu={onContextMenu}
-        className={`flex-1 p-4 pl-2 text-sm font-mono resize-none bg-gray-900 text-green-400 overflow-auto leading-5 relative z-20 ${className}`}
+        className={`flex-1 p-4 pl-2 text-sm font-mono resize-y bg-gray-900 text-green-400 overflow-auto leading-5 relative z-20 ${className}`}
         placeholder={placeholder}
         style={{ 
           fontSize: '14px',
-          lineHeight: '20px'
+          lineHeight: '20px',
+          minHeight: '120px'
         }}
       />
     </div>
@@ -292,7 +302,7 @@ const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
 );
 
 // ==================== ツールバーコンポーネント ====================
-const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel }: any) => {
+const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -307,10 +317,10 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
     { icon: AlignRight, action: () => onFormat('\n<div align="right">', '</div>\n'), tooltip: '右揃え' },
   ];
 
-  const insertButtons = [
+    const insertButtons = [
     { icon: Type, action: () => onInsert('# タイトル\n'), tooltip: 'タイトル追加' },
     { icon: List, action: () => onInsert('- リスト項目\n'), tooltip: 'リスト追加' },
-    { icon: Image, action: () => onInsert('![画像](url)\n'), tooltip: '画像追加' },
+    { icon: Image, action: () => { if (typeof onInsertImage === 'function') onInsertImage(); else onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
   ];
 
   const fileButtons = [
@@ -2223,6 +2233,9 @@ function MelageEditor() {
   const [highlightedMetaArea, setHighlightedMetaArea] = useState<number | null>(null);
   const [markdown, setMarkdown] = useState(initialMarkdown);
   const [slides, setSlides] = useState([]);
+  // 編集中のスライドHTMLを保持
+  const [editingSlideHTML, setEditingSlideHTML] = useState('');
+  const editingDebounceRef = useRef<number | null>(null);
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [contextMenu, setContextMenu] = useState(null);
   const [draggedSlide, setDraggedSlide] = useState(null);
@@ -2236,6 +2249,7 @@ function MelageEditor() {
   const [selectedRange, setSelectedRange] = useState(null);
   const textareaRef = useRef(null);
   const lastHoveredEl = useRef<HTMLElement | null>(null);
+  const slideEditableRef = useRef<HTMLDivElement | null>(null);
   const [leftPanelWidth, setLeftPanelWidth] = useState(40);
   const [previewHeight, setPreviewHeight] = useState(40);
   const [thumbnailHeight, setThumbnailHeight] = useState(150);
@@ -2267,6 +2281,89 @@ function MelageEditor() {
     const parsedSlides = parseMarkdown(markdown);
     setSlides(parsedSlides);
   }, [markdown]);
+
+  // HTML -> Markdown の簡易変換 (h1/h2/h3, ul/li, strong/em, br, p/div)
+  const htmlToMarkdown = (html: string) => {
+    const doc = document.createElement('div');
+    doc.innerHTML = html || '';
+
+    const convertNode = (node: ChildNode): string => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        // preserve user's explicit newlines/spaces within text nodes
+        return (node.textContent || '').replace(/\u00A0/g, ' ');
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('').trim();
+      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('').trim();
+      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('').trim();
+      if (tag === 'br') return '\n';
+      if (tag === 'ul') {
+        return Array.from(el.children as any).map((li: any) => {
+          const text = Array.from(li.childNodes).map(convertNode).join('').trim();
+          return '- ' + text;
+        }).join('\n');
+      }
+      if (tag === 'ol') {
+        return Array.from(el.children as any).map((li: any, idx: number) => {
+          const text = Array.from(li.childNodes).map(convertNode).join('').trim();
+          return (idx + 1) + '. ' + text;
+        }).join('\n');
+      }
+      if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
+      if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
+      if (tag === 'p' || tag === 'div') {
+        // preserve block-level separation created by user Enter
+        // Trim leading/trailing whitespace for each child block so typing
+        // on the next line doesn't carry over an accidental leading space.
+        const childParts = Array.from(el.childNodes).map(convertNode).map(s => s || '').map(s => s.replace(/^\s+/, '').replace(/\s+$/, '')).filter(Boolean);
+        return childParts.join('\n');
+      }
+  // default: inline container (no extra separators)
+  return Array.from(el.childNodes).map(convertNode).join('');
+    };
+
+    const parts = Array.from(doc.childNodes).map(convertNode).map(s => s);
+    // join top-level blocks with a single newline; preserve user explicit newlines
+    let md = parts.join('\n');
+    // Collapse accidental multiple newlines to a single newline so a single Enter
+    // in the editor maps to one line break in Markdown (avoid multi-line gaps).
+    md = md.replace(/\n{2,}/g, '\n');
+    return md;
+  };
+
+  // Sync editable slide content into the editable div when slide changes,
+  // but do not overwrite while the user is actively editing (focused).
+  useEffect(() => {
+    const el = slideEditableRef.current;
+    if (!el) return;
+    if (document.activeElement === el) return; // don't clobber while editing
+    let desiredHtml = slides[currentSlideIndex]?.html || slides[currentSlideIndex]?.content || '';
+    // If the slide HTML contains only an empty slide-content wrapper with a single <br>,
+    // treat it as empty to avoid an accidental visual gap in the editable area.
+    try {
+      const onlyEmptySlideDiv = /^\s*<div[^>]*class=["'][^"']*slide-content[^"']*["'][^>]*>\s*(?:<br\s*\/?>)?\s*<\/div>\s*$/i;
+      if (onlyEmptySlideDiv.test(desiredHtml)) {
+        desiredHtml = '';
+      }
+    } catch (err) {}
+
+    if (el.innerHTML !== desiredHtml) el.innerHTML = desiredHtml;
+    setEditingSlideHTML(desiredHtml);
+  }, [currentSlideIndex, slides]);
+
+  // cleanup debounce on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        if (editingDebounceRef.current) {
+          clearTimeout(editingDebounceRef.current);
+          editingDebounceRef.current = null;
+        }
+      } catch (err) {}
+    };
+  }, []);
 
   // メタ認知パネルで領域をクリックしたときに、該当するセマンティクス行を選択する
   const handleMetaAreaClick = useCallback((areaIndex0: number) => {
@@ -2378,6 +2475,76 @@ function MelageEditor() {
       textareaRef.current.focus();
     }, 0);
   }, [markdown]);
+
+  // Insert local image into the contentEditable slide at the current caret position.
+  const handleInsertImage = useCallback(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.style.display = 'none';
+    input.onchange = async () => {
+      const file = (input.files && input.files[0]) || null;
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result as string;
+        const el = slideEditableRef.current;
+        if (!el) return;
+        el.focus();
+        const sel = window.getSelection();
+        let range: Range | null = null;
+        if (sel && sel.rangeCount > 0) {
+          range = sel.getRangeAt(0);
+        }
+        if (!range) {
+          // append at end
+          el.insertAdjacentHTML('beforeend', `<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+        } else {
+          try {
+            range.deleteContents();
+            const frag = range.createContextualFragment(`<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+            range.insertNode(frag);
+            // move caret after inserted node
+            sel.removeAllRanges();
+            const newRange = document.createRange();
+            const lastChild = el.lastChild;
+            if (lastChild) {
+              newRange.setStartAfter(lastChild);
+            } else {
+              newRange.setStart(el, el.childNodes.length);
+            }
+            newRange.collapse(true);
+            sel.addRange(newRange);
+          } catch (err) {
+            // fallback: append
+            el.insertAdjacentHTML('beforeend', `<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+          }
+        }
+
+        // update editing state and sync to markdown immediately
+        const html = el.innerHTML;
+        setEditingSlideHTML(html);
+        try {
+          const converted = htmlToMarkdown(html);
+          const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+            if (idx === currentSlideIndex) return converted;
+            return s.content || '';
+          });
+          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          setMarkdown(newMarkdown);
+          const parsed = parseMarkdown(newMarkdown);
+          setSlides(parsed);
+        } catch (err) {
+          console.error('image insert sync failed', err);
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+    document.body.appendChild(input);
+    input.click();
+    // cleanup input after selection (onchange will handle)
+    setTimeout(() => { try { input.remove(); } catch (e) {} }, 1000);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides]);
 
   const handleFormat = useCallback((prefix, suffix) => {
     if (!textareaRef.current) return;
@@ -2756,6 +2923,7 @@ function MelageEditor() {
         onExportSlide={exportSlideAsPNG}
         isMetaPanelVisible={isMetaPanelVisible}
         onToggleMetaPanel={() => setIsMetaPanelVisible(v => !v)}
+        onInsertImage={handleInsertImage}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -2784,10 +2952,74 @@ function MelageEditor() {
                   className="w-full h-full p-4 overflow-auto"
                   onMouseOver={handleSlideMouseOver}
                   onMouseOut={handleSlideMouseOut}
-                  dangerouslySetInnerHTML={{ 
-                    __html: slides[currentSlideIndex]?.html || '<div class="text-gray-500">スライドを読み込み中...</div>' 
-                  }}
-                />
+                >
+                  {/* ここをcontentEditableにしてスライドの内容を直接編集できるようにします。
+                      編集後は markdown を更新してスライドを再生成します。 */}
+                  <div
+                    className="w-full h-full text-sm leading-6 outline-none"
+                    contentEditable
+                    suppressContentEditableWarning
+                    onInput={(e: any) => {
+                      const html = e.target.innerHTML || '';
+                      setEditingSlideHTML(html);
+                      // Debounced live update to markdown and slides
+                      try {
+                        if (editingDebounceRef.current) {
+                          clearTimeout(editingDebounceRef.current);
+                        }
+                      } catch (err) {}
+                      editingDebounceRef.current = window.setTimeout(() => {
+                        try {
+                          const converted = htmlToMarkdown(html);
+                          const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+                            if (idx === currentSlideIndex) return converted;
+                            return s.content || '';
+                          });
+                          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                          setMarkdown(newMarkdown);
+                          const parsed = parseMarkdown(newMarkdown);
+                          setSlides(parsed);
+                        } catch (err) {
+                          console.error('live sync failed', err);
+                        }
+                        editingDebounceRef.current = null;
+                      }, 300);
+                    }}
+                    onBlur={(e: any) => {
+                      // clear any pending debounce and perform final sync
+                      try {
+                        if (editingDebounceRef.current) {
+                          clearTimeout(editingDebounceRef.current);
+                          editingDebounceRef.current = null;
+                        }
+                      } catch (err) {}
+                      const html = editingSlideHTML || e.target.innerHTML || '';
+                      try {
+                        const converted = htmlToMarkdown(html);
+                        const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+                          if (idx === currentSlideIndex) return converted;
+                          return s.content || '';
+                        });
+                        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                        // Update markdown and slides synchronously so the markdown editor
+                        // reflects the change immediately and the slide state matches.
+                        setMarkdown(newMarkdown);
+                        const parsed = parseMarkdown(newMarkdown);
+                        setSlides(parsed);
+                        setEditingSlideHTML('');
+                      } catch (err) {
+                        console.error('failed to apply slide edit', err);
+                      }
+                    }}
+                    onKeyDown={(e: any) => {
+                      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        (e.target as HTMLElement).blur();
+                      }
+                    }}
+                    // 初期表示はスライドのプレーンテキスト（content）を innerText として入れる
+                    ref={slideEditableRef}
+                  />
+                </div>
               </div>
             </div>
           </div>
