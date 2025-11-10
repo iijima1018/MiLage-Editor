@@ -713,7 +713,15 @@ const UnifiedSemanticEditor = ({
 
     const newSlideData = [...currentSlideData];
     newSlideData[localIndex] = updateTextContentForRow(updatedRow, originalSlideIndex);
-    
+    // DEBUG: log the updated row before sending to parent
+    try {
+      console.debug('[UnifiedSemanticEditor.finishEditing] originalSlideIndex=', originalSlideIndex, 'localIndex=', localIndex, 'updatedRow=', JSON.parse(JSON.stringify(updatedRow)));
+      console.debug('[UnifiedSemanticEditor.finishEditing] newSlideData=', JSON.parse(JSON.stringify(newSlideData)));
+    } catch (e) {
+      console.debug('[UnifiedSemanticEditor.finishEditing] updatedRow=', updatedRow);
+      console.debug('[UnifiedSemanticEditor.finishEditing] newSlideData=', newSlideData);
+    }
+
     onSemanticChange(originalSlideIndex, newSlideData);
     setEditingCell(null);
     setTempValue('');
@@ -770,6 +778,7 @@ const UnifiedSemanticEditor = ({
             value={tempValue}
             onChange={handleChange}
             onBlur={handleBlur}
+            onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); handleBlur(); } }}
             autoFocus
             className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
             style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
@@ -793,6 +802,7 @@ const UnifiedSemanticEditor = ({
             value={tempValue}
             onChange={handleChange}
             onBlur={handleBlur}
+              onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); handleBlur(); } }}
             autoFocus
             className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
             style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
@@ -844,7 +854,7 @@ const UnifiedSemanticEditor = ({
   const unifiedHeight = '24px';
   const unifiedLineHeight = '16px';
   const commonClasses = "whitespace-pre-wrap break-words px-1 py-0.5 text-sm cursor-pointer text-gray-900 border border-gray-300 rounded bg-white min-w-0";
-  const commonStyle = { height: unifiedHeight, lineHeight: unifiedLineHeight, minHeight: 0, width: '100%', boxSizing: 'border-box' };
+  const commonStyle = { height: unifiedHeight, lineHeight: unifiedLineHeight, minHeight: 0, width: '100%', boxSizing: 'border-box' } as React.CSSProperties;
     switch (field) {
       case 'startLine':
       case 'endLine':
@@ -1065,12 +1075,59 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
     if (!networkRef.current) return;
     // vis.jsのスクリプトを動的に読み込む
     const loadVisJs = async () => {
-      // ...existing vis.js loading logic...
+      // 既にロード済みなら初期化だけ行う
+      try {
+        if ((window as any).vis) {
+          return initializeNetwork();
+        }
+
+        return await new Promise<any>((resolve, reject) => {
+          // 試行するスクリプト候補（public に置いた場合、src にある場合、CDN の順）
+          const candidates = ['/vis-network.min.js', '/src/vis-network.min.js', 'https://unpkg.com/vis-network@9.1.2/dist/vis-network.min.js'];
+
+          let tried = 0;
+          const tryLoad = (index: number) => {
+            if (index >= candidates.length) {
+              reject(new Error('Failed to load vis-network script from all candidates'));
+              return;
+            }
+            const src = candidates[index];
+            const script = document.createElement('script');
+            script.src = src;
+            script.async = true;
+            script.onload = () => {
+              try {
+                const cleanup = initializeNetwork();
+                resolve(cleanup);
+              } catch (err) {
+                reject(err);
+              }
+            };
+            script.onerror = () => {
+              // 次の候補を試す
+              script.remove();
+              tried++;
+              tryLoad(index + 1);
+            };
+            document.body.appendChild(script);
+          };
+
+          tryLoad(0);
+        });
+      } catch (err) {
+        throw err;
+      }
     };
     
 
     const initializeNetwork = () => {
       try {
+        // DEBUG: show incoming semanticData for troubleshooting
+        try {
+          console.debug('[NetworkVisualization] initializing network with semanticData=', JSON.parse(JSON.stringify(semanticData)));
+        } catch (e) {
+          console.debug('[NetworkVisualization] initializing network (raw semanticData)=', semanticData);
+        }
         // ネットワークデータの準備
         const nodes = [];
         const edges = [];
@@ -1078,10 +1135,11 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         let edgeId = 0;
         
         // 全スライドのセマンティクスデータからノードとエッジを生成
-        Object.entries(semanticData).forEach(([slideIndex, slideData]) => {
-          slideData?.forEach((row) => {
-            // 主語と目的語の両方が存在する場合のみ処理
-            if (!row.subject || !row.object || !row.predicate) return;
+        Object.entries(semanticData as any).forEach(([slideIndex, slideData]: any) => {
+          slideData?.forEach((row: any) => {
+            // 主語と目的語が存在する場合はエッジを作る（述語が空でも許容）
+            if (!row.subject || !row.object) return;
+            const predicateLabel = row.predicate || '';
             
             // 主語ノード（重複チェック）
             if (!nodeMap.has(row.subject)) {
@@ -1159,7 +1217,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
               id: edgeId++,
               from: row.subject,
               to: row.object,
-              label: row.predicate,
+              label: predicateLabel,
               arrows: {
                 to: {
                   enabled: true,
@@ -1187,8 +1245,8 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             
             // 自己ループの場合の特別な設定
             if (row.subject === row.object) {
-              edgeConfig.selfReferenceSize = 50;
-              edgeConfig.smooth = {
+              (edgeConfig as any).selfReferenceSize = 50;
+              (edgeConfig as any).smooth = {
                 enabled: true,
                 type: 'curvedCW',
                 roundness: 0.6
@@ -1198,7 +1256,9 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             edges.push(edgeConfig);
           });
         });
-        
+        // DEBUG: report counts
+        console.debug('[NetworkVisualization] built nodes=', nodes.length, 'edges=', edges.length);
+
         // vis.jsのデータセット
         const data = {
           nodes: new window.vis.DataSet(nodes),
@@ -1312,7 +1372,22 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       }
     };
     
-    loadVisJs();
+    // loadVisJs は初期化処理を行い、クリーンアップ関数を返す
+    let cleanupFn: any = null;
+    loadVisJs().then((cleanup) => {
+      cleanupFn = cleanup;
+    }).catch((err) => {
+      console.error('vis.js load/init error:', err);
+      setNetworkError(true);
+      setIsLoading(false);
+    });
+
+    // effect のクリーンアップで Network のクリーンアップも行う
+    return () => {
+      if (typeof cleanupFn === 'function') {
+        try { cleanupFn(); } catch (e) {}
+      }
+    };
     
   }, [semanticData, currentSlideIndex, selectedSemanticRow]);
   
@@ -2218,14 +2293,14 @@ function MelageEditor() {
   const updateSemanticDataOnMarkdownChange = useCallback((newMarkdown) => {
     const newSlides = parseMarkdown(newMarkdown);
     
-    const updatedSemanticData = Object.entries(semanticData).reduce((acc, [slideIndex, slideData]) => {
-      if (!slideData || slideData.length === 0) return { ...acc, [slideIndex]: slideData };
+    const updatedSemanticData = Object.entries(semanticData as any).reduce((acc: any, [slideIndex, slideData]: any) => {
+      if (!slideData || (slideData as any[]).length === 0) return { ...acc, [slideIndex]: slideData };
       
       const slideContent = newSlides[slideIndex]?.content || '';
       const lines = slideContent.split('\n');
       const slideStartLine = calculateSlideStartLine(parseInt(slideIndex), newMarkdown);
       
-      const updatedData = slideData.map(row => {
+      const updatedData = (slideData as any[]).map((row: any) => {
         if (row.textContent) {
           const newPosition = findTextPosition(lines, row.textContent);
           if (newPosition !== -1) {
@@ -2424,7 +2499,14 @@ function MelageEditor() {
       textContent: row.textContent || '',
       lastKnownPosition: row.lastKnownPosition || row.startLine || getCurrentSlideStartLine() + 1
     }));
-    
+
+    // DEBUG: log migrated data so we can verify subject/predicate/object are present
+    try {
+      console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', JSON.parse(JSON.stringify(migratedData)));
+    } catch (e) {
+      console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', migratedData);
+    }
+
     setSemanticData(prev => ({
       ...prev,
       [slideIndex]: migratedData
