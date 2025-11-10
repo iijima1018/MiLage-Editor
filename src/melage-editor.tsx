@@ -278,11 +278,11 @@ const LineNumberTextarea = ({ value, onChange, textareaRef, className, placehold
 // ==================== ツールバーボタングループコンポーネント ====================
 const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   <div className={`flex items-center space-x-1 ${className}`}>
-  {buttons.map((btn: any, idx: any) => (
-      <button 
+    {buttons.map((btn: any, idx: any) => (
+      <button
         key={idx}
         onClick={btn.action}
-        className={`${styles.button.base} ${btn.className || ''}`}
+        className={`${'p-2 hover:bg-gray-100 rounded tooltip'} ${btn.className || ''}`}
         title={btn.tooltip}
       >
         <btn.icon size={16} />
@@ -320,24 +320,24 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
   ];
 
   const slideButtons = [
-    { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: styles.button.primary },
+    { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
     { icon: Copy, action: () => onSlideAction('copy'), tooltip: 'スライドをコピー' },
-    { icon: Trash2, action: () => onSlideAction('delete'), tooltip: 'スライドを削除', className: styles.button.danger },
+    { icon: Trash2, action: () => onSlideAction('delete'), tooltip: 'スライドを削除', className: 'text-red-600 hover:bg-red-50' },
   ];
 
   return (
     <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
-      <ToolbarButtonGroup buttons={fileButtons} className={styles.panel.divider} />
-      <ToolbarButtonGroup buttons={slideButtons} className={styles.panel.divider} />
-      <ToolbarButtonGroup buttons={insertButtons} className={styles.panel.divider} />
-      <ToolbarButtonGroup buttons={formatButtons} className={styles.panel.divider} />
-      <ToolbarButtonGroup buttons={alignButtons} className={styles.panel.divider} />
+      <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
       
       <div className="flex items-center space-x-1">
         <div className="relative">
-          <button 
+          <button
             onClick={() => setShowColorPicker(!showColorPicker)}
-            className={styles.button.base}
+            className={'p-2 hover:bg-gray-100 rounded tooltip'}
             title="テーマ色"
           >
             <Palette size={16} />
@@ -346,10 +346,10 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
             <ColorPicker onSelect={() => setShowColorPicker(false)} />
           )}
         </div>
-        <button className={styles.button.base} title="プレゼンテーション開始">
+        <button className={'p-2 hover:bg-gray-100 rounded tooltip'} title="プレゼンテーション開始">
           <Play size={16} />
         </button>
-        <button className={styles.button.base} title="設定">
+        <button className={'p-2 hover:bg-gray-100 rounded tooltip'} title="設定">
           <Settings size={16} />
         </button>
         {/* MetaCognitionPanel トグル（ツールバー右側） */}
