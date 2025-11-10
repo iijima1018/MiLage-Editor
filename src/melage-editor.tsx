@@ -1198,21 +1198,27 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             }
             
             // 顕在性に基づいてノードの色を更新
-            // 暗黙的な関係に関わるノードは水色にする
-            if (row.visibility === 'implicit') {
+            // 要件変更: 暗黙的 (implicit) は青色で表示し、エッジは実線にする
+            const isImplicitNode = row.visibility === 'implicit';
+            if (isImplicitNode) {
               const subjectNode = nodeMap.get(row.subject);
               const objectNode = nodeMap.get(row.object);
               if (subjectNode) {
-                subjectNode.color.background = '#67e8f9'; // 水色
-                subjectNode.color.highlight.background = '#06b6d4';
+                // 水色にして文字は濃い色にする（可読性向上）
+                subjectNode.color.background = '#67e8f9'; // light-cyan
+                subjectNode.color.highlight.background = '#06b6d4'; // cyan-500
+                subjectNode.font.color = '#1f2937'; // dark text for contrast
               }
               if (objectNode) {
-                objectNode.color.background = '#67e8f9'; // 水色
+                objectNode.color.background = '#67e8f9';
                 objectNode.color.highlight.background = '#06b6d4';
+                objectNode.font.color = '#1f2937';
               }
             }
             
             // エッジ（述語）- 主語から目的語への有向エッジ
+            const isImplicit = row.visibility === 'implicit';
+            const isMetaUnused = !row.metacognition || String(row.metacognition).trim() === '';
             const edgeConfig = {
               id: edgeId++,
               from: row.subject,
@@ -1226,10 +1232,12 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 }
               },
               color: {
-                color: row.visibility === 'implicit' ? '#9ca3af' : '#6b7280',
-                highlight: row.visibility === 'implicit' ? '#6b7280' : '#374151'
+                // エッジの色は常に黒にする（ユーザー指定）
+                color: '#000000',
+                highlight: '#374151'
               },
-              dashes: row.visibility === 'implicit' ? [5, 5] : false,
+              // metacognition が「不使用」なら点線にする
+              dashes: isMetaUnused ? [5, 5] : false,
               font: { 
                 color: '#374151', 
                 strokeWidth: 3, 
@@ -1253,6 +1261,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
               };
             }
             
+            // No dashPattern handling needed because implicit edges should be solid.
             edges.push(edgeConfig);
           });
         });
