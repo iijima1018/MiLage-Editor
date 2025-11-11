@@ -44,6 +44,13 @@ const parseMarkdown = (markdown: any) => {
       .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
       .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>');
 
+    // support image markdown: ![alt](url)
+    processed = processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
+      const safeUrl = url || '';
+      const safeAlt = (alt || '').replace(/"/g, '&quot;');
+      return `<img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;" />`;
+    });
+
     // Preserve paragraphs and explicit blank lines: convert double newlines to a visible gap
     // while keeping single newlines as line breaks within a paragraph.
     processed = processed.split(/\n{2,}/g).map(block => block.replace(/\n/g, '<br/>')).join('<br/><br/>');
@@ -353,7 +360,12 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
             <Palette size={16} />
           </button>
           {showColorPicker && (
-            <ColorPicker onSelect={() => setShowColorPicker(false)} />
+            <ColorPicker onSelect={(hex: string) => {
+              // bubble event: attach handler to document so parent can apply color
+              const ev = new CustomEvent('melage-color-selected', { detail: { color: hex } });
+              document.dispatchEvent(ev as any);
+              setShowColorPicker(false);
+            }} />
           )}
         </div>
         <button className={'p-2 hover:bg-gray-100 rounded tooltip'} title="プレゼンテーション開始">
@@ -377,16 +389,28 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
 
 // ==================== カラーピッカーコンポーネント ====================
 const ColorPicker = ({ onSelect }: any) => {
-  const colors = ['blue', 'green', 'purple', 'red', 'yellow', 'pink', 'indigo', 'gray'];
-  
+  // provide a set of usable hex colors
+  const colors = [
+    { id: 'blue', hex: '#2563eb' },
+    { id: 'green', hex: '#16a34a' },
+    { id: 'purple', hex: '#7c3aed' },
+    { id: 'red', hex: '#ef4444' },
+    { id: 'yellow', hex: '#f59e0b' },
+    { id: 'pink', hex: '#ec4899' },
+    { id: 'cyan', hex: '#06b6d4' },
+    { id: 'gray', hex: '#6b7280' }
+  ];
+
   return (
     <div className="absolute top-10 left-0 bg-white border border-gray-200 rounded-lg p-2 shadow-lg z-10">
       <div className="grid grid-cols-4 gap-2">
-        {colors.map(color => (
-          <div 
-            key={color}
-            className={`w-6 h-6 bg-${color}-500 rounded cursor-pointer hover:scale-110 transition-transform`}
-            onClick={onSelect}
+        {colors.map(c => (
+          <button
+            key={c.id}
+            onClick={() => onSelect && onSelect(c.hex)}
+            aria-label={`色: ${c.id}`}
+            className="w-6 h-6 rounded focus:outline-none"
+            style={{ background: c.hex }}
           />
         ))}
       </div>
@@ -580,6 +604,7 @@ const UnifiedSemanticEditor = ({
   setSelectedSemanticRows,
   onRowHover,
   setHighlightedMetaAreas,
+  setSemanticHighlightedLines,
   metaCognitionAreaCount
 }: any) => {
 
@@ -601,6 +626,22 @@ const UnifiedSemanticEditor = ({
     // 複数選択配列にも含まれていれば削除
     if (selectedSemanticRows && selectedSemanticRows.length > 0) {
       setSelectedSemanticRows(selectedSemanticRows.filter(i => i !== globalIndex));
+    }
+    // もし setSemanticHighlightedLines が渡されていれば、この行に対応するハイライト行を削除する
+    try {
+      if (typeof setSemanticHighlightedLines === 'function') {
+        const startLineNum = row.startLine ? parseInt(row.startLine) : null;
+        const endLineNum = row.endLine ? parseInt(row.endLine) : startLineNum;
+        if (startLineNum !== null && !isNaN(startLineNum) && endLineNum !== null && !isNaN(endLineNum)) {
+          const indicesToRemove: number[] = [];
+          for (let ln = Math.min(startLineNum, endLineNum); ln <= Math.max(startLineNum, endLineNum); ln++) {
+            indicesToRemove.push(ln - 1);
+          }
+          setSemanticHighlightedLines((prev: number[]) => (prev || []).filter(i => !indicesToRemove.includes(i)));
+        }
+      }
+    } catch (e) {
+      // ignore
     }
   };
   const [editingCell, setEditingCell] = useState(null);
@@ -691,6 +732,31 @@ const UnifiedSemanticEditor = ({
     }
     return row;
   }, [slides, markdown]);
+
+  // selectedSemanticRows が変化したら、対応する markdown の行インデックス集合を再計算して渡す
+  useEffect(() => {
+    if (typeof setSemanticHighlightedLines !== 'function') return;
+    try {
+      if (!selectedSemanticRows || selectedSemanticRows.length === 0) {
+        setSemanticHighlightedLines([]);
+        return;
+      }
+      const indicesSet = new Set<number>();
+      selectedSemanticRows.forEach((globalIdx: number) => {
+        const r = allSemanticData[globalIdx];
+        if (!r) return;
+        const s = r.startLine ? parseInt(r.startLine) : null;
+        const e = r.endLine ? parseInt(r.endLine) : s;
+        if (s === null || isNaN(s) || e === null || isNaN(e)) return;
+        for (let ln = Math.min(s, e); ln <= Math.max(s, e); ln++) {
+          indicesSet.add(ln - 1);
+        }
+      });
+      setSemanticHighlightedLines(Array.from(indicesSet));
+    } catch (err) {
+      // ignore
+    }
+  }, [selectedSemanticRows, allSemanticData, setSemanticHighlightedLines]);
 
   const startEditing = useCallback((globalIndex: any, field: any) => {
     const row = allSemanticData[globalIndex];
@@ -993,22 +1059,30 @@ const UnifiedSemanticEditor = ({
                     <input
                       type="checkbox"
                       checked={isSelected}
+                      onClick={(e) => { e.stopPropagation(); }}
                       onChange={() => {
-                        const wasSelected = selectedSemanticRow === row.globalIndex || selectedSemanticRows.includes(row.globalIndex);
-                        if (wasSelected) {
-                          // 抜く（複数選択配列から除外）
-                          const newRows = selectedSemanticRows.filter(i => i !== row.globalIndex);
-                          setSelectedSemanticRows(newRows);
-                          if (selectedSemanticRow === row.globalIndex) {
-                            setSelectedSemanticRow(newRows.length > 0 ? newRows[0] : null);
+                        // compute absolute line indices (zero-based) for this row if possible
+                        const startLineNum = row.startLine ? parseInt(row.startLine) : null;
+                        const endLineNum = row.endLine ? parseInt(row.endLine) : startLineNum;
+                        const indices: number[] = [];
+                        if (startLineNum !== null && !isNaN(startLineNum) && endLineNum !== null && !isNaN(endLineNum)) {
+                          for (let ln = Math.min(startLineNum, endLineNum); ln <= Math.max(startLineNum, endLineNum); ln++) {
+                            indices.push(ln - 1); // convert 1-based -> 0-based
                           }
+                        }
+
+                        if (isSelected) {
+                          // currently selected -> unselect
+                          setSelectedSemanticRows((prev: number[] = []) => prev.filter(i => i !== row.globalIndex));
+                          setSelectedSemanticRow((prev) => (prev === row.globalIndex ? null : prev));
                           setHighlightedMetaAreas([]);
+                          if (typeof setSemanticHighlightedLines === 'function' && indices.length > 0) {
+                            setSemanticHighlightedLines((prev: number[] = []) => prev.filter(i => !indices.includes(i)));
+                          }
                         } else {
-                          // 追加（複数選択配列に追加）
-                          const newRows = Array.from(new Set([...selectedSemanticRows, row.globalIndex]));
-                          setSelectedSemanticRows(newRows);
+                          // currently not selected -> add
+                          setSelectedSemanticRows((prev: number[] = []) => Array.from(new Set([...(prev || []), row.globalIndex])));
                           setSelectedSemanticRow(row.globalIndex);
-                          // ハイライトはその行のメタ認知に基づく（最初の値を使う）
                           if (row?.metacognition && String(row.metacognition).trim() !== '') {
                             const first = String(row.metacognition).split(',')[0];
                             const idx = parseInt(first);
@@ -1019,6 +1093,9 @@ const UnifiedSemanticEditor = ({
                             }
                           } else {
                             setHighlightedMetaAreas([]);
+                          }
+                          if (typeof setSemanticHighlightedLines === 'function' && indices.length > 0) {
+                            setSemanticHighlightedLines((prev: number[] = []) => Array.from(new Set([...(prev || []), ...indices])));
                           }
                         }
                       }}
@@ -1078,6 +1155,9 @@ const UnifiedSemanticEditor = ({
 // ==================== ネットワークビジュアライゼーションコンポーネント ====================
 const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow }) => {
   const networkRef = useRef(null);
+  const networkInstanceRef = useRef<any>(null);
+  const nodesDSRef = useRef<any>(null);
+  const edgesDSRef = useRef<any>(null);
   const [networkError, setNetworkError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   
@@ -1138,12 +1218,36 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         } catch (e) {
           console.debug('[NetworkVisualization] initializing network (raw semanticData)=', semanticData);
         }
-        // ネットワークデータの準備
-        const nodes = [];
-        const edges = [];
-        const nodeMap = new Map();
-        let edgeId = 0;
+  // ネットワークデータの準備
+  const nodes = [];
+  const edges = [];
+  const nodeMap = new Map();
+  let edgeId = 0;
         
+        // Determine which semantic row (global index) is selected and collect its subject/object ids
+        const selectedNodeIds = new Set();
+        try {
+          if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
+            // Walk rows in the same global order as the editor
+            let global = 0;
+            for (const [sIdx, sData] of Object.entries(semanticData as any)) {
+              const arr = Array.isArray(sData) ? (sData as any[]) : [];
+              for (let r = 0; r < arr.length; r++) {
+                if (global === selectedSemanticRow) {
+                  const row = arr[r];
+                  if (row && row.subject) selectedNodeIds.add(row.subject);
+                  if (row && row.object) selectedNodeIds.add(row.object);
+                  break;
+                }
+                global++;
+              }
+              if (selectedNodeIds.size > 0) break;
+            }
+          }
+        } catch (e) {
+          // ignore
+        }
+
         // 全スライドのセマンティクスデータからノードとエッジを生成
         Object.entries(semanticData as any).forEach(([slideIndex, slideData]: any) => {
           slideData?.forEach((row: any) => {
@@ -1157,14 +1261,15 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 id: row.subject,
                 label: row.subject,
                 shape: 'ellipse',
-                color: {
+                color: (selectedNodeIds.has(row.subject) ? {
+                  background: '#fde68a', // soft yellow
+                  border: '#92400e',
+                  highlight: { background: '#f59e0b', border: '#92400e' }
+                } : {
                   background: '#86efac', // デフォルトは明示的（緑）
                   border: '#1f2937',
-                  highlight: {
-                    background: '#22c55e',
-                    border: '#111827'
-                  },
-                },
+                  highlight: { background: '#22c55e', border: '#111827' }
+                }),
                 font: { 
                   color: '#1f2937',
                   size: 14,
@@ -1185,14 +1290,15 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 id: row.object,
                 label: row.object,
                 shape: 'ellipse',
-                color: {
+                color: (selectedNodeIds.has(row.object) ? {
+                  background: '#fde68a', // soft yellow
+                  border: '#92400e',
+                  highlight: { background: '#f59e0b', border: '#92400e' }
+                } : {
                   background: '#86efac', // デフォルトは明示的（緑）
                   border: '#1f2937',
-                  highlight: {
-                    background: '#22c55e',
-                    border: '#111827'
-                  },
-                },
+                  highlight: { background: '#22c55e', border: '#111827' }
+                }),
                 font: { 
                   color: '#1f2937',
                   size: 14,
@@ -1279,11 +1385,15 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         console.debug('[NetworkVisualization] built nodes=', nodes.length, 'edges=', edges.length);
 
         // vis.jsのデータセット
+        const nodesDataSet = new window.vis.DataSet(nodes);
+        const edgesDataSet = new window.vis.DataSet(edges);
+        nodesDSRef.current = nodesDataSet;
+        edgesDSRef.current = edgesDataSet;
         const data = {
-          nodes: new window.vis.DataSet(nodes),
-          edges: new window.vis.DataSet(edges)
+          nodes: nodesDataSet,
+          edges: edgesDataSet
         };
-        
+
         // ネットワークオプション
         const options = {
           nodes: {
@@ -1352,8 +1462,9 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           }
         };
         
-        // ネットワークを作成
-        const network = new window.vis.Network(networkRef.current, data, options);
+  // ネットワークを作成
+  const network = new window.vis.Network(networkRef.current, data, options);
+  networkInstanceRef.current = network;
         
         // イベントハンドラ
         network.on('stabilizationProgress', function(params) {
@@ -1380,7 +1491,10 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         return () => {
           window.removeEventListener('resize', handleResize);
           if (network) {
-            network.destroy();
+            try { network.destroy(); } catch (e) {}
+            networkInstanceRef.current = null;
+            nodesDSRef.current = null;
+            edgesDSRef.current = null;
           }
         };
         
@@ -1408,7 +1522,73 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       }
     };
     
-  }, [semanticData, currentSlideIndex, selectedSemanticRow]);
+  }, [semanticData, currentSlideIndex]);
+
+  // When selectedSemanticRow changes, update node colors in-place instead of recreating the network
+  useEffect(() => {
+    try {
+      const nodesDS = nodesDSRef.current;
+      if (!nodesDS) return;
+
+      // compute selected node ids from selectedSemanticRow
+      const selectedNodeIds = new Set<string>();
+      if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
+        let global = 0;
+        for (const [sIdx, sData] of Object.entries(semanticData as any)) {
+          const arr = Array.isArray(sData) ? (sData as any[]) : [];
+          for (let r = 0; r < arr.length; r++) {
+            if (global === selectedSemanticRow) {
+              const row = arr[r];
+              if (row && row.subject) selectedNodeIds.add(row.subject);
+              if (row && row.object) selectedNodeIds.add(row.object);
+              break;
+            }
+            global++;
+          }
+          if (selectedNodeIds.size > 0) break;
+        }
+      }
+
+      // compute default color for each node based on semanticData (implicit vs explicit)
+      const defaultColorById: Record<string, { background: string; border: string; highlight: any }> = {};
+      Object.values(semanticData as any).forEach((slideArr: any) => {
+        (Array.isArray(slideArr) ? slideArr : []).forEach((row: any) => {
+          if (!row) return;
+          const idCandidates = [row.subject, row.object].filter(Boolean);
+          idCandidates.forEach((id: string) => {
+            if (!id) return;
+            const isImplicit = row.visibility === 'implicit';
+            if (!defaultColorById[id]) {
+              defaultColorById[id] = isImplicit ? {
+                background: '#67e8f9', border: '#1f2937', highlight: { background: '#06b6d4', border: '#111827' }
+              } : {
+                background: '#86efac', border: '#1f2937', highlight: { background: '#22c55e', border: '#111827' }
+              };
+            }
+            // if any row marks it implicit, keep implicit
+            if (isImplicit) {
+              defaultColorById[id] = { background: '#67e8f9', border: '#1f2937', highlight: { background: '#06b6d4', border: '#111827' } };
+            }
+          });
+        });
+      });
+
+      // prepare updates for all nodes
+      const allNodes = nodesDS.get();
+      const updates = allNodes.map((n: any) => {
+        const id = n.id;
+        if (selectedNodeIds.has(id)) {
+          return { id, color: { background: '#fde68a', border: '#92400e', highlight: { background: '#f59e0b', border: '#92400e' } } };
+        }
+        const def = defaultColorById[id];
+        if (def) return { id, color: def };
+        return { id, color: { background: '#86efac', border: '#1f2937', highlight: { background: '#22c55e', border: '#111827' } } };
+      });
+      nodesDS.update(updates);
+    } catch (e) {
+      // ignore
+    }
+  }, [selectedSemanticRow, semanticData]);
   
   if (networkError) {
     return (
@@ -1421,7 +1601,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   }
   
   return (
-    <div className="h-full p-3 bg-gray-50 rounded">
+    <div className="h-full p-3 bg-gray-50 rounded network-visualization" onPointerDown={(e) => { e.stopPropagation(); }} onMouseDown={(e) => { e.stopPropagation(); }} onClick={(e) => { e.stopPropagation(); }}>
       <div className="w-full h-full bg-white border border-gray-300 rounded relative">
         <div ref={networkRef} className="w-full h-full" />
         {isLoading && (
@@ -2216,10 +2396,10 @@ function MelageEditor() {
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       const panel = document.querySelector('.meta-cognition-panel');
-      if (panel && !panel.contains(e.target as Node)) {
-        // もし MetaCognitionPanel の外をクリックしたら、
-        // - メタ認知領域のハイライトを消し
-        // - MetaCognition に紐づくテーブルの選択状態（複数・単一とも）を解除する
+      const network = document.querySelector('.network-visualization');
+      // If MetaCognitionPanel exists and the click is outside it,
+      // clear highlights/selection — BUT do not clear when the click is inside the network visualization.
+      if (panel && !panel.contains(e.target as Node) && !(network && network.contains(e.target as Node))) {
         setHighlightedMetaAreas([]);
         setSelectedSemanticRows([]);
         setSelectedSemanticRow(null);
@@ -2250,6 +2430,10 @@ function MelageEditor() {
   const textareaRef = useRef(null);
   const lastHoveredEl = useRef<HTMLElement | null>(null);
   const slideEditableRef = useRef<HTMLDivElement | null>(null);
+  const prevHighlightedNodesRef = useRef<HTMLElement[]>([]);
+  const selectedImageRef = useRef<HTMLImageElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const isResizingRef = useRef(false);
   const [leftPanelWidth, setLeftPanelWidth] = useState(40);
   const [previewHeight, setPreviewHeight] = useState(40);
   const [thumbnailHeight, setThumbnailHeight] = useState(150);
@@ -2313,6 +2497,12 @@ function MelageEditor() {
       }
       if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
       if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
+      if (tag === 'img') {
+        const src = (el.getAttribute('src') || '').trim();
+        const alt = (el.getAttribute('alt') || '').trim();
+        if (!src) return '';
+        return `![${alt}](${src})`;
+      }
       if (tag === 'p' || tag === 'div') {
         // preserve block-level separation created by user Enter
         // Trim leading/trailing whitespace for each child block so typing
@@ -2320,8 +2510,8 @@ function MelageEditor() {
         const childParts = Array.from(el.childNodes).map(convertNode).map(s => s || '').map(s => s.replace(/^\s+/, '').replace(/\s+$/, '')).filter(Boolean);
         return childParts.join('\n');
       }
-  // default: inline container (no extra separators)
-  return Array.from(el.childNodes).map(convertNode).join('');
+      // default: inline container (no extra separators)
+      return Array.from(el.childNodes).map(convertNode).join('');
     };
 
     const parts = Array.from(doc.childNodes).map(convertNode).map(s => s);
@@ -2365,6 +2555,261 @@ function MelageEditor() {
     };
   }, []);
 
+  // Apply selected color to current selection inside slideEditable
+  const applyColorToSelection = useCallback((color: string) => {
+    const el = slideEditableRef.current;
+    if (!el) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.commonAncestorContainer)) return; // only apply when selection inside editable
+
+    try {
+      // Wrap selection into a span with color style
+      const span = document.createElement('span');
+      span.style.color = color;
+      // preserve existing inline styles by moving nodes
+      const frag = range.extractContents();
+      span.appendChild(frag);
+      range.insertNode(span);
+      // move caret after inserted span
+      sel.removeAllRanges();
+      const newRange = document.createRange();
+      newRange.setStartAfter(span);
+      newRange.collapse(true);
+      sel.addRange(newRange);
+      // update editing state and debounce sync
+      setEditingSlideHTML(el.innerHTML);
+      try { if (editingDebounceRef.current) clearTimeout(editingDebounceRef.current); } catch(e){}
+      editingDebounceRef.current = window.setTimeout(() => {
+        try {
+          const html = el.innerHTML;
+          const converted = htmlToMarkdown(html);
+          const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          setMarkdown(newMarkdown);
+          const parsed = parseMarkdown(newMarkdown);
+          setSlides(parsed);
+        } catch (err) {
+          console.error('color apply sync failed', err);
+        }
+        editingDebounceRef.current = null;
+      }, 200);
+    } catch (err) {
+      // fallback to execCommand for broader compatibility
+      try {
+        document.execCommand('styleWithCSS', false, 'true');
+        document.execCommand('foreColor', false, color);
+      } catch (e) {
+        console.error('apply color failed', e);
+      }
+    }
+  }, [slideEditableRef, slides, currentSlideIndex, htmlToMarkdown, setMarkdown, setSlides]);
+
+  // listen to ColorPicker selection event
+  useEffect(() => {
+    const handler = (ev: any) => {
+      const color = ev?.detail?.color;
+      if (color) applyColorToSelection(color);
+    };
+    document.addEventListener('melage-color-selected', handler as EventListener);
+    return () => document.removeEventListener('melage-color-selected', handler as EventListener);
+  }, [applyColorToSelection]);
+
+  // --- Image resize overlay / handlers ---
+  const removeOverlay = () => {
+    try {
+      const ov = overlayRef.current;
+      if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
+    } catch (e) {}
+    // detach drag handler from image if present
+    try {
+      const img = selectedImageRef.current as any;
+      if (img && img.__dragHandler) {
+        try { img.removeEventListener('pointerdown', img.__dragHandler); } catch (e) {}
+        try { delete img.__dragHandler; } catch (e) {}
+      }
+    } catch (e) {}
+    overlayRef.current = null;
+    selectedImageRef.current = null;
+  };
+
+  const updateOverlayPosition = (imgEl: HTMLImageElement) => {
+    if (!imgEl) return;
+    let ov = overlayRef.current;
+    const rect = imgEl.getBoundingClientRect();
+    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    if (!ov) return;
+    ov.style.left = `${rect.left + scrollX - 4}px`;
+    ov.style.top = `${rect.top + scrollY - 4}px`;
+    ov.style.width = `${rect.width + 8}px`;
+    ov.style.height = `${rect.height + 8}px`;
+  };
+
+  const createOverlayForImage = (imgEl: HTMLImageElement) => {
+    if (!imgEl) return;
+    // reuse if exists
+    let ov = overlayRef.current;
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.style.position = 'absolute';
+      ov.style.border = '1px dashed rgba(0,0,0,0.4)';
+      ov.style.pointerEvents = 'none';
+      ov.style.zIndex = '9999';
+      // create handles
+      const handles = ['tl','tr','bl','br'];
+      handles.forEach(h => {
+        const hd = document.createElement('div');
+        hd.dataset.handle = h;
+        hd.style.width = '10px';
+        hd.style.height = '10px';
+        hd.style.background = 'white';
+        hd.style.border = '1px solid rgba(0,0,0,0.6)';
+        hd.style.position = 'absolute';
+        hd.style.pointerEvents = 'auto';
+        hd.style.boxSizing = 'border-box';
+        hd.style.borderRadius = '2px';
+        // position
+        if (h === 'tl') { hd.style.left='-5px'; hd.style.top='-5px'; }
+        if (h === 'tr') { hd.style.right='-5px'; hd.style.top='-5px'; }
+        if (h === 'bl') { hd.style.left='-5px'; hd.style.bottom='-5px'; }
+        if (h === 'br') { hd.style.right='-5px'; hd.style.bottom='-5px'; }
+        // pointerdown handler
+        hd.addEventListener('pointerdown', (ev: PointerEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const handleName = (ev.target as HTMLElement).dataset.handle || 'br';
+          const img = selectedImageRef.current;
+          if (!img) return;
+          isResizingRef.current = true;
+          const startRect = img.getBoundingClientRect();
+          const startW = startRect.width;
+          const startH = startRect.height;
+          const startX = ev.clientX;
+          const startY = ev.clientY;
+
+          const onMove = (mev: PointerEvent) => {
+            try {
+              let dx = mev.clientX - startX;
+              let dy = mev.clientY - startY;
+              let newW = startW;
+              let newH = startH;
+              const isCorner = handleName === 'tl' || handleName === 'tr' || handleName === 'bl' || handleName === 'br';
+              if (!isCorner) {
+                // side handles (not used here) - default to width change
+              }
+              // determine horizontal change
+              if (handleName.indexOf('r') !== -1) newW = Math.max(20, startW + dx);
+              if (handleName.indexOf('l') !== -1) newW = Math.max(20, startW - dx);
+              if (handleName.indexOf('b') !== -1) newH = Math.max(20, startH + dy);
+              if (handleName.indexOf('t') !== -1) newH = Math.max(20, startH - dy);
+
+              // if corner, preserve aspect ratio based on dominant movement
+              if (isCorner) {
+                const scale = Math.max(newW / startW, newH / startH);
+                newW = Math.max(20, Math.round(startW * scale));
+                newH = Math.max(20, Math.round(startH * scale));
+              }
+
+              img.style.width = `${newW}px`;
+              img.style.height = `${newH}px`;
+              updateOverlayPosition(img);
+
+              // live debounce sync
+              try {
+                if (editingDebounceRef.current) clearTimeout(editingDebounceRef.current);
+              } catch (e) {}
+              editingDebounceRef.current = window.setTimeout(() => {
+                try {
+                  const html = slideEditableRef.current?.innerHTML || '';
+                  const converted = htmlToMarkdown(html);
+                  const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+                  const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                  setMarkdown(newMarkdown);
+                  const parsed = parseMarkdown(newMarkdown);
+                  setSlides(parsed);
+                } catch (err) {
+                  console.error('resize sync failed', err);
+                }
+                editingDebounceRef.current = null;
+              }, 200);
+            } catch (e) {}
+          };
+
+          const onUp = () => {
+            isResizingRef.current = false;
+            window.removeEventListener('pointermove', onMove as any);
+            window.removeEventListener('pointerup', onUp as any);
+            // final sync
+            try {
+              const html = slideEditableRef.current?.innerHTML || '';
+              const converted = htmlToMarkdown(html);
+              const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              setMarkdown(newMarkdown);
+              const parsed = parseMarkdown(newMarkdown);
+              setSlides(parsed);
+            } catch (err) { console.error('final resize sync failed', err); }
+          };
+
+          window.addEventListener('pointermove', onMove as any);
+          window.addEventListener('pointerup', onUp as any);
+        });
+
+        ov!.appendChild(hd);
+      });
+      document.body.appendChild(ov);
+      overlayRef.current = ov;
+    }
+
+    selectedImageRef.current = imgEl;
+    updateOverlayPosition(imgEl);
+    // make overlay visible (pointer events handled by handles)
+    overlayRef.current!.style.display = 'block';
+  };
+
+  // attach click handler to contentEditable area to show overlay when an image is clicked
+  useEffect(() => {
+    const el = slideEditableRef.current;
+    if (!el) return;
+    const onClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.tagName === 'IMG') {
+        createOverlayForImage(target as HTMLImageElement);
+      } else {
+        // hide overlay when clicking outside an image
+        if (overlayRef.current) overlayRef.current.style.display = 'none';
+        selectedImageRef.current = null;
+      }
+    };
+    el.addEventListener('click', onClick);
+    const onScrollOrResize = () => {
+      if (selectedImageRef.current) updateOverlayPosition(selectedImageRef.current);
+    };
+    const onDocumentClick = (ev: MouseEvent) => {
+      const t = ev.target as Node | null;
+      if (!t) return;
+      // if click is inside editable area or overlay, ignore
+      if (slideEditableRef.current && slideEditableRef.current.contains(t)) return;
+      if (overlayRef.current && overlayRef.current.contains(t)) return;
+      // otherwise hide overlay
+      if (overlayRef.current) overlayRef.current.style.display = 'none';
+      try { removeOverlay(); } catch (e) {}
+    };
+
+    window.addEventListener('scroll', onScrollOrResize);
+    window.addEventListener('resize', onScrollOrResize);
+    document.addEventListener('click', onDocumentClick);
+    return () => {
+      el.removeEventListener('click', onClick);
+      window.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+      document.removeEventListener('click', onDocumentClick);
+      removeOverlay();
+    };
+  }, [slideEditableRef.current, slides, currentSlideIndex]);
+
   // メタ認知パネルで領域をクリックしたときに、該当するセマンティクス行を選択する
   const handleMetaAreaClick = useCallback((areaIndex0: number) => {
     // areaIndex0 は 0-based。データ中の metacognition は 1-based の数字で保存されているはず。
@@ -2395,6 +2840,99 @@ function MelageEditor() {
       setHighlightedMetaAreas([areaIndex0]);
     }
   }, [slides, semanticData]);
+
+  // マークダウンのハイライト行に合わせてスライドプレビュー内の対応要素をハイライトする
+  useEffect(() => {
+    try {
+      // combined highlighted lines for current slide: highlightedLines (relative) + semanticHighlightedLines filtered to current slide
+      const el = slideEditableRef.current;
+      if (!el) return;
+
+      // clear previous highlights
+      (prevHighlightedNodesRef.current || []).forEach(n => {
+        try { n.style.backgroundColor = ''; } catch (e) {}
+      });
+      prevHighlightedNodesRef.current = [];
+
+      const slide = slides[currentSlideIndex];
+      const slideContent = slide?.content || '';
+      const lines = slideContent.split('\n');
+      if (lines.length === 0) return;
+
+      const slideStart = calculateSlideStartLine(currentSlideIndex, markdown); // 1-based
+
+      // start with relative highlightedLines (already relative to current slide)
+      const relativeSet = new Set<number>((highlightedLines || []).map((n: number) => Number(n)).filter((n: any) => !isNaN(n)));
+
+      // add semanticHighlightedLines that fall into this slide
+      (semanticHighlightedLines || []).forEach((absIdx: number) => {
+        const idx = Number(absIdx);
+        if (isNaN(idx)) return;
+        const zeroBasedSlideStart = slideStart; // calculateSlideStartLine already returns zero-based start
+        if (idx >= zeroBasedSlideStart && idx < zeroBasedSlideStart + lines.length) {
+          relativeSet.add(idx - zeroBasedSlideStart);
+        }
+      });
+
+      if (relativeSet.size === 0) return;
+
+      // helper: normalize markdown line -> plain snippet (remove leading markers like '# ', '- ', list numbers, bold/italic)
+      const normalize = (s: string) => {
+        if (!s) return '';
+        let t = String(s).trim();
+        // remove heading markers and block markers
+        t = t.replace(/^\s*#{1,6}\s*/, '');
+        t = t.replace(/^\s*>\s*/, '');
+        t = t.replace(/^\s*[-*+]\s*/, '');
+        t = t.replace(/^\s*\d+\.\s*/, '');
+        // remove emphasis markers
+        t = t.replace(/\*\*(.+?)\*\*/g, '$1');
+        t = t.replace(/\*(.+?)\*/g, '$1');
+        t = t.replace(/`(.+?)`/g, '$1');
+        // collapse whitespace
+        t = t.replace(/\s+/g, ' ').trim();
+        return t;
+      };
+
+      // For each relative index, find a node in editable that contains that line text and highlight its block ancestor
+      relativeSet.forEach((relIdx) => {
+        const rawLine = (lines[relIdx] || '');
+        const text = normalize(rawLine);
+        if (!text) return;
+
+        // search for a text node containing a snippet of the normalized line (first 20 chars)
+        const snippet = text.substring(0, 20);
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null as any);
+        let node: Node | null = walker.nextNode();
+        while (node) {
+          const nvRaw = node.nodeValue || '';
+          const nv = normalize(nvRaw);
+          if (nv && (nv.includes(snippet) || snippet.includes(nv))) {
+            const parentEl = (node.parentElement || node.parentNode) as HTMLElement | null;
+            if (parentEl) {
+              // find a block-level ancestor to highlight
+              const block = (parentEl.closest && parentEl.closest('li,h1,h2,h3,p,div')) as HTMLElement || parentEl as HTMLElement;
+              try {
+                block.style.backgroundColor = 'rgba(255,241,118,0.35)'; // soft yellow
+                prevHighlightedNodesRef.current.push(block);
+              } catch (e) {}
+              break;
+            }
+          }
+          node = walker.nextNode();
+        }
+      });
+    } catch (err) {
+      // ignore
+    }
+    // cleanup on unmount: clear highlights
+    return () => {
+      try {
+        (prevHighlightedNodesRef.current || []).forEach(n => { try { n.style.backgroundColor = ''; } catch (e) {} });
+        prevHighlightedNodesRef.current = [];
+      } catch (e) {}
+    };
+  }, [highlightedLines, semanticHighlightedLines, currentSlideIndex, slides, markdown]);
 
   const updateSemanticDataOnMarkdownChange = useCallback((newMarkdown) => {
     const newSlides = parseMarkdown(newMarkdown);
@@ -2488,6 +3026,13 @@ function MelageEditor() {
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = reader.result as string;
+        // If markdown tab is active, insert markdown image syntax into textarea instead
+        if (activeTab === 'markdown' && textareaRef.current) {
+          const mdImage = `![${file.name}](${dataUrl})\n`;
+          // use handleInsert so cursor/selection is respected
+          handleInsert(mdImage);
+          return;
+        }
         const el = slideEditableRef.current;
         if (!el) return;
         el.focus();
@@ -2544,7 +3089,7 @@ function MelageEditor() {
     input.click();
     // cleanup input after selection (onchange will handle)
     setTimeout(() => { try { input.remove(); } catch (e) {} }, 1000);
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, handleInsert]);
 
   const handleFormat = useCallback((prefix, suffix) => {
     if (!textareaRef.current) return;
@@ -3120,6 +3665,7 @@ function MelageEditor() {
                 setSelectedSemanticRows={setSelectedSemanticRows}
                 onRowHover={() => {}}
                 setHighlightedMetaAreas={setHighlightedMetaAreas}
+                setSemanticHighlightedLines={setSemanticHighlightedLines}
                 metaCognitionAreaCount={7} // MetaCognitionPanelのareas配列長と合わせる
               />
             </div>
