@@ -64,6 +64,46 @@ const parseMarkdown = (markdown: any) => {
       return `<img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;" />`;
     });
 
+    // support shape placeholder: <!--shape id=... type=rectangle w=160 h=100 fill=%23e5e7eb stroke=%23374151-->
+    processed = processed.replace(/<!--\s*shape\s+([^>]+?)\s*-->/g, (_m: string, attrStr: string) => {
+      try {
+        const attrs: Record<string,string> = {};
+        attrStr.trim().split(/\s+/).forEach(pair => {
+          const eq = pair.indexOf('=');
+          if (eq === -1) return;
+          const k = pair.substring(0, eq);
+          let v = pair.substring(eq + 1);
+          // remove surrounding quotes if present
+          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith('\'') && v.endsWith('\''))) {
+            v = v.substring(1, v.length - 1);
+          }
+          // decode if encoded
+          try { v = decodeURIComponent(v); } catch (e) {}
+          attrs[k] = v;
+        });
+
+        const id = attrs.id || `shape_${Date.now()}`;
+        const type = (attrs.type || 'rectangle').toLowerCase();
+        const w = attrs.w || attrs.width || '160';
+        const h = attrs.h || attrs.height || '100';
+        const fill = attrs.fill || '#e5e7eb';
+        const stroke = attrs.stroke || '#374151';
+
+        let svg = '';
+        if (type === 'circle') {
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${Number(w)/2}" cy="${Number(h)/2}" r="${Math.max(0, Math.min(Number(w),Number(h))/2 - 8)}" fill="${fill}" stroke="${stroke}"/></svg>`;
+        } else if (type === 'triangle') {
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${Number(w)/2},12 ${Number(w)-12},${Number(h)-12} 12,${Number(h)-12}" fill="${fill}" stroke="${stroke}"/></svg>`;
+        } else {
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/></svg>`;
+        }
+
+        return `<div class="shape" data-shape-id="${id}">${svg}</div>`;
+      } catch (e) {
+        return '';
+      }
+    });
+
     // Preserve paragraphs and explicit blank lines: convert double newlines to a visible gap
     // while keeping single newlines as line breaks within a paragraph.
     processed = processed.split(/\n{2,}/g).map(block => block.replace(/\n/g, '<br/>')).join('<br/><br/>');
@@ -2617,7 +2657,7 @@ function MelageEditor() {
   const slideEditableRef = useRef<HTMLDivElement | null>(null);
   const orderedCounterRef = useRef<number>(1);
   const prevHighlightedNodesRef = useRef<HTMLElement[]>([]);
-  const selectedImageRef = useRef<HTMLImageElement | null>(null);
+  const selectedImageRef = useRef<HTMLElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const isResizingRef = useRef(false);
   const [leftPanelWidth, setLeftPanelWidth] = useState(40);
@@ -2670,6 +2710,36 @@ function MelageEditor() {
       if (node.nodeType !== Node.ELEMENT_NODE) return '';
       const el = node as HTMLElement;
       const tag = el.tagName.toLowerCase();
+      // detect shape wrapper inserted by parseMarkdown
+      if (tag === 'div' && (el as any).dataset && (el as any).dataset.shapeId) {
+        try {
+          const id = (el as any).dataset.shapeId;
+          const svg = el.querySelector('svg');
+          let type = 'rectangle';
+          let w = svg?.getAttribute('width') || svg?.getAttribute('viewBox')?.split(' ')[2] || '';
+          let h = svg?.getAttribute('height') || svg?.getAttribute('viewBox')?.split(' ')[3] || '';
+          let fill = '';
+          let stroke = '';
+          if (svg) {
+            const rect = svg.querySelector('rect');
+            const circle = svg.querySelector('circle');
+            const poly = svg.querySelector('polygon');
+            const shapeEl = rect || circle || poly;
+            if (rect) type = 'rectangle';
+            else if (circle) type = 'circle';
+            else if (poly) type = 'triangle';
+            if (shapeEl) {
+              fill = (shapeEl.getAttribute('fill') || '').trim();
+              stroke = (shapeEl.getAttribute('stroke') || '').trim();
+            }
+          }
+          // encode attributes to avoid spaces
+          const esc = (v: any) => encodeURIComponent(String(v || ''));
+          return `<!--shape id=${id} type=${type} w=${esc(w)} h=${esc(h)} fill=${esc(fill)} stroke=${esc(stroke)}-->`;
+        } catch (e) {
+          // fall through
+        }
+      }
       if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('').trim();
       if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('').trim();
       if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('').trim();
@@ -2857,10 +2927,10 @@ function MelageEditor() {
     selectedImageRef.current = null;
   };
 
-  const updateOverlayPosition = (imgEl: HTMLImageElement) => {
-    if (!imgEl) return;
+  const updateOverlayPosition = (el: HTMLElement) => {
+    if (!el) return;
     let ov = overlayRef.current;
-    const rect = imgEl.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
     const scrollX = window.scrollX || window.pageXOffset || 0;
     const scrollY = window.scrollY || window.pageYOffset || 0;
     if (!ov) return;
@@ -2870,7 +2940,7 @@ function MelageEditor() {
     ov.style.height = `${rect.height + 8}px`;
   };
 
-  const createOverlayForImage = (imgEl: HTMLImageElement) => {
+  const createOverlayForImage = (imgEl: HTMLElement) => {
     if (!imgEl) return;
     // reuse if exists
     let ov = overlayRef.current;
@@ -2903,10 +2973,10 @@ function MelageEditor() {
           ev.preventDefault();
           ev.stopPropagation();
           const handleName = (ev.target as HTMLElement).dataset.handle || 'br';
-          const img = selectedImageRef.current;
-          if (!img) return;
+          const el = selectedImageRef.current as HTMLElement | null;
+          if (!el) return;
           isResizingRef.current = true;
-          const startRect = img.getBoundingClientRect();
+          const startRect = el.getBoundingClientRect();
           const startW = startRect.width;
           const startH = startRect.height;
           const startX = ev.clientX;
@@ -2935,9 +3005,27 @@ function MelageEditor() {
                 newH = Math.max(20, Math.round(startH * scale));
               }
 
-              img.style.width = `${newW}px`;
-              img.style.height = `${newH}px`;
-              updateOverlayPosition(img);
+              // apply sizing for images or generic elements (shapes)
+              try {
+                if ((el as any).tagName === 'IMG') {
+                  (el as HTMLElement).style.width = `${newW}px`;
+                  (el as HTMLElement).style.height = `${newH}px`;
+                } else {
+                  // if element contains an svg, update svg attributes
+                  const svg = (el.tagName.toLowerCase() === 'svg')
+                    ? (el as unknown as SVGElement)
+                    : ((el as HTMLElement).querySelector('svg') as SVGElement | null);
+                  if (svg && typeof (svg as SVGElement).setAttribute === 'function') {
+                    try {
+                      (svg as SVGElement).setAttribute('width', String(Math.round(newW)));
+                      (svg as SVGElement).setAttribute('height', String(Math.round(newH)));
+                    } catch (e) {}
+                  }
+                  // also set wrapper size
+                  try { (el as HTMLElement).style.width = `${newW}px`; (el as HTMLElement).style.height = `${newH}px`; } catch (e) {}
+                }
+              } catch (e) {}
+              updateOverlayPosition(el as HTMLElement);
 
               // live debounce sync
               try {
@@ -2998,13 +3086,29 @@ function MelageEditor() {
     if (!el) return;
     const onClick = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
-      if (target && target.tagName === 'IMG') {
-        createOverlayForImage(target as HTMLImageElement);
-      } else {
-        // hide overlay when clicking outside an image
-        if (overlayRef.current) overlayRef.current.style.display = 'none';
-        selectedImageRef.current = null;
+      if (!target) return;
+
+      // prefer exact image targets
+      if (target.tagName === 'IMG') {
+        createOverlayForImage(target as HTMLElement);
+        return;
       }
+
+      // support shape wrappers (.shape) or direct svg elements
+      const shapeWrapper = (target.closest && (target.closest('.shape') as HTMLElement)) || null;
+      if (shapeWrapper) {
+        createOverlayForImage(shapeWrapper as HTMLElement);
+        return;
+      }
+
+      if (target.tagName === 'svg') {
+        createOverlayForImage(target as HTMLElement);
+        return;
+      }
+
+      // hide overlay when clicking outside an image/shape
+      if (overlayRef.current) overlayRef.current.style.display = 'none';
+      selectedImageRef.current = null;
     };
     el.addEventListener('click', onClick);
     const onScrollOrResize = () => {
@@ -3437,13 +3541,6 @@ function MelageEditor() {
   // Global insertion hook for ShapePicker → inserts a simple SVG shape at caret in the slide preview
   useEffect(() => {
     (window as any).__melage_insert_shape = (type: string) => {
-      const el = slideEditableRef.current;
-      if (!el) return;
-      el.focus();
-      const sel = window.getSelection();
-      let range: Range | null = null;
-      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0);
-
       const w = 160;
       const h = 100;
       let svg = '';
@@ -3456,6 +3553,26 @@ function MelageEditor() {
       } else {
         svg = `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/></svg>`;
       }
+
+      // If the markdown editor is active, insert a placeholder comment instead of raw SVG
+      if (activeTab === 'markdown' && textareaRef && textareaRef.current && typeof handleInsert === 'function') {
+        const id = `shape_${Date.now().toString(36)}_${Math.floor(Math.random() * 10000)}`;
+        const wAttr = String(w);
+        const hAttr = String(h);
+        const fillAttr = encodeURIComponent('#e5e7eb');
+        const strokeAttr = encodeURIComponent('#374151');
+        const placeholder = `\n<!--shape id=${id} type=${type} w=${wAttr} h=${hAttr} fill=${fillAttr} stroke=${strokeAttr}-->\n`;
+        handleInsert(placeholder);
+        return;
+      }
+
+      // Otherwise insert into the contentEditable slide preview
+      const el = slideEditableRef.current;
+      if (!el) return;
+      el.focus();
+      const sel = window.getSelection();
+      let range: Range | null = null;
+      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0);
 
       if (!range) {
         el.insertAdjacentHTML('beforeend', svg);
@@ -3477,7 +3594,7 @@ function MelageEditor() {
         }
       }
 
-      // Sync immediately
+      // Sync immediately for slide-preview insertion
       const html = el.innerHTML;
       setEditingSlideHTML(html);
       try {
@@ -3496,7 +3613,7 @@ function MelageEditor() {
     };
 
     return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert]);
 
   const handleFormat = useCallback((prefix, suffix) => {
     if (!textareaRef.current) return;
