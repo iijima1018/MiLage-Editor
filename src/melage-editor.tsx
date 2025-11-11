@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   ChevronLeft, 
   ChevronRight, 
@@ -39,10 +40,22 @@ const parseMarkdown = (markdown: any) => {
       .replace(/^# (.+)$/gm, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>')
       .replace(/^## (.+)$/gm, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>')
       .replace(/^### (.+)$/gm, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>')
-      .replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
-      .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>')
       .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
       .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>');
+
+    // ordered list with parenthesis, e.g. `1) item`
+    processed = processed.replace(/^(\d+)\)\s+(.+)$/gm, (_m: string, num: string, txt: string) => {
+      return `<li class="mb-1 ordered-paren">${num}) ${txt}</li>`;
+    });
+
+    // ordered list with dot, e.g. `1. item` — keep text only, ol will provide numbering
+    processed = processed.replace(/^(\d+)\.\s+(.+)$/gm, (_m: string, num: string, txt: string) => {
+      return `<li class="mb-1 ordered-dot">${txt}</li>`;
+    });
+
+    // unordered list markers (-, *)
+    processed = processed.replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
+      .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>');
 
     // support image markdown: ![alt](url)
     processed = processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
@@ -59,8 +72,16 @@ const parseMarkdown = (markdown: any) => {
     // e.g. turn '</li><br/><li...' back into '</li><li...'
     processed = processed.replace(/<\/li>\s*<br\s*\/?>(\s*)<li/g, '</li><li');
 
-    // 連続する <li> 要素を <ul> でラップしてリスト表示を整える
-    processed = processed.replace(/((?:<li class="mb-1">[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
+    // 連続する <li> 要素を適切に <ul> または <ol> でラップしてリスト表示を整える
+    processed = processed.replace(/((?:<li class="mb-1"[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
+      // if any li in the group is marked ordered-dot, wrap as <ol> (numeric dot style)
+      if (match.indexOf('ordered-dot') !== -1) {
+        return `<ol style="list-style-type:decimal;margin:0;padding-left:1.25rem" class="ml-6 list-decimal space-y-1">${match}</ol>`;
+      }
+      // if any li in the group is marked ordered-paren, wrap as <ol> but disable default markers
+      if (match.indexOf('ordered-paren') !== -1) {
+        return `<ol style="list-style-type:none;margin:0;padding-left:1.25rem" class="ml-6 space-y-1">${match}</ol>`;
+      }
       return `<ul class="ml-6 list-disc space-y-1">${match}</ul>`;
     });
 
@@ -146,35 +167,32 @@ const Header = () => (
   </div>
 );
 
-// ==================== リサイザーコンポーネント ====================
-const Divider = ({ orientation, onResize }: any) => {
+// ==================== リサイザーコンポーネント（汎用 Divider） ====================
+const Divider = ({ orientation = 'horizontal', onResize, style }: any) => {
   const dividerRef = useRef(null);
   const isHorizontal = orientation === 'horizontal';
-  const isDragging = useRef(false);
+  const dragging = useRef(false);
   const startPos = useRef(0);
   const lastDelta = useRef(0);
 
   const handleMouseDown = useCallback((e: any) => {
-    isDragging.current = true;
+    dragging.current = true;
     startPos.current = isHorizontal ? e.clientY : e.clientX;
     lastDelta.current = 0;
     document.body.style.cursor = isHorizontal ? 'row-resize' : 'col-resize';
     document.body.style.userSelect = 'none';
-    
-  const handleMouseMove = (e: any) => {
-      if (!isDragging.current) return;
-      const currentPos = isHorizontal ? e.clientY : e.clientX;
-      const delta = currentPos - startPos.current;
-      const incrementalDelta = delta - lastDelta.current;
+
+    const handleMouseMove = (ev: MouseEvent) => {
+      if (!dragging.current) return;
+      const current = isHorizontal ? (ev as any).clientY : (ev as any).clientX;
+      const delta = current - startPos.current;
+      const incremental = delta - lastDelta.current;
       lastDelta.current = delta;
-      
-      if (typeof onResize === 'function') {
-        onResize(incrementalDelta);
-      }
+      if (typeof onResize === 'function') onResize(incremental);
     };
 
     const handleMouseUp = () => {
-      isDragging.current = false;
+      dragging.current = false;
       document.body.style.cursor = 'default';
       document.body.style.userSelect = 'auto';
       document.removeEventListener('mousemove', handleMouseMove);
@@ -186,19 +204,20 @@ const Divider = ({ orientation, onResize }: any) => {
     e.preventDefault();
   }, [isHorizontal, onResize]);
 
-  const dividerClass = isHorizontal 
+  const dividerClass = isHorizontal
     ? 'cursor-row-resize h-3 w-full bg-gray-200 hover:bg-gray-300 transition-colors'
     : 'cursor-col-resize w-3 h-full bg-gray-200 hover:bg-gray-300 transition-colors';
-  
+
   const indicatorClass = isHorizontal ? 'w-12 h-1' : 'h-12 w-1';
 
   return (
-    <div 
+    <div
       ref={dividerRef}
-      className={`flex items-center justify-center ${dividerClass}`}
+      className={`${dividerClass}`}
       onMouseDown={handleMouseDown}
+      style={style}
     >
-      <div className={`${indicatorClass} bg-gray-400`}></div>
+      <div className={`${indicatorClass} bg-gray-400`} />
     </div>
   );
 };
@@ -308,8 +327,61 @@ const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   </div>
 );
 
+// ==================== 図形ピッカーボタン（ツールバー内） ====================
+const ShapePicker = ({ onSelect }: any) => {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const [rect, setRect] = useState<any>(null);
+
+  useLayoutEffect(() => {
+    if (open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      setRect(r);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const onDocClick = () => setOpen(false);
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, []);
+
+  const menu = (
+    <div
+      className="bg-white border border-gray-200 rounded-lg p-2 shadow-lg"
+      role="menu"
+      style={{ position: 'fixed', left: rect ? rect.left : 0, top: rect ? rect.bottom + 6 : 'auto', zIndex: 9999, minWidth: 140 }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex flex-col space-y-1">
+        <button type="button" onClick={(e) => { e.stopPropagation(); onSelect && onSelect('rectangle'); setOpen(false); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+          <svg width="18" height="14" className="mr-2"><rect width="18" height="14" fill="#e5e7eb" stroke="#9ca3af"/></svg>
+          <span>四角形</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); onSelect && onSelect('circle'); setOpen(false); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+          <svg width="18" height="14" className="mr-2"><circle cx="9" cy="7" r="6" fill="#e5e7eb" stroke="#9ca3af"/></svg>
+          <span>円</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); onSelect && onSelect('triangle'); setOpen(false); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+          <svg width="18" height="14" className="mr-2"><polygon points="9,2 16,12 2,12" fill="#e5e7eb" stroke="#9ca3af"/></svg>
+          <span>三角形</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="relative">
+      <button ref={btnRef} type="button" onClick={(e) => { e.stopPropagation(); setOpen(v => !v); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="図形を挿入" aria-haspopup="menu" aria-expanded={open}>
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="lucide lucide-shapes"><path d="M3 3h6v6H3z"></path><path d="M15 3h6v6h-6z"></path><path d="M9 15l3 6 3-6z"></path></svg>
+      </button>
+      {open && rect && createPortal(menu, document.body)}
+    </div>
+  );
+};
+
 // ==================== ツールバーコンポーネント ====================
-const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage }: any) => {
+const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -325,10 +397,14 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
   ];
 
     const insertButtons = [
-    { icon: Type, action: () => onInsert('# タイトル\n'), tooltip: 'タイトル追加' },
-    { icon: List, action: () => onInsert('- リスト項目\n'), tooltip: 'リスト追加' },
-    { icon: Image, action: () => { if (typeof onInsertImage === 'function') onInsertImage(); else onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
-  ];
+      { icon: Type, action: () => onInsert('# タイトル\n'), tooltip: 'タイトル追加' },
+  { icon: Image, action: () => { if (typeof onInsertImage === 'function') onInsertImage(); else onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
+  // shape picker component (inserted into toolbar)
+        
+        
+        
+        
+    ];
 
   const fileButtons = [
     { icon: Save, action: () => {}, tooltip: '保存' },
@@ -347,6 +423,25 @@ const Toolbar = ({ onInsert, onFormat, currentSlide, onSlideAction, onExportSlid
       <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
+      {/* Shape picker inserted here */}
+      <div className="border-r border-gray-200 pr-3">
+        <ShapePicker onSelect={(type: string) => {
+          if (typeof (window as any).__melage_insert_shape === 'function') {
+            (window as any).__melage_insert_shape(type);
+          }
+        }} />
+      </div>
+      <ListPicker onInsert={(type: string) => {
+        switch (type) {
+          case 'unordered-dash': onInsert('- リスト項目\n'); break;
+          case 'unordered-asterisk': onInsert('* リスト項目\n'); break;
+          case 'unordered-plus': onInsert('+ リスト項目\n'); break;
+        case 'ordered': onInsertList ? onInsertList('ordered') : onInsert('1. リスト項目\n'); break;
+          case 'ordered-paren': onInsertList ? onInsertList('ordered-paren') : onInsert('1) リスト項目\n'); break;
+          case 'checkbox': onInsertList ? onInsertList('checkbox') : onInsert('- [ ] リスト項目\n'); break;
+          default: onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n');
+        }
+      }} />
       <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
       
@@ -414,6 +509,96 @@ const ColorPicker = ({ onSelect }: any) => {
           />
         ))}
       </div>
+    </div>
+  );
+};
+
+// (shape picker defined above)
+
+// ==================== リストピッカーボタン（ツールバー内） ====================
+const ListPicker = ({ onInsert }: any) => {
+  const [open, setOpen] = useState(false);
+  const [rect, setRect] = useState<{ left: number; top: number; bottom: number; right: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const toggle = () => setOpen(v => !v);
+  const choose = (type: string) => {
+    if (onInsert) onInsert(type);
+    setOpen(false);
+  };
+
+
+  // compute button rect when opening so we can portal the menu to body and position it
+  useLayoutEffect(() => {
+    if (open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      setRect({ left: r.left, top: r.top, bottom: r.bottom, right: r.right });
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const onDocClick = () => {
+      if (open) setOpen(false);
+    };
+    // close on escape
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const menu = (
+    <div
+      className="bg-white border border-gray-200 rounded-lg p-2 shadow-lg"
+      role="menu"
+      style={{
+        position: 'fixed',
+        left: rect ? rect.left : 0,
+        top: rect ? rect.bottom + 6 : 'auto',
+        zIndex: 9999,
+        minWidth: 160
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex flex-col space-y-1">
+        <button type="button" onClick={(e) => { e.stopPropagation(); choose('unordered-dash'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="箇条書き ダッシュ">
+          <span className="inline-block w-6 text-center text-lg mr-2">-</span>
+          <span className="truncate">リスト項目</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); choose('ordered-paren'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="番号付きリスト（括弧）">
+          <span className="inline-block w-6 text-center font-medium mr-2">1)</span>
+          <span className="truncate">リスト項目</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); choose('unordered-asterisk'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="箇条書き アスタリスク">
+          <span className="inline-block w-6 text-center text-lg mr-2">*</span>
+          <span className="truncate">リスト項目</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); choose('unordered-plus'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="箇条書き プラス">
+          <span className="inline-block w-6 text-center text-lg mr-2">+</span>
+          <span className="truncate">リスト項目</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); choose('ordered'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="番号付きリスト">
+          <span className="inline-block w-6 text-center font-medium mr-2">1.</span>
+          <span className="truncate">リスト項目</span>
+        </button>
+        <button type="button" onClick={(e) => { e.stopPropagation(); choose('checkbox'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="チェックリスト">
+          <input type="checkbox" className="mr-2" disabled />
+          <span className="truncate">リスト項目</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="relative">
+      <button ref={btnRef} type="button" onClick={(e) => { e.stopPropagation(); toggle(); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="リスト種類" aria-haspopup="menu" aria-expanded={open}>
+        <List size={16} />
+      </button>
+      {open && rect && createPortal(menu, document.body)}
     </div>
   );
 };
@@ -2430,6 +2615,7 @@ function MelageEditor() {
   const textareaRef = useRef(null);
   const lastHoveredEl = useRef<HTMLElement | null>(null);
   const slideEditableRef = useRef<HTMLDivElement | null>(null);
+  const orderedCounterRef = useRef<number>(1);
   const prevHighlightedNodesRef = useRef<HTMLElement[]>([]);
   const selectedImageRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -2466,6 +2652,11 @@ function MelageEditor() {
     setSlides(parsedSlides);
   }, [markdown]);
 
+  // reset ordered list counter when switching slides or tabs
+  useEffect(() => {
+    orderedCounterRef.current = 1;
+  }, [currentSlideIndex, activeTab]);
+
   // HTML -> Markdown の簡易変換 (h1/h2/h3, ul/li, strong/em, br, p/div)
   const htmlToMarkdown = (html: string) => {
     const doc = document.createElement('div');
@@ -2485,14 +2676,46 @@ function MelageEditor() {
       if (tag === 'br') return '\n';
       if (tag === 'ul') {
         return Array.from(el.children as any).map((li: any) => {
+          // detect checkbox input
+          const firstEl = (li.firstElementChild) as HTMLElement | null;
+          if (firstEl && firstEl.tagName.toLowerCase() === 'input' && (firstEl as HTMLInputElement).type === 'checkbox') {
+            const checked = (firstEl as HTMLInputElement).checked;
+            // clone and remove input for text extraction
+            const clone = li.cloneNode(true) as HTMLElement;
+            const inp = clone.querySelector('input[type="checkbox"]');
+            if (inp) inp.remove();
+            const text = Array.from(clone.childNodes).map(convertNode).join('').trim();
+            return (checked ? '- [x] ' : '- [ ] ') + text;
+          }
+
+          // detect list-style-type from inline style
+          const styleAttr = el.getAttribute('style') || '';
+          const m = styleAttr.match(/list-style-type\s*:\s*([^;\s]+)/i);
+          let prefix = '- ';
+          if (m && m[1]) {
+            const t = m[1].toLowerCase();
+            if (t === 'circle') prefix = '* ';
+            else if (t === 'square') prefix = '+ ';
+            else prefix = '- ';
+          }
+
           const text = Array.from(li.childNodes).map(convertNode).join('').trim();
-          return '- ' + text;
+          return prefix + text;
         }).join('\n');
       }
       if (tag === 'ol') {
+        const styleAttr = el.getAttribute('style') || '';
+        const useParen = /list-style-type\s*:\s*none/i.test(styleAttr);
         return Array.from(el.children as any).map((li: any, idx: number) => {
-          const text = Array.from(li.childNodes).map(convertNode).join('').trim();
-          return (idx + 1) + '. ' + text;
+          let text = Array.from(li.childNodes).map(convertNode).join('').trim();
+          if (useParen) {
+            // strip any literal leading number+paren to avoid duplication, then format as `1) `
+            text = text.replace(/^\s*\d+\)\s*/, '');
+            return `${idx + 1}) ${text}`;
+          }
+          // normal ordered list (dot)
+          text = text.replace(/^\s*\d+\.\s*/, '');
+          return `${idx + 1}. ${text}`;
         }).join('\n');
       }
       if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
@@ -3014,6 +3237,126 @@ function MelageEditor() {
     }, 0);
   }, [markdown]);
 
+  // Insert or transform selection into a list depending on the active tab
+  const handleInsertList = useCallback((type: string) => {
+    // If markdown tab is active, transform textarea selection into a list
+    if (activeTab === 'markdown' && textareaRef.current) {
+      const ta = textareaRef.current;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const selected = markdown.substring(start, end) || '';
+
+      if (!selected) {
+        // no selection: insert a placeholder list item. For ordered lists, use a running counter.
+        if (type === 'ordered') {
+          const num = orderedCounterRef.current || 1;
+          const placeholder = `${num}. リスト項目\n`;
+          handleInsert(placeholder);
+          orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
+        } else if (type === 'ordered-paren') {
+          const num = orderedCounterRef.current || 1;
+          const placeholder = `${num}) リスト項目\n`;
+          handleInsert(placeholder);
+          orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
+        } else {
+          const placeholder = type === 'checkbox' ? '- [ ] リスト項目\n' : '- リスト項目\n';
+          handleInsert(placeholder);
+          // reset ordering when inserting a non-ordered list
+          orderedCounterRef.current = 1;
+        }
+        return;
+      }
+
+      const lines = selected.split('\n');
+      let outLines: string[] = [];
+      if (type === 'unordered-asterisk') outLines = lines.map(l => (l.trim() === '' ? '' : '* ' + l));
+      else if (type === 'unordered-plus') outLines = lines.map(l => (l.trim() === '' ? '' : '+ ' + l));
+      else if (type === 'checkbox') outLines = lines.map(l => (l.trim() === '' ? '' : '- [ ] ' + l));
+      else if (type === 'ordered') {
+        outLines = lines.map((l, idx) => (l.trim() === '' ? '' : `${idx + 1}. ${l}`));
+      } else if (type === 'ordered-paren') {
+        outLines = lines.map((l, idx) => (l.trim() === '' ? '' : `${idx + 1}) ${l}`));
+      } else outLines = lines.map(l => (l.trim() === '' ? '' : '- ' + l));
+
+      const replaced = outLines.join('\n');
+      const newMarkdown = markdown.substring(0, start) + replaced + markdown.substring(end);
+      setMarkdown(newMarkdown);
+
+      setTimeout(() => {
+        const pos = start + replaced.length;
+        ta.setSelectionRange(pos, pos);
+        ta.focus();
+      }, 0);
+      return;
+    }
+
+    // Otherwise, try to insert HTML list into the contentEditable slide
+    const container = slideEditableRef.current;
+    if (!container) {
+      // fallback to simple insert into markdown
+      handleInsert(type === 'ordered' ? '1. リスト項目\n' : type === 'checkbox' ? '- [ ] リスト項目\n' : '- リスト項目\n');
+      return;
+    }
+
+    const sel = window.getSelection();
+    let range: Range | null = null;
+    if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0).cloneRange();
+
+    let html = '';
+    if (type === 'ordered-paren') {
+      // insert an ol but show literal "1)" markers inside each li when caret-collapsed
+      if (!range || (range && range.collapsed)) {
+        const num = orderedCounterRef.current || 1;
+        html = `<ol style=\"list-style-type:none; margin:0; padding-left:1.25rem\"><li>${num}) リスト項目</li></ol>`;
+        orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
+      } else {
+        html = `<ol style=\"list-style-type:none; margin:0; padding-left:1.25rem\"><li>リスト項目</li></ol>`;
+      }
+    } else if (type === 'ordered') {
+      // If selection is collapsed (caret-only) we want to continue numbering from orderedCounterRef
+      // by emitting an <ol start="N"> attribute. Otherwise insert a normal <ol>.
+      let startAttr = '';
+      if (!range || (range && range.collapsed)) {
+        const num = orderedCounterRef.current || 1;
+        startAttr = ` start=\"${num}\"`;
+        orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
+      }
+  html = `<ol style="list-style-type:decimal;margin:0;padding-left:1.25rem"${startAttr}><li>リスト項目</li></ol>`;
+    } else if (type === 'checkbox') {
+      html = '<ul style="list-style-type: none; margin:0; padding-left:1.25rem"><li><input type="checkbox" disabled /> <span>リスト項目</span></li></ul>';
+    } else if (type === 'unordered-asterisk') {
+      html = '<ul style="list-style-type: circle; margin:0; padding-left:1.25rem"><li>リスト項目</li></ul>';
+    } else if (type === 'unordered-plus') {
+      html = '<ul style="list-style-type: square; margin:0; padding-left:1.25rem"><li>リスト項目</li></ul>';
+    } else if (type === 'unordered-dash') {
+      html = '<ul style="list-style-type: disc; margin:0; padding-left:1.25rem"><li>リスト項目</li></ul>';
+    } else {
+      html = '<ul><li>リスト項目</li></ul>';
+    }
+
+    if (!range) {
+      container.insertAdjacentHTML('beforeend', html);
+      return;
+    }
+
+    try {
+      range.deleteContents();
+      const frag = range.createContextualFragment(html);
+      range.insertNode(frag);
+      // move caret after inserted node
+      sel.removeAllRanges();
+      const newRange = document.createRange();
+      const last = container.lastChild;
+      if (last) newRange.setStartAfter(last);
+      else newRange.setStart(container, container.childNodes.length);
+      newRange.collapse(true);
+      sel.addRange(newRange);
+      container.focus();
+    } catch (e) {
+      container.insertAdjacentHTML('beforeend', html);
+    }
+  }, [activeTab, markdown, setMarkdown, handleInsert]);
+
   // Insert local image into the contentEditable slide at the current caret position.
   const handleInsertImage = useCallback(() => {
     const input = document.createElement('input');
@@ -3090,6 +3433,70 @@ function MelageEditor() {
     // cleanup input after selection (onchange will handle)
     setTimeout(() => { try { input.remove(); } catch (e) {} }, 1000);
   }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, handleInsert]);
+
+  // Global insertion hook for ShapePicker → inserts a simple SVG shape at caret in the slide preview
+  useEffect(() => {
+    (window as any).__melage_insert_shape = (type: string) => {
+      const el = slideEditableRef.current;
+      if (!el) return;
+      el.focus();
+      const sel = window.getSelection();
+      let range: Range | null = null;
+      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0);
+
+      const w = 160;
+      const h = 100;
+      let svg = '';
+      if (type === 'rectangle') {
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+      } else if (type === 'circle') {
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${w/2}" cy="${h/2}" r="${Math.min(w,h)/2 - 8}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+      } else if (type === 'triangle') {
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${w/2},12 ${w-12},${h-12} 12,${h-12}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+      } else {
+        svg = `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+      }
+
+      if (!range) {
+        el.insertAdjacentHTML('beforeend', svg);
+      } else {
+        try {
+          range.deleteContents();
+          const frag = range.createContextualFragment(svg);
+          range.insertNode(frag);
+          // move caret after inserted node
+          sel.removeAllRanges();
+          const newRange = document.createRange();
+          const last = el.lastChild;
+          if (last) newRange.setStartAfter(last);
+          else newRange.setStart(el, el.childNodes.length);
+          newRange.collapse(true);
+          sel.addRange(newRange);
+        } catch (err) {
+          el.insertAdjacentHTML('beforeend', svg);
+        }
+      }
+
+      // Sync immediately
+      const html = el.innerHTML;
+      setEditingSlideHTML(html);
+      try {
+        const converted = htmlToMarkdown(html);
+        const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+          if (idx === currentSlideIndex) return converted;
+          return s.content || '';
+        });
+        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        setMarkdown(newMarkdown);
+        const parsed = parseMarkdown(newMarkdown);
+        setSlides(parsed);
+      } catch (err) {
+        console.error('shape insert sync failed', err);
+      }
+    };
+
+    return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides]);
 
   const handleFormat = useCallback((prefix, suffix) => {
     if (!textareaRef.current) return;
@@ -3462,6 +3869,7 @@ function MelageEditor() {
       
       <Toolbar 
         onInsert={handleInsert}
+        onInsertList={handleInsertList}
         onFormat={handleFormat}
         currentSlide={currentSlideIndex}
         onSlideAction={handleSlideAction}
