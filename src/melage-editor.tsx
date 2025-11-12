@@ -28,6 +28,16 @@ import {
   Pause
 } from 'lucide-react';
 
+// Use shared components from src/components/ to keep this file focused on
+// editor logic. These components were split out during refactor.
+import Header from './components/Header';
+import Divider from './components/Divider';
+import LineNumberTextarea from './components/LineNumberTextarea';
+import Toolbar from './components/Toolbar';
+import SlidePreview from './components/SlidePreview';
+// StatusBar component is now imported from src/components/StatusBar
+import StatusBar from './components/StatusBar';
+
 // ==================== ユーティリティ関数 ====================
 
 // マークダウンをパースしてスライドに変換する関数
@@ -53,9 +63,11 @@ const parseMarkdown = (markdown: any) => {
       return `<li class="mb-1 ordered-dot">${txt}</li>`;
     });
 
-    // unordered list markers (-, *)
-    processed = processed.replace(/^\* (.+)$/gm, '<li class="mb-1">$1</li>')
-      .replace(/^- (.+)$/gm, '<li class="mb-1">$1</li>');
+    // unordered list markers (-, *) — accept no-space or space after marker so items like "-(a) ..." are supported
+    // Do not add extra per-item margins here; spacing will be controlled by the list wrapper so
+    // we avoid both per-li margin and wrapper space utilities that create extra gaps.
+    processed = processed.replace(/^\*\s*(.+)$/gm, '<li>$1</li>')
+      .replace(/^\-\s*(.+)$/gm, '<li>$1</li>');
 
     // support image markdown: ![alt](url)
     processed = processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
@@ -104,33 +116,151 @@ const parseMarkdown = (markdown: any) => {
       }
     });
 
-    // Preserve paragraphs and explicit blank lines: convert double newlines to a visible gap
-    // while keeping single newlines as line breaks within a paragraph.
-    processed = processed.split(/\n{2,}/g).map(block => block.replace(/\n/g, '<br/>')).join('<br/><br/>');
+    // Preserve paragraphs and explicit blank lines.
+    // For each paragraph block (separated by 2+ newlines):
+    //  - if it contains list items (<li>), keep as-is so later list-wrapping works
+    //  - otherwise wrap in <p> and turn single newlines into <br/>
+    processed = processed.split(/\n{2,}/g).map(block => {
+      const raw = String(block || '');
+      const trimmed = raw.trim();
+      // If the block contained only whitespace/newlines between paragraphs,
+      // emit an explicit placeholder so the blank line is visible in the slide
+      // and can be round-tripped back to Markdown.
+      if (trimmed === '' && raw !== '') {
+        return `<div class="slide-blank" data-melage-blank></div>`;
+      }
+      if (trimmed === '') return '';
+      // If the block already contains list markup, return untouched so list grouping later can operate
+      if (/^<li\b|<li\b|^<ul\b|^<ol\b|<\/li>/.test(trimmed)) {
+        return trimmed;
+      }
+      const inner = trimmed.replace(/\n/g, '<br/>');
+      // Reset default paragraph margins so single-newline paragraphs
+      // don't render with extra vertical gap in the slide preview.
+      return `<p class="mb-0">${inner}</p>`;
+    }).join('');
 
     // remove accidental <br/> that were inserted between list items so they remain adjacent
     // e.g. turn '</li><br/><li...' back into '</li><li...'
     processed = processed.replace(/<\/li>\s*<br\s*\/?>(\s*)<li/g, '</li><li');
 
-    // 連続する <li> 要素を適切に <ul> または <ol> でラップしてリスト表示を整える
-    processed = processed.replace(/((?:<li class="mb-1"[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
+  // 連続する <li> 要素を適切に <ul> または <ol> でラップしてリスト表示を整える
+  // Match any <li> (with or without classes/attributes) so we don't rely on
+  // the presence of a specific class. Previously we looked for `class="mb-1"`
+  // but that was removed; failing to match caused bare <li> elements to remain
+  // unwrapped and render inline in browsers.
+  processed = processed.replace(/((?:<li\b[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
       // if any li in the group is marked ordered-dot, wrap as <ol> (numeric dot style)
       if (match.indexOf('ordered-dot') !== -1) {
-        return `<ol style="list-style-type:decimal;margin:0;padding-left:1.25rem" class="ml-6 list-decimal space-y-1">${match}</ol>`;
+  return `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-decimal">${match}</ol>`;
       }
       // if any li in the group is marked ordered-paren, wrap as <ol> but disable default markers
       if (match.indexOf('ordered-paren') !== -1) {
-        return `<ol style="list-style-type:none;margin:0;padding-left:1.25rem" class="ml-6 space-y-1">${match}</ol>`;
+  return `<ol style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="">${match}</ol>`;
       }
-      return `<ul class="ml-6 list-disc space-y-1">${match}</ul>`;
+  return `<ul style="margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${match}</ul>`;
     });
 
-    return {
+        return {
       id: index,
       content: raw,
-      html: `<div class="slide-content h-full">${processed}</div>`
+      // ensure newlines inside text nodes are rendered as line breaks when present
+  // add a small left padding and box-sizing so list markers are not clipped
+  // when the slide is rendered inside scaled/overflow-hidden containers (thumbnails)
+  // NOTE: we purposely avoid `white-space: pre-line` so that only explicit
+  // <br/> tags control inline breaks. Using pre-line caused raw newline
+  // characters to render as extra breaks and produced the visual empty line
+  // between list items; removing it keeps presentation driven by generated HTML.
+  html: `<div class="slide-content h-full" style="padding-left:0rem; box-sizing:border-box">${processed}</div>`
     };
   });
+};
+
+// Convert HTML (from contentEditable) back into Markdown-ish text.
+const htmlToMarkdown = (html: string) => {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html').body.firstElementChild as HTMLElement;
+
+    const convertNode = (node: Node): string => {
+      if (!node) return '';
+      if (node.nodeType === Node.TEXT_NODE) return (node.nodeValue || '').replace(/\s+/g, ' ');
+      if ((node as HTMLElement).nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as HTMLElement;
+      const tag = (el.tagName || '').toLowerCase();
+
+      if (tag === 'br') return '\n';
+      // recognize our blank placeholder element and emit an explicit blank line
+      if ((el.getAttribute && el.getAttribute('data-melage-blank') != null) || (el.classList && el.classList.contains('slide-blank'))) {
+        return '\n\n';
+      }
+      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('') + '\n\n';
+      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('') + '\n\n';
+      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('') + '\n\n';
+      if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
+      if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
+      if (tag === 'img') {
+        const src = el.getAttribute('src') || '';
+        const alt = el.getAttribute('alt') || '';
+        return `![${alt}](${src})`;
+      }
+
+      // shape wrapper: emit placeholder comment
+      if (el.classList && el.classList.contains('shape')) {
+        // look for inner svg and try to extract attributes
+        const svg = el.tagName.toLowerCase() === 'svg' ? el as unknown as SVGElement : el.querySelector('svg');
+        const id = el.getAttribute('data-shape-id') || `shape_${Date.now()}`;
+        let type = 'rectangle';
+        let w = '';
+        let h = '';
+        let fill = '';
+        let stroke = '';
+        if (svg) {
+          const s = svg as SVGElement;
+          w = s.getAttribute('width') || s.getAttribute('viewBox')?.split(' ')[2] || '';
+          h = s.getAttribute('height') || s.getAttribute('viewBox')?.split(' ')[3] || '';
+          // infer type
+          if (s.querySelector('circle')) type = 'circle';
+          else if (s.querySelector('polygon')) type = 'triangle';
+          else type = 'rectangle';
+          const shapeEl = (s.querySelector('rect, circle, polygon') || s) as SVGElement | null;
+          if (shapeEl) {
+            fill = shapeEl.getAttribute('fill') || '';
+            stroke = shapeEl.getAttribute('stroke') || '';
+          }
+        }
+        const ph = `<!--shape id=${id} type=${type} w=${w} h=${h} fill=${encodeURIComponent(fill||'')} stroke=${encodeURIComponent(stroke||'')}-->`;
+        return ph;
+      }
+
+      if (tag === 'ul') {
+        return Array.from(el.children).map(li => {
+          const text = Array.from(li.childNodes).map(convertNode).join('').trim();
+          return '- ' + text;
+        }).join('\n') + '\n';
+      }
+      if (tag === 'ol') {
+        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n') + '\n';
+      }
+
+      if (tag === 'p' || tag === 'div' || tag === 'section') {
+        const inner = Array.from(el.childNodes).map(convertNode).join('');
+        return inner + '\n\n';
+      }
+
+      // default: recurse
+      return Array.from(el.childNodes).map(convertNode).join('');
+    };
+
+  const parts = Array.from(doc.childNodes).map(convertNode).map(s => s);
+  let md = parts.join('\n');
+  // cleanup multiple blank lines (limit sequences to two)
+  md = md.replace(/\n{3,}/g, '\n\n');
+  // Do not trim here; preserve leading/trailing blank lines to keep round-trip spacing stable
+  return md;
+  } catch (e) {
+    return '';
+  }
 };
 // スライドの開始行を計算
 const calculateSlideStartLine = (slideIndex: any, markdown: any) => {
@@ -199,449 +329,17 @@ const initialMarkdown = `# メタ認知知識の3つの構成要素
 
 // ==================== コンポーネント ====================
 
-// ==================== ヘッダーコンポーネント ====================
+// Header moved to src/components/Header.tsx
 
-const Header = () => (
-  <div className="flex flex-row h-12 bg-gray-800 text-white p-3">
-    <h1 className="text-xl font-bold">セマンティクスアウェア教材エディタ</h1>
-  </div>
-);
+// Divider moved to src/components/Divider.tsx
 
-// ==================== リサイザーコンポーネント（汎用 Divider） ====================
-const Divider = ({ orientation = 'horizontal', onResize, style }: any) => {
-  const dividerRef = useRef(null);
-  const isHorizontal = orientation === 'horizontal';
-  const dragging = useRef(false);
-  const startPos = useRef(0);
-  const lastDelta = useRef(0);
+// LineNumberTextarea, ToolbarButtonGroup, Header and Divider are now
+// imported from `src/components/*` above. The toolbar subcomponents
+// (ShapePicker, ColorPicker, ListPicker) and Toolbar are also provided
+// by `src/components/Toolbar.tsx` and should be used from there.
 
-  const handleMouseDown = useCallback((e: any) => {
-    dragging.current = true;
-    startPos.current = isHorizontal ? e.clientY : e.clientX;
-    lastDelta.current = 0;
-    document.body.style.cursor = isHorizontal ? 'row-resize' : 'col-resize';
-    document.body.style.userSelect = 'none';
-
-    const handleMouseMove = (ev: MouseEvent) => {
-      if (!dragging.current) return;
-      const current = isHorizontal ? (ev as any).clientY : (ev as any).clientX;
-      const delta = current - startPos.current;
-      const incremental = delta - lastDelta.current;
-      lastDelta.current = delta;
-      if (typeof onResize === 'function') onResize(incremental);
-    };
-
-    const handleMouseUp = () => {
-      dragging.current = false;
-      document.body.style.cursor = 'default';
-      document.body.style.userSelect = 'auto';
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
-
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    e.preventDefault();
-  }, [isHorizontal, onResize]);
-
-  const dividerClass = isHorizontal
-    ? 'cursor-row-resize h-3 w-full bg-gray-200 hover:bg-gray-300 transition-colors'
-    : 'cursor-col-resize w-3 h-full bg-gray-200 hover:bg-gray-300 transition-colors';
-
-  const indicatorClass = isHorizontal ? 'w-12 h-1' : 'h-12 w-1';
-
-  return (
-    <div
-      ref={dividerRef}
-      className={`${dividerClass}`}
-      onMouseDown={handleMouseDown}
-      style={style}
-    >
-      <div className={`${indicatorClass} bg-gray-400`} />
-    </div>
-  );
-};
-
-// ==================== 行番号付きテキストエリアコンポーネント ====================
-const LineNumberTextarea = ({ value, onChange, textareaRef, className, placeholder, highlightedLines = [], onContextMenu }: any) => {
-  const lineNumbersRef = useRef(null);
-  const containerRef = useRef(null);
-  
-  const lineCount = useMemo(() => value.split('\n').length, [value]);
-  
-  const handleScroll = useCallback((e: any) => {
-    if (lineNumbersRef.current) {
-  (lineNumbersRef.current as any).scrollTop = e.target.scrollTop;
-    }
-  }, []);
-  
-  const lineNumbers = useMemo(() => 
-  Array.from({ length: lineCount }, (_: any, i: any) => {
-      const isHighlighted = highlightedLines.includes(i);
-      return (
-        <div 
-          key={i} 
-          className={`text-right select-none leading-5 text-sm ${
-            isHighlighted ? 'bg-yellow-300 text-gray-800' : 'text-gray-500'
-          }`}
-        >
-          {i + 1}
-        </div>
-      );
-    }), [lineCount, highlightedLines]);
-  
-  const highlightedBackground = useMemo(() => {
-    if (highlightedLines.length === 0) return null;
-    
-    const lines = value.split('\n');
-    return (
-      <div 
-        className="absolute top-0 left-0 pointer-events-none font-mono text-sm leading-5"
-        style={{ 
-          fontSize: '14px',
-          lineHeight: '20px',
-          padding: '16px 8px 16px 16px',
-          zIndex: 1
-        }}
-      >
-  {lines.map((line: any, index: any) => (
-          <div 
-            key={index}
-            className={highlightedLines.includes(index) ? 'bg-yellow-300' : ''}
-            style={{ minHeight: '20px' }}
-          >
-            {highlightedLines.includes(index) ? line : ''}
-          </div>
-        ))}
-      </div>
-    );
-  }, [value, highlightedLines]);
-  
-  return (
-    <div ref={containerRef} className="flex h-full rounded-lg overflow-hidden border border-gray-300 relative">
-      <div 
-        ref={lineNumbersRef}
-        className="bg-gray-800 text-gray-400 p-4 pr-2 overflow-hidden min-w-12 relative z-10"
-        style={{ 
-          fontSize: '14px',
-          fontFamily: 'monospace',
-          lineHeight: '20px'
-        }}
-      >
-        {lineNumbers}
-      </div>
-      
-      {highlightedBackground}
-      
-      <textarea
-        ref={textareaRef}
-        value={value}
-        onChange={onChange}
-        onScroll={handleScroll}
-        onContextMenu={onContextMenu}
-        className={`flex-1 p-4 pl-2 text-sm font-mono resize-y bg-gray-900 text-green-400 overflow-auto leading-5 relative z-20 ${className}`}
-        placeholder={placeholder}
-        style={{ 
-          fontSize: '14px',
-          lineHeight: '20px',
-          minHeight: '120px'
-        }}
-      />
-    </div>
-  );
-};
-
-// ==================== ツールバーボタングループコンポーネント ====================
-const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
-  <div className={`flex items-center space-x-1 ${className}`}>
-    {buttons.map((btn: any, idx: any) => (
-      <button
-        key={idx}
-        onClick={btn.action}
-        className={`${'p-2 hover:bg-gray-100 rounded tooltip'} ${btn.className || ''}`}
-        title={btn.tooltip}
-      >
-        <btn.icon size={16} />
-      </button>
-    ))}
-  </div>
-);
-
-// ==================== 図形ピッカーボタン（ツールバー内） ====================
-const ShapePicker = ({ onSelect }: any) => {
-  const [open, setOpen] = useState(false);
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const [rect, setRect] = useState<any>(null);
-
-  useLayoutEffect(() => {
-    if (open && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect();
-      setRect(r);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    const onDocClick = () => setOpen(false);
-    document.addEventListener('click', onDocClick);
-    return () => document.removeEventListener('click', onDocClick);
-  }, []);
-
-  const menu = (
-    <div
-      className="bg-white border border-gray-200 rounded-lg p-2 shadow-lg"
-      role="menu"
-      style={{ position: 'fixed', left: rect ? rect.left : 0, top: rect ? rect.bottom + 6 : 'auto', zIndex: 9999, minWidth: 140 }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="flex flex-col space-y-1">
-        <button type="button" onClick={(e) => { e.stopPropagation(); onSelect && onSelect('rectangle'); setOpen(false); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
-          <svg width="18" height="14" className="mr-2"><rect width="18" height="14" fill="#e5e7eb" stroke="#9ca3af"/></svg>
-          <span>四角形</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); onSelect && onSelect('circle'); setOpen(false); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
-          <svg width="18" height="14" className="mr-2"><circle cx="9" cy="7" r="6" fill="#e5e7eb" stroke="#9ca3af"/></svg>
-          <span>円</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); onSelect && onSelect('triangle'); setOpen(false); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
-          <svg width="18" height="14" className="mr-2"><polygon points="9,2 16,12 2,12" fill="#e5e7eb" stroke="#9ca3af"/></svg>
-          <span>三角形</span>
-        </button>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="relative">
-      <button ref={btnRef} type="button" onClick={(e) => { e.stopPropagation(); setOpen(v => !v); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="図形を挿入" aria-haspopup="menu" aria-expanded={open}>
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="lucide lucide-shapes"><path d="M3 3h6v6H3z"></path><path d="M15 3h6v6h-6z"></path><path d="M9 15l3 6 3-6z"></path></svg>
-      </button>
-      {open && rect && createPortal(menu, document.body)}
-    </div>
-  );
-};
-
-// ==================== ツールバーコンポーネント ====================
-const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage }: any) => {
-  const [showColorPicker, setShowColorPicker] = useState(false);
-  
-  const formatButtons = [
-    { icon: Bold, action: () => onFormat('**', '**'), tooltip: '太字' },
-    { icon: Italic, action: () => onFormat('*', '*'), tooltip: '斜体' },
-    { icon: Underline, action: () => onFormat('<u>', '</u>'), tooltip: '下線' },
-  ];
-
-  const alignButtons = [
-    { icon: AlignLeft, action: () => onFormat('\n', '\n'), tooltip: '左揃え' },
-    { icon: AlignCenter, action: () => onFormat('\n<center>', '</center>\n'), tooltip: '中央揃え' },
-    { icon: AlignRight, action: () => onFormat('\n<div align="right">', '</div>\n'), tooltip: '右揃え' },
-  ];
-
-    const insertButtons = [
-      { icon: Type, action: () => onInsert('# タイトル\n'), tooltip: 'タイトル追加' },
-  { icon: Image, action: () => { if (typeof onInsertImage === 'function') onInsertImage(); else onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
-  // shape picker component (inserted into toolbar)
-        
-        
-        
-        
-    ];
-
-  const fileButtons = [
-    { icon: Save, action: () => {}, tooltip: '保存' },
-    { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
-    { icon: Upload, action: () => {}, tooltip: 'アップロード' },
-  ];
-
-  const slideButtons = [
-    { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
-    { icon: Copy, action: () => onSlideAction('copy'), tooltip: 'スライドをコピー' },
-    { icon: Trash2, action: () => onSlideAction('delete'), tooltip: 'スライドを削除', className: 'text-red-600 hover:bg-red-50' },
-  ];
-
-  return (
-    <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
-      <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
-      <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
-      <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
-      {/* Shape picker inserted here */}
-      <div className="border-r border-gray-200 pr-3">
-        <ShapePicker onSelect={(type: string) => {
-          if (typeof (window as any).__melage_insert_shape === 'function') {
-            (window as any).__melage_insert_shape(type);
-          }
-        }} />
-      </div>
-      <ListPicker onInsert={(type: string) => {
-        switch (type) {
-          case 'unordered-dash': onInsert('- リスト項目\n'); break;
-          case 'unordered-asterisk': onInsert('* リスト項目\n'); break;
-          case 'unordered-plus': onInsert('+ リスト項目\n'); break;
-        case 'ordered': onInsertList ? onInsertList('ordered') : onInsert('1. リスト項目\n'); break;
-          case 'ordered-paren': onInsertList ? onInsertList('ordered-paren') : onInsert('1) リスト項目\n'); break;
-          case 'checkbox': onInsertList ? onInsertList('checkbox') : onInsert('- [ ] リスト項目\n'); break;
-          default: onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n');
-        }
-      }} />
-      <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
-      <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
-      
-      <div className="flex items-center space-x-1">
-        <div className="relative">
-          <button
-            onClick={() => setShowColorPicker(!showColorPicker)}
-            className={'p-2 hover:bg-gray-100 rounded tooltip'}
-            title="テーマ色"
-          >
-            <Palette size={16} />
-          </button>
-          {showColorPicker && (
-            <ColorPicker onSelect={(hex: string) => {
-              // bubble event: attach handler to document so parent can apply color
-              const ev = new CustomEvent('melage-color-selected', { detail: { color: hex } });
-              document.dispatchEvent(ev as any);
-              setShowColorPicker(false);
-            }} />
-          )}
-        </div>
-        <button className={'p-2 hover:bg-gray-100 rounded tooltip'} title="プレゼンテーション開始">
-          <Play size={16} />
-        </button>
-        <button className={'p-2 hover:bg-gray-100 rounded tooltip'} title="設定">
-          <Settings size={16} />
-        </button>
-        {/* MetaCognitionPanel トグル（ツールバー右側） */}
-        <button
-          onClick={onToggleMetaPanel}
-          className="px-2 py-1 ml-2 text-sm bg-gray-100 hover:bg-gray-200 rounded"
-          title={isMetaPanelVisible ? 'メタ認知パネルを非表示' : 'メタ認知パネルを表示'}
-        >
-          {isMetaPanelVisible ? 'メタ認知非表示' : 'メタ認知表示'}
-        </button>
-      </div>
-    </div>
-  );
-};
-
-// ==================== カラーピッカーコンポーネント ====================
-const ColorPicker = ({ onSelect }: any) => {
-  // provide a set of usable hex colors
-  const colors = [
-    { id: 'blue', hex: '#2563eb' },
-    { id: 'green', hex: '#16a34a' },
-    { id: 'purple', hex: '#7c3aed' },
-    { id: 'red', hex: '#ef4444' },
-    { id: 'yellow', hex: '#f59e0b' },
-    { id: 'pink', hex: '#ec4899' },
-    { id: 'cyan', hex: '#06b6d4' },
-    { id: 'gray', hex: '#6b7280' }
-  ];
-
-  return (
-    <div className="absolute top-10 left-0 bg-white border border-gray-200 rounded-lg p-2 shadow-lg z-10">
-      <div className="grid grid-cols-4 gap-2">
-        {colors.map(c => (
-          <button
-            key={c.id}
-            onClick={() => onSelect && onSelect(c.hex)}
-            aria-label={`色: ${c.id}`}
-            className="w-6 h-6 rounded focus:outline-none"
-            style={{ background: c.hex }}
-          />
-        ))}
-      </div>
-    </div>
-  );
-};
-
-// (shape picker defined above)
-
-// ==================== リストピッカーボタン（ツールバー内） ====================
-const ListPicker = ({ onInsert }: any) => {
-  const [open, setOpen] = useState(false);
-  const [rect, setRect] = useState<{ left: number; top: number; bottom: number; right: number } | null>(null);
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const toggle = () => setOpen(v => !v);
-  const choose = (type: string) => {
-    if (onInsert) onInsert(type);
-    setOpen(false);
-  };
-
-
-  // compute button rect when opening so we can portal the menu to body and position it
-  useLayoutEffect(() => {
-    if (open && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect();
-      setRect({ left: r.left, top: r.top, bottom: r.bottom, right: r.right });
-    }
-  }, [open]);
-
-  useEffect(() => {
-    const onDocClick = () => {
-      if (open) setOpen(false);
-    };
-    // close on escape
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('click', onDocClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('click', onDocClick);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
-  const menu = (
-    <div
-      className="bg-white border border-gray-200 rounded-lg p-2 shadow-lg"
-      role="menu"
-      style={{
-        position: 'fixed',
-        left: rect ? rect.left : 0,
-        top: rect ? rect.bottom + 6 : 'auto',
-        zIndex: 9999,
-        minWidth: 160
-      }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="flex flex-col space-y-1">
-        <button type="button" onClick={(e) => { e.stopPropagation(); choose('unordered-dash'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="箇条書き ダッシュ">
-          <span className="inline-block w-6 text-center text-lg mr-2">-</span>
-          <span className="truncate">リスト項目</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); choose('ordered-paren'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="番号付きリスト（括弧）">
-          <span className="inline-block w-6 text-center font-medium mr-2">1)</span>
-          <span className="truncate">リスト項目</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); choose('unordered-asterisk'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="箇条書き アスタリスク">
-          <span className="inline-block w-6 text-center text-lg mr-2">*</span>
-          <span className="truncate">リスト項目</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); choose('unordered-plus'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="箇条書き プラス">
-          <span className="inline-block w-6 text-center text-lg mr-2">+</span>
-          <span className="truncate">リスト項目</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); choose('ordered'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="番号付きリスト">
-          <span className="inline-block w-6 text-center font-medium mr-2">1.</span>
-          <span className="truncate">リスト項目</span>
-        </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); choose('checkbox'); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem" aria-label="チェックリスト">
-          <input type="checkbox" className="mr-2" disabled />
-          <span className="truncate">リスト項目</span>
-        </button>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="relative">
-      <button ref={btnRef} type="button" onClick={(e) => { e.stopPropagation(); toggle(); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="リスト種類" aria-haspopup="menu" aria-expanded={open}>
-        <List size={16} />
-      </button>
-      {open && rect && createPortal(menu, document.body)}
-    </div>
-  );
-};
+// Toolbar and its small subcomponents are defined in `src/components/Toolbar.tsx`.
+// We use the imported `Toolbar` instead of local definitions.
 
 // ==================== コンテキストメニューコンポーネント ====================
 const ContextMenu = ({ x, y, onClose, onAction, slideIndex }: any) => {
@@ -749,30 +447,7 @@ const DraggableSlide = ({ slide, index, isSelected, onSelect, onDragStart, onDra
   );
 };
 
-// ==================== スライドプレビューコンポーネント ====================
-const SlidePreview = ({ currentSlideIndex, slides, onPrevSlide, onNextSlide, onSlideMouseOver, onSlideMouseOut }: any) => (
-  <div className="flex justify-between mb-2">
-    <div className="flex items-center">
-      <button 
-        onClick={onPrevSlide}
-        className="p-1 mr-2 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50"
-        disabled={currentSlideIndex === 0}
-      >
-        <ChevronLeft size={16} />
-      </button>
-      <span className="mx-2 text-sm bg-gray-100 px-2 py-1 rounded">
-        {currentSlideIndex + 1} / {slides.length}
-      </span>
-      <button 
-        onClick={onNextSlide}
-        className="p-1 ml-2 bg-gray-200 rounded hover:bg-gray-300 disabled:opacity-50"
-        disabled={currentSlideIndex === slides.length - 1}
-      >
-        <ChevronRight size={16} />
-      </button>
-    </div>
-  </div>
-);
+// SlidePreview component is now imported from src/components/SlidePreview
 
 // ==================== カラムリサイザーコンポーネント ====================
 const ColumnResizer = ({ columnKey, columnWidths, onResize }: any) => {
@@ -1239,7 +914,7 @@ const UnifiedSemanticEditor = ({
         <h3 className="text-lg font-semibold">セマンティクス一覧</h3>
       </div>
 
-      <div className="flex-1 overflow-auto border border-gray-300 rounded" ref={tableRef} style={{ height: '45%' }}>
+  <div className="overflow-auto border border-gray-300 rounded" ref={tableRef} style={{ flex: '0 0 45%', minHeight: 0 }}>
         <table className="w-full text-sm" style={{ tableLayout: 'fixed' }}>
           <thead className="bg-gray-100 sticky top-0">
             <tr>
@@ -1366,7 +1041,7 @@ const UnifiedSemanticEditor = ({
         </table>
       </div>
 
-      <div className="flex-1 overflow-auto" style={{ height: '50%' }}>
+      <div className="overflow-auto" style={{ flex: '1 1 0%', minHeight: 0 }}>
         <NetworkVisualization 
           semanticData={semanticData}
           currentSlideIndex={currentSlideIndex}
@@ -2648,173 +2323,53 @@ function MelageEditor() {
   const [selectedSemanticRow, setSelectedSemanticRow] = useState<number | null>(null);
   // 複数選択対応: MetaCognitionPanel の領域クリック時に複数行を選択するための配列
   const [selectedSemanticRows, setSelectedSemanticRows] = useState<number[]>([]);
-  const [highlightedLines, setHighlightedLines] = useState([]);
-  const [semanticHighlightedLines, setSemanticHighlightedLines] = useState([]);
-  const [markdownContextMenu, setMarkdownContextMenu] = useState(null);
-  const [selectedRange, setSelectedRange] = useState(null);
-  const textareaRef = useRef(null);
-  const lastHoveredEl = useRef<HTMLElement | null>(null);
+  // refs and layout / UI state required by various handlers
   const slideEditableRef = useRef<HTMLDivElement | null>(null);
-  const orderedCounterRef = useRef<number>(1);
-  const prevHighlightedNodesRef = useRef<HTMLElement[]>([]);
-  const selectedImageRef = useRef<HTMLElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  const isResizingRef = useRef(false);
-  const [leftPanelWidth, setLeftPanelWidth] = useState(40);
-  const [previewHeight, setPreviewHeight] = useState(40);
-  const [thumbnailHeight, setThumbnailHeight] = useState(150);
-  const [activeTab, setActiveTab] = useState('markdown');
-  const [ontologyData, setOntologyData] = useState(null);
-  const [ontologyError, setOntologyError] = useState(null);
-  // --- 追加: メタ認知/セマンティックエディタの高さ管理 ---
-  const DIVIDER_HEIGHT = 8; // px
-  const INIT_META_HEIGHT = 180; // px (初期値)
-  const INIT_SEMANTIC_HEIGHT = 420; // px (初期値)
-  const [metaPanelHeight, setMetaPanelHeight] = useState(INIT_META_HEIGHT);
-  const [semanticEditorHeight, setSemanticEditorHeight] = useState(INIT_SEMANTIC_HEIGHT);
-  // メタ認知パネルの表示・非表示フラグ
-  const [isMetaPanelVisible, setIsMetaPanelVisible] = useState(true);
-  const handleVerticalResize = useCallback((delta: number) => {
-    setMetaPanelHeight(prevMeta => {
-      const container = document.querySelector('.meta-semantic-container') as HTMLElement | null;
-      if (!container) return prevMeta;
-      const totalHeight = container.clientHeight;
-      let newMeta = prevMeta + delta;
-      if (newMeta < DIVIDER_HEIGHT) newMeta = DIVIDER_HEIGHT;
-      if (newMeta > totalHeight - DIVIDER_HEIGHT) newMeta = totalHeight - DIVIDER_HEIGHT;
-      setSemanticEditorHeight(totalHeight - newMeta - DIVIDER_HEIGHT);
-      return newMeta;
-    });
-  }, []);
+  const selectedImageRef = useRef<HTMLElement | null>(null);
+  const isResizingRef = useRef<boolean>(false);
+  const prevHighlightedNodesRef = useRef<HTMLElement[]>([]);
+  const lastHoveredEl = useRef<HTMLElement | null>(null);
+  const orderedCounterRef = useRef<number>(1);
 
+  // UI state
+  const [highlightedLines, setHighlightedLines] = useState<number[]>([]);
+  const [semanticHighlightedLines, setSemanticHighlightedLines] = useState<number[]>([]);
+  // left panel width percentage (controls slide preview + markdown area)
+  // Increased default from 30 -> 42 to make slide-content and markdown editor wider
+  const [leftPanelWidth, setLeftPanelWidth] = useState<number>(36);
+  const [previewHeight, setPreviewHeight] = useState<number>(40);
+  const [thumbnailHeight, setThumbnailHeight] = useState<number>(120);
+  const [isMetaPanelVisible, setIsMetaPanelVisible] = useState<boolean>(false);
+  // make meta panel a bit taller by default
+  const [metaPanelHeight, setMetaPanelHeight] = useState<number>(160);
+  const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
+  const [activeTab, setActiveTab] = useState<'markdown'|'ontology'>('markdown');
+
+  // Initialize / keep slides in sync with markdown. Avoid clobbering while user edits the slide
+  // directly because the editable div effect below checks document.activeElement.
   useEffect(() => {
-    const parsedSlides = parseMarkdown(markdown);
-    setSlides(parsedSlides);
+    try {
+      const parsed = parseMarkdown(markdown);
+      setSlides(parsed);
+    } catch (e) {
+      // ignore parse errors
+    }
   }, [markdown]);
 
-  // reset ordered list counter when switching slides or tabs
-  useEffect(() => {
-    orderedCounterRef.current = 1;
-  }, [currentSlideIndex, activeTab]);
-
-  // HTML -> Markdown の簡易変換 (h1/h2/h3, ul/li, strong/em, br, p/div)
-  const htmlToMarkdown = (html: string) => {
-    const doc = document.createElement('div');
-    doc.innerHTML = html || '';
-
-    const convertNode = (node: ChildNode): string => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        // preserve user's explicit newlines/spaces within text nodes
-        return (node.textContent || '').replace(/\u00A0/g, ' ');
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return '';
-      const el = node as HTMLElement;
-      const tag = el.tagName.toLowerCase();
-      // detect shape wrapper inserted by parseMarkdown
-      if (tag === 'div' && (el as any).dataset && (el as any).dataset.shapeId) {
-        try {
-          const id = (el as any).dataset.shapeId;
-          const svg = el.querySelector('svg');
-          let type = 'rectangle';
-          let w = svg?.getAttribute('width') || svg?.getAttribute('viewBox')?.split(' ')[2] || '';
-          let h = svg?.getAttribute('height') || svg?.getAttribute('viewBox')?.split(' ')[3] || '';
-          let fill = '';
-          let stroke = '';
-          if (svg) {
-            const rect = svg.querySelector('rect');
-            const circle = svg.querySelector('circle');
-            const poly = svg.querySelector('polygon');
-            const shapeEl = rect || circle || poly;
-            if (rect) type = 'rectangle';
-            else if (circle) type = 'circle';
-            else if (poly) type = 'triangle';
-            if (shapeEl) {
-              fill = (shapeEl.getAttribute('fill') || '').trim();
-              stroke = (shapeEl.getAttribute('stroke') || '').trim();
-            }
-          }
-          // encode attributes to avoid spaces
-          const esc = (v: any) => encodeURIComponent(String(v || ''));
-          return `<!--shape id=${id} type=${type} w=${esc(w)} h=${esc(h)} fill=${esc(fill)} stroke=${esc(stroke)}-->`;
-        } catch (e) {
-          // fall through
-        }
-      }
-      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('').trim();
-      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('').trim();
-      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('').trim();
-      if (tag === 'br') return '\n';
-      if (tag === 'ul') {
-        return Array.from(el.children as any).map((li: any) => {
-          // detect checkbox input
-          const firstEl = (li.firstElementChild) as HTMLElement | null;
-          if (firstEl && firstEl.tagName.toLowerCase() === 'input' && (firstEl as HTMLInputElement).type === 'checkbox') {
-            const checked = (firstEl as HTMLInputElement).checked;
-            // clone and remove input for text extraction
-            const clone = li.cloneNode(true) as HTMLElement;
-            const inp = clone.querySelector('input[type="checkbox"]');
-            if (inp) inp.remove();
-            const text = Array.from(clone.childNodes).map(convertNode).join('').trim();
-            return (checked ? '- [x] ' : '- [ ] ') + text;
-          }
-
-          // detect list-style-type from inline style
-          const styleAttr = el.getAttribute('style') || '';
-          const m = styleAttr.match(/list-style-type\s*:\s*([^;\s]+)/i);
-          let prefix = '- ';
-          if (m && m[1]) {
-            const t = m[1].toLowerCase();
-            if (t === 'circle') prefix = '* ';
-            else if (t === 'square') prefix = '+ ';
-            else prefix = '- ';
-          }
-
-          const text = Array.from(li.childNodes).map(convertNode).join('').trim();
-          return prefix + text;
-        }).join('\n');
-      }
-      if (tag === 'ol') {
-        const styleAttr = el.getAttribute('style') || '';
-        const useParen = /list-style-type\s*:\s*none/i.test(styleAttr);
-        return Array.from(el.children as any).map((li: any, idx: number) => {
-          let text = Array.from(li.childNodes).map(convertNode).join('').trim();
-          if (useParen) {
-            // strip any literal leading number+paren to avoid duplication, then format as `1) `
-            text = text.replace(/^\s*\d+\)\s*/, '');
-            return `${idx + 1}) ${text}`;
-          }
-          // normal ordered list (dot)
-          text = text.replace(/^\s*\d+\.\s*/, '');
-          return `${idx + 1}. ${text}`;
-        }).join('\n');
-      }
-      if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
-      if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
-      if (tag === 'img') {
-        const src = (el.getAttribute('src') || '').trim();
-        const alt = (el.getAttribute('alt') || '').trim();
-        if (!src) return '';
-        return `![${alt}](${src})`;
-      }
-      if (tag === 'p' || tag === 'div') {
-        // preserve block-level separation created by user Enter
-        // Trim leading/trailing whitespace for each child block so typing
-        // on the next line doesn't carry over an accidental leading space.
-        const childParts = Array.from(el.childNodes).map(convertNode).map(s => s || '').map(s => s.replace(/^\s+/, '').replace(/\s+$/, '')).filter(Boolean);
-        return childParts.join('\n');
-      }
-      // default: inline container (no extra separators)
-      return Array.from(el.childNodes).map(convertNode).join('');
-    };
-
-    const parts = Array.from(doc.childNodes).map(convertNode).map(s => s);
-    // join top-level blocks with a single newline; preserve user explicit newlines
-    let md = parts.join('\n');
-    // Collapse accidental multiple newlines to a single newline so a single Enter
-    // in the editor maps to one line break in Markdown (avoid multi-line gaps).
-    md = md.replace(/\n{2,}/g, '\n');
-    return md;
-  };
+  // ontology / markdown context menu state
+  const [ontologyData, setOntologyData] = useState<any>(null);
+  const [ontologyError, setOntologyError] = useState<string | null>(null);
+  const [markdownContextMenu, setMarkdownContextMenu] = useState<any>(null);
+  const [selectedRange, setSelectedRange] = useState<any>(null);
+  const DIVIDER_HEIGHT = 8;
+  const handleVerticalResize = useCallback((delta: number) => {
+    // delta is px change; adjust metaPanelHeight and semanticEditorHeight accordingly
+    setMetaPanelHeight(prev => Math.max(0, prev + delta));
+    setSemanticEditorHeight(prev => Math.max(0, prev - delta));
+  }, []);
+ 
 
   // Sync editable slide content into the editable div when slide changes,
   // but do not overwrite while the user is actively editing (focused).
@@ -3238,11 +2793,14 @@ function MelageEditor() {
             const parentEl = (node.parentElement || node.parentNode) as HTMLElement | null;
             if (parentEl) {
               // find a block-level ancestor to highlight
-              const block = (parentEl.closest && parentEl.closest('li,h1,h2,h3,p,div')) as HTMLElement || parentEl as HTMLElement;
-              try {
-                block.style.backgroundColor = 'rgba(255,241,118,0.35)'; // soft yellow
-                prevHighlightedNodesRef.current.push(block);
-              } catch (e) {}
+                  // prefer specific block elements only; avoid highlighting a generic div (slide root)
+                  const block = (parentEl.closest && parentEl.closest('li,h1,h2,h3,p')) as HTMLElement || null;
+                  if (block && slideEditableRef.current && slideEditableRef.current.contains(block)) {
+                    try {
+                      block.style.backgroundColor = 'rgba(255,241,118,0.35)'; // soft yellow
+                      prevHighlightedNodesRef.current.push(block);
+                    } catch (e) {}
+                  }
               break;
             }
           }
@@ -3341,10 +2899,47 @@ function MelageEditor() {
     }, 0);
   }, [markdown]);
 
-  // Insert or transform selection into a list depending on the active tab
+  // Insert or transform selection into a list depending on the active tab or current focus
   const handleInsertList = useCallback((type: string) => {
-    // If markdown tab is active, transform textarea selection into a list
-    if (activeTab === 'markdown' && textareaRef.current) {
+    // If the user has the caret/selection inside the slide preview, prefer inserting into the slide.
+    const selCheck = window.getSelection();
+    let selectionInSlide = false;
+    try {
+      if (selCheck && selCheck.rangeCount > 0 && slideEditableRef.current) {
+        const r = selCheck.getRangeAt(0);
+        const common = r.commonAncestorContainer as Node;
+        if (common && slideEditableRef.current.contains(common)) {
+          selectionInSlide = true;
+        }
+      }
+    } catch (e) {}
+
+    // Fallback: if the current window.getSelection() didn't point inside the slide,
+    // try the saved range stored by the melage-save-selection handler (document.__melage_lastRange).
+    // This handles timing cases where the browser selection is lost between menu open/choice.
+    if (!selectionInSlide) {
+      try {
+        const saved: any = (document as any).__melage_lastRange;
+        if (saved && slideEditableRef.current) {
+          const common = (saved.commonAncestorContainer || saved.startContainer || null) as Node | null;
+          if (common && slideEditableRef.current.contains(common)) {
+            try {
+              const sel2 = window.getSelection();
+              sel2.removeAllRanges();
+              // use a clone if available to avoid reusing the same Range object
+              const r2 = typeof saved.cloneRange === 'function' ? saved.cloneRange() : saved;
+              sel2.addRange(r2);
+              selectionInSlide = true;
+            } catch (err) {
+              // ignore and continue
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    // If markdown tab is active and selection is NOT inside slide, transform textarea selection into a list
+    if (!selectionInSlide && activeTab === 'markdown' && textareaRef.current) {
       const ta = textareaRef.current;
       const start = ta.selectionStart;
       const end = ta.selectionEnd;
@@ -3404,7 +2999,17 @@ function MelageEditor() {
 
     const sel = window.getSelection();
     let range: Range | null = null;
-    if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0).cloneRange();
+    if (sel && sel.rangeCount > 0) {
+      range = sel.getRangeAt(0).cloneRange();
+    } else if ((document as any).__melage_lastRange) {
+      // fallback to saved range if selection isn't available on window.getSelection()
+      try {
+        const saved = (document as any).__melage_lastRange;
+        range = saved && typeof saved.cloneRange === 'function' ? saved.cloneRange() : saved;
+      } catch (e) {
+        range = (document as any).__melage_lastRange || null;
+      }
+    }
 
     let html = '';
     if (type === 'ordered-paren') {
@@ -3439,25 +3044,122 @@ function MelageEditor() {
     }
 
     if (!range) {
-      container.insertAdjacentHTML('beforeend', html);
+      // Try to restore saved selection (from melage-save-selection) and retry insertion in next tick.
+      try {
+        document.dispatchEvent(new CustomEvent('melage-restore-selection'));
+      } catch (e) {}
+
+      setTimeout(() => {
+        try {
+          const selRetry = window.getSelection();
+          let rangeRetry: Range | null = null;
+          if (selRetry && selRetry.rangeCount > 0) rangeRetry = selRetry.getRangeAt(0).cloneRange();
+
+          if (!rangeRetry) {
+            // still no range -> append at end
+            container.insertAdjacentHTML('beforeend', html);
+            try {
+              const htmlContent = container.innerHTML;
+              setEditingSlideHTML(htmlContent);
+              const converted = htmlToMarkdown(htmlContent);
+              const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              setMarkdown(newMarkdown);
+              const parsed = parseMarkdown(newMarkdown);
+              setSlides(parsed);
+            } catch (err) {}
+            return;
+          }
+
+          try {
+            rangeRetry.deleteContents();
+            const frag = rangeRetry.createContextualFragment(html);
+            const lastInserted = frag.lastChild;
+            rangeRetry.insertNode(frag);
+            // move caret after the inserted fragment's last node
+            selRetry.removeAllRanges();
+            const newRange = document.createRange();
+            if (lastInserted) {
+              try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+            } else {
+              newRange.setStart(container, container.childNodes.length);
+            }
+            newRange.collapse(true);
+            selRetry.addRange(newRange);
+            container.focus();
+
+            try {
+              const htmlContent = container.innerHTML;
+              setEditingSlideHTML(htmlContent);
+              const converted = htmlToMarkdown(htmlContent);
+              const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              setMarkdown(newMarkdown);
+              const parsed = parseMarkdown(newMarkdown);
+              setSlides(parsed);
+            } catch (err) {}
+          } catch (err) {
+            // fallback append
+            container.insertAdjacentHTML('beforeend', html);
+            try {
+              const htmlContent = container.innerHTML;
+              setEditingSlideHTML(htmlContent);
+              const converted = htmlToMarkdown(htmlContent);
+              const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              setMarkdown(newMarkdown);
+              const parsed = parseMarkdown(newMarkdown);
+              setSlides(parsed);
+            } catch (err) {}
+          }
+        } catch (e) {
+          try { container.insertAdjacentHTML('beforeend', html); } catch (err) {}
+        }
+      }, 0);
+
       return;
     }
 
     try {
       range.deleteContents();
       const frag = range.createContextualFragment(html);
+      const lastInserted = frag.lastChild;
       range.insertNode(frag);
-      // move caret after inserted node
+      // move caret after the inserted fragment's last node (robust even if inserted mid-node)
       sel.removeAllRanges();
       const newRange = document.createRange();
-      const last = container.lastChild;
-      if (last) newRange.setStartAfter(last);
-      else newRange.setStart(container, container.childNodes.length);
+      if (lastInserted) {
+        try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+      } else {
+        newRange.setStart(container, container.childNodes.length);
+      }
       newRange.collapse(true);
       sel.addRange(newRange);
       container.focus();
+      // sync slide HTML -> markdown immediately so external clicks don't lose the change
+      try {
+        const htmlContent = container.innerHTML;
+        setEditingSlideHTML(htmlContent);
+        const converted = htmlToMarkdown(htmlContent);
+        const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        setMarkdown(newMarkdown);
+        const parsed = parseMarkdown(newMarkdown);
+        setSlides(parsed);
+      } catch (err) {}
     } catch (e) {
       container.insertAdjacentHTML('beforeend', html);
+      // best-effort sync after fallback insertion
+      try {
+        const htmlContent = container.innerHTML;
+        setEditingSlideHTML(htmlContent);
+        const converted = htmlToMarkdown(htmlContent);
+        const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        setMarkdown(newMarkdown);
+        const parsed = parseMarkdown(newMarkdown);
+        setSlides(parsed);
+      } catch (err) {}
     }
   }, [activeTab, markdown, setMarkdown, handleInsert]);
 
@@ -3495,13 +3197,13 @@ function MelageEditor() {
           try {
             range.deleteContents();
             const frag = range.createContextualFragment(`<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+            const lastInserted = frag.lastChild;
             range.insertNode(frag);
-            // move caret after inserted node
+            // move caret after the inserted node (use lastInserted reference)
             sel.removeAllRanges();
             const newRange = document.createRange();
-            const lastChild = el.lastChild;
-            if (lastChild) {
-              newRange.setStartAfter(lastChild);
+            if (lastInserted) {
+              try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(el, el.childNodes.length); }
             } else {
               newRange.setStart(el, el.childNodes.length);
             }
@@ -3580,13 +3282,16 @@ function MelageEditor() {
         try {
           range.deleteContents();
           const frag = range.createContextualFragment(svg);
+          const lastInserted = frag.lastChild;
           range.insertNode(frag);
-          // move caret after inserted node
+          // move caret after the inserted fragment's last node
           sel.removeAllRanges();
           const newRange = document.createRange();
-          const last = el.lastChild;
-          if (last) newRange.setStartAfter(last);
-          else newRange.setStart(el, el.childNodes.length);
+          if (lastInserted) {
+            try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(el, el.childNodes.length); }
+          } else {
+            newRange.setStart(el, el.childNodes.length);
+          }
           newRange.collapse(true);
           sel.addRange(newRange);
         } catch (err) {
@@ -3615,6 +3320,170 @@ function MelageEditor() {
     return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
   }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert]);
 
+  // Save/restore selection so toolbar actions don't lose caret position when they open menus
+  // Improved: insert a zero-width marker element inside the slide DOM at the caret position
+  // and use that marker to deterministically restore the caret. This avoids relying on
+  // Range objects surviving across focus/menu interactions which were causing insertions
+  // to sometimes fall back to the slide start.
+  useEffect(() => {
+    let lastRange: Range | null = null;
+    let lastMarkerId: string | null = null;
+    let lastTextareaSel: { start: number; end: number } | null = null;
+
+    const removeMarkerById = (id: string | null) => {
+      if (!id) return;
+      try {
+        const el = document.querySelector(`[data-melage-selection-marker="${id}"]`);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      } catch (e) {}
+    };
+
+    const saveHandler = () => {
+      try {
+        // save DOM Range if present
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          lastRange = sel.getRangeAt(0).cloneRange();
+
+          // If caret is inside our slide editable area, create a zero-width marker element
+          try {
+            const r = sel.getRangeAt(0).cloneRange();
+            const common = r.commonAncestorContainer as Node | null;
+            if (common && slideEditableRef.current && slideEditableRef.current.contains(common)) {
+              // remove previous marker if any
+              try { removeMarkerById(lastMarkerId); } catch (e) {}
+
+              const markerId = `melage_marker_${Date.now()}_${Math.floor(Math.random()*100000)}`;
+              const marker = document.createElement('span');
+              marker.setAttribute('data-melage-selection-marker', markerId);
+              // Make marker visually inert and zero-width
+              marker.style.display = 'inline-block';
+              marker.style.width = '0px';
+              marker.style.height = '0px';
+              marker.style.overflow = 'hidden';
+              marker.style.lineHeight = '0';
+              marker.setAttribute('aria-hidden', 'true');
+
+              // Collapse the range to the caret position and insert marker
+              try {
+                r.collapse(false);
+                r.insertNode(marker);
+                lastMarkerId = markerId;
+              } catch (e) {
+                // insert may fail in some contexts; ignore and keep lastRange as fallback
+              }
+            }
+          } catch (e) {
+            // ignore marker attempt failures
+          }
+        }
+      } catch (e) { lastRange = null; }
+
+      // save textarea selection if available (markdown editor)
+      try {
+        const ta = textareaRef.current;
+        if (ta) {
+          try {
+            lastTextareaSel = { start: ta.selectionStart, end: ta.selectionEnd };
+          } catch (e) { lastTextareaSel = null; }
+        }
+      } catch (e) { lastTextareaSel = null; }
+    };
+
+    const restoreSelection = () => {
+      try {
+        // First prioritize textarea restore if selection saved
+        try {
+          const savedTA: any = (document as any).__melage_textarea_selection || lastTextareaSel;
+          const ta = textareaRef.current;
+          if (ta && savedTA && typeof savedTA.start === 'number') {
+            try {
+              ta.focus();
+              ta.setSelectionRange(savedTA.start, savedTA.end);
+              return;
+            } catch (e) {
+              // continue to other fallbacks
+            }
+          }
+        } catch (e) {}
+
+        const sel = window.getSelection();
+        // Then try to find and use the marker for slide restore
+        const markerId = (document as any).__melage_saved_markerId || lastMarkerId;
+        if (markerId) {
+          try {
+            const el = document.querySelector(`[data-melage-selection-marker="${markerId}"]`);
+            if (el) {
+              const r = document.createRange();
+              try {
+                // place caret after the marker
+                r.setStartAfter(el);
+              } catch (e) {
+                // fallback: place at end of slide
+                if (slideEditableRef.current) r.setStart(slideEditableRef.current, slideEditableRef.current.childNodes.length);
+              }
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              // remove marker from DOM immediately
+              try { if (el.parentNode) el.parentNode.removeChild(el); } catch (e) {}
+              // clear stored marker id
+              lastMarkerId = null;
+              try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+              return;
+            }
+          } catch (e) {
+            // continue to fallback
+          }
+        }
+
+        // Fallback: restore lastRange if available
+        if (lastRange) {
+          sel.removeAllRanges();
+          sel.addRange(lastRange);
+          return;
+        }
+
+        // Final fallback: if document.__melage_lastRange exists use it
+        try {
+          const saved: any = (document as any).__melage_lastRange;
+          if (saved && typeof saved.cloneRange === 'function') {
+            const r2 = saved.cloneRange();
+            sel.removeAllRanges();
+            sel.addRange(r2);
+          }
+        } catch (e) {}
+      } catch (e) {}
+    };
+
+    // Exposed handlers used by toolbar components
+    const saveHandlerExposed = () => {
+      saveHandler();
+      try { (document as any).__melage_lastRange = lastRange; } catch (e) {}
+      try { (document as any).__melage_saved_markerId = lastMarkerId; } catch (e) {}
+      try { (document as any).__melage_textarea_selection = lastTextareaSel; } catch (e) {}
+    };
+
+    const restoreSelectionExposed = () => {
+      try {
+        // attempt immediate restore via textarea / marker / range
+        restoreSelection();
+      } catch (e) {}
+    };
+
+    document.addEventListener('melage-save-selection', saveHandlerExposed as EventListener);
+    document.addEventListener('melage-restore-selection', restoreSelectionExposed as EventListener);
+
+    return () => {
+      try { removeMarkerById(lastMarkerId); } catch (e) {}
+      try { delete (document as any).__melage_lastRange; } catch (e) {}
+      try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+      try { delete (document as any).__melage_textarea_selection; } catch (e) {}
+      document.removeEventListener('melage-save-selection', saveHandlerExposed as EventListener);
+      document.removeEventListener('melage-restore-selection', restoreSelectionExposed as EventListener);
+    };
+  }, []);
+
   const handleFormat = useCallback((prefix, suffix) => {
     if (!textareaRef.current) return;
     
@@ -3636,7 +3505,9 @@ function MelageEditor() {
     if (!rawTarget) return;
 
     // 近傍の意味ある要素を探す（li, h1-3, p 等）
-    const el = (rawTarget.closest && (rawTarget.closest('li, h1, h2, h3, p') as HTMLElement)) || rawTarget;
+    // Only consider specific block elements. Do NOT fallback to the slide root element
+    // because that causes the whole slide to become highlighted.
+    const el = (rawTarget.closest && (rawTarget.closest('li,h1,h2,h3,p') as HTMLElement)) || null;
     if (!el) return;
 
     // 以前ハイライトした要素があればクリア
@@ -3644,7 +3515,7 @@ function MelageEditor() {
       try { lastHoveredEl.current.style.backgroundColor = ''; } catch (e) {}
     }
 
-    try { el.style.backgroundColor = 'rgba(255, 255, 0, 0.08)'; } catch (e) {}
+  try { el.style.backgroundColor = 'rgba(255, 255, 0, 0.08)'; } catch (e) {}
     lastHoveredEl.current = el;
 
     const slideContent = slides[currentSlideIndex]?.content || '';
@@ -4014,10 +3885,10 @@ function MelageEditor() {
               onSlideMouseOut={handleSlideMouseOut}
             />
             <div className="flex justify-center items-start pt-2 h-full">
-              <div 
-                className="border border-gray-200 rounded-lg bg-white shadow-inner overflow-hidden"
-                style={{ aspectRatio: '16 / 9', width: '85%' }}
-              >
+                <div 
+                  className="border border-gray-200 rounded-lg bg-white shadow-inner overflow-hidden"
+                  style={{ aspectRatio: '16 / 9', width: '90%' }}
+                >
                 <div 
                   className="w-full h-full p-4 overflow-auto"
                   onMouseOver={handleSlideMouseOver}
@@ -4167,16 +4038,16 @@ function MelageEditor() {
         <Divider orientation="vertical" onResize={handleHorizontalResize} />
         <div className="flex-1 flex flex-col min-w-0 bg-white p-0" style={{overflow: 'hidden'}}>
           <div className="meta-semantic-container flex flex-col" style={{ height: '100%', width: '100%' }}>
-            <div style={{ height: isMetaPanelVisible ? metaPanelHeight : 0, minHeight: 0, overflow: 'auto', flex: 'none' }}>
-              {isMetaPanelVisible && (
-                <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} onAreaClick={handleMetaAreaClick} />
-              )}
-            </div>
             {isMetaPanelVisible && (
-              <Divider orientation="horizontal" onResize={handleVerticalResize} style={{height: DIVIDER_HEIGHT, minHeight: DIVIDER_HEIGHT, maxHeight: DIVIDER_HEIGHT}} />
+              <>
+                <div style={{ flex: `0 0 ${metaPanelHeight}px`, minHeight: 0, overflow: 'auto' }}>
+                  <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} onAreaClick={handleMetaAreaClick} />
+                </div>
+                <Divider orientation="horizontal" onResize={handleVerticalResize} style={{height: DIVIDER_HEIGHT, minHeight: DIVIDER_HEIGHT, maxHeight: DIVIDER_HEIGHT}} />
+              </>
             )}
 
-            <div style={{ height: isMetaPanelVisible ? semanticEditorHeight : (metaPanelHeight + semanticEditorHeight), minHeight: 0, overflow: 'auto', flex: 'none' }}>
+            <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'auto' }}>
               {/* MetaCognitionPanelの領域数を取得して渡す */}
               <UnifiedSemanticEditor
                 slides={slides}
@@ -4240,18 +4111,6 @@ function MelageEditor() {
   );
 };
 
-// ==================== ステータスバーコンポーネント ====================
-const StatusBar = ({ slideCount, currentSlide, characterCount }) => (
-  <div className="h-6 bg-gray-800 text-gray-300 px-3 flex items-center justify-between text-xs">
-    <div className="flex space-x-4">
-      <span>スライド: {slideCount}枚</span>
-      <span>現在: {currentSlide}</span>
-      <span>文字数: {characterCount}</span>
-    </div>
-    <div className="flex space-x-2">
-      <span className="text-green-400">● 自動保存</span>
-    </div>
-  </div>
-);
+// StatusBar is provided by src/components/StatusBar and imported above.
 
 export default MelageEditor;

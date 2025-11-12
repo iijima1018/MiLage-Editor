@@ -1,0 +1,282 @@
+import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Upload, Plus, Copy, Trash2, Palette, Play, Settings } from 'lucide-react';
+
+const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
+  <div className={`flex items-center space-x-1 ${className}`}>
+    {buttons.map((btn: any, idx: any) => (
+      <button
+        key={idx}
+        onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; try { e.stopPropagation(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }}
+        onClick={btn.action}
+        className={`${'p-2 hover:bg-gray-100 rounded tooltip'} ${btn.className || ''}`}
+        title={btn.tooltip}
+      >
+        <btn.icon size={16} />
+      </button>
+    ))}
+  </div>
+);
+
+const ShapePicker = ({ onSelect }: any) => {
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const [rect, setRect] = useState<any>(null);
+    const ignoreNextClickRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      setRect(r);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      // ignore first click when opening via mousedown to avoid immediate close
+      if (ignoreNextClickRef.current) { ignoreNextClickRef.current = false; return; }
+      setOpen(false);
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, []);
+
+  const menu = (
+    <div
+      className="bg-white border border-gray-200 rounded-lg p-2 shadow-lg"
+      role="menu"
+      style={{ position: 'fixed', left: rect ? rect.left : 0, top: rect ? rect.bottom + 6 : 'auto', zIndex: 9999, minWidth: 140 }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex flex-col space-y-1">
+  <button type="button" onClick={(e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('melage-restore-selection')); setTimeout(() => { onSelect && onSelect('rectangle'); setOpen(false); }, 0); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+          <svg width="18" height="14" className="mr-2"><rect width="18" height="14" fill="#e5e7eb" stroke="#9ca3af"/></svg>
+          <span>四角形</span>
+        </button>
+  <button type="button" onClick={(e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('melage-restore-selection')); setTimeout(() => { onSelect && onSelect('circle'); setOpen(false); }, 0); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+          <svg width="18" height="14" className="mr-2"><circle cx="9" cy="7" r="6" fill="#e5e7eb" stroke="#9ca3af"/></svg>
+          <span>円</span>
+        </button>
+  <button type="button" onClick={(e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('melage-restore-selection')); setTimeout(() => { onSelect && onSelect('triangle'); setOpen(false); }, 0); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+          <svg width="18" height="14" className="mr-2"><polygon points="9,2 16,12 2,12" fill="#e5e7eb" stroke="#9ca3af"/></svg>
+          <span>三角形</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="relative">
+      <button
+        ref={btnRef}
+        type="button"
+        onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; e.stopPropagation(); /* save selection before toolbar opens */ document.dispatchEvent(new CustomEvent('melage-save-selection')); ignoreNextClickRef.current = true; setOpen(v => !v); }}
+        className={'p-2 hover:bg-gray-100 rounded tooltip'}
+        title="図形を挿入"
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="lucide lucide-shapes"><path d="M3 3h6v6H3z"></path><path d="M15 3h6v6h-6z"></path><path d="M9 15l3 6 3-6z"></path></svg>
+      </button>
+      {open && rect && createPortal(menu, document.body)}
+    </div>
+  );
+};
+
+const ColorPicker = ({ onSelect }: any) => {
+  const colors = [
+    { id: 'blue', hex: '#2563eb' },
+    { id: 'green', hex: '#16a34a' },
+    { id: 'purple', hex: '#7c3aed' },
+    { id: 'red', hex: '#ef4444' },
+    { id: 'yellow', hex: '#f59e0b' },
+    { id: 'pink', hex: '#ec4899' },
+    { id: 'cyan', hex: '#06b6d4' },
+    { id: 'gray', hex: '#6b7280' }
+  ];
+
+  return (
+    <div className="absolute top-10 left-0 bg-white border border-gray-200 rounded-lg p-2 shadow-lg z-10">
+      <div className="grid grid-cols-4 gap-2">
+        {colors.map(c => (
+          <button
+            key={c.id}
+            onClick={() => onSelect && onSelect(c.hex)}
+            aria-label={`色: ${c.id}`}
+            className="w-6 h-6 rounded focus:outline-none"
+            style={{ background: c.hex }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const ListPicker = ({ onInsert }: any) => {
+  const [open, setOpen] = useState(false);
+  const [rect, setRect] = useState<{ left: number; top: number; bottom: number; right: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const ignoreNextClickRef = useRef(false);
+  const toggle = () => setOpen(v => !v);
+  const choose = (type: string) => {
+    /* restore selection inside editor before performing insertion */
+    document.dispatchEvent(new CustomEvent('melage-restore-selection'));
+    // Defer actual insertion slightly to allow the browser to apply the restored selection
+    setTimeout(() => {
+      if (onInsert) onInsert(type);
+      setOpen(false);
+    }, 0);
+  };
+
+  useLayoutEffect(() => {
+    if (open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      setRect({ left: r.left, top: r.top, bottom: r.bottom, right: r.right });
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      // when opening via mousedown, the following click event may arrive immediately
+      // ignore that first click so the menu doesn't instantly close.
+      if (ignoreNextClickRef.current) { ignoreNextClickRef.current = false; return; }
+      if (open) setOpen(false);
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, [open]);
+
+  const menu = (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      role="menu"
+      className="bg-white border border-gray-200 p-2 rounded shadow-lg"
+      style={{ position: 'fixed', left: rect ? rect.left : 0, top: rect ? rect.bottom + 6 : 0, zIndex: 9999, minWidth: 220 }}
+    >
+      <div className="flex flex-col">
+        <button className="text-left px-3 py-1 hover:bg-gray-100" onClick={() => choose('unordered-dash')}>• Standard</button>
+        <button className="text-left px-3 py-1 hover:bg-gray-100" onClick={() => choose('unordered-asterisk')}>* Asterisk</button>
+        <button className="text-left px-3 py-1 hover:bg-gray-100" onClick={() => choose('unordered-plus')}>+ Plus</button>
+        <button className="text-left px-3 py-1 hover:bg-gray-100" onClick={() => choose('ordered')}>1. Ordered</button>
+        <button className="text-left px-3 py-1 hover:bg-gray-100" onClick={() => choose('ordered-paren')}>1) Ordered (paren)</button>
+        <button className="text-left px-3 py-1 hover:bg-gray-100" onClick={() => choose('checkbox')}>[ ] Checkbox</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div>
+      <button
+        ref={btnRef}
+        onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; e.stopPropagation(); /* notify app to save current selection before focus changes */ document.dispatchEvent(new CustomEvent('melage-save-selection')); ignoreNextClickRef.current = true; toggle(); }}
+        className="p-2 hover:bg-gray-100 rounded tooltip"
+        title="リスト形式を選択"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 6h13"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M3 6h.01"></path><path d="M3 12h.01"></path><path d="M3 18h.01"></path></svg>
+      </button>
+      {open && rect && createPortal(menu, document.body)}
+    </div>
+  );
+};
+
+const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage }: any) => {
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  
+  const formatButtons = [
+    { icon: Bold, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('**', '**'); }, tooltip: '太字' },
+    { icon: Italic, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('*', '*'); }, tooltip: '斜体' },
+    { icon: Underline, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('<u>', '</u>'); }, tooltip: '下線' },
+  ];
+
+  const alignButtons = [
+    { icon: AlignLeft, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('\n', '\n'); }, tooltip: '左揃え' },
+    { icon: AlignCenter, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('\n<center>', '</center>\n'); }, tooltip: '中央揃え' },
+    { icon: AlignRight, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('\n<div align="right">', '</div>\n'); }, tooltip: '右揃え' },
+  ];
+
+  const insertButtons = [
+    { icon: Type, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onInsert && onInsert('# タイトル\n'); }, tooltip: 'タイトル追加' },
+    { icon: Image, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); if (typeof onInsertImage === 'function') onInsertImage(); else onInsert && onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
+  ];
+
+  const fileButtons = [
+    { icon: Save, action: () => {}, tooltip: '保存' },
+    { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
+    { icon: Upload, action: () => {}, tooltip: 'アップロード' },
+  ];
+
+  const slideButtons = [
+    { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
+    { icon: Copy, action: () => onSlideAction('copy'), tooltip: 'スライドをコピー' },
+    { icon: Trash2, action: () => onSlideAction('delete'), tooltip: 'スライドを削除', className: 'text-red-600 hover:bg-red-50' },
+  ];
+
+  return (
+    <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
+      <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
+      {/* Shape picker inserted here */}
+      <div className="border-r border-gray-200 pr-3">
+        <ShapePicker onSelect={(type: string) => {
+          if (typeof (window as any).__melage_insert_shape === 'function') {
+            (window as any).__melage_insert_shape(type);
+          }
+        }} />
+      </div>
+      <ListPicker onInsert={(type: string) => {
+        switch (type) {
+          case 'unordered-dash': onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n'); break;
+          case 'unordered-asterisk': onInsertList ? onInsertList('unordered-asterisk') : onInsert('* リスト項目\n'); break;
+          case 'unordered-plus': onInsertList ? onInsertList('unordered-plus') : onInsert('+ リスト項目\n'); break;
+          case 'ordered': onInsertList ? onInsertList('ordered') : onInsert('1. リスト項目\n'); break;
+          case 'ordered-paren': onInsertList ? onInsertList('ordered-paren') : onInsert('1) リスト項目\n'); break;
+          case 'checkbox': onInsertList ? onInsertList('checkbox') : onInsert('- [ ] リスト項目\n'); break;
+          default: onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n');
+        }
+      }} />
+      <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
+      
+      <div className="flex items-center space-x-1">
+        <div className="relative">
+          <button
+            onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; /* save selection before opening color picker */ document.dispatchEvent(new CustomEvent('melage-save-selection')); setShowColorPicker(v => !v); }}
+            className={'p-2 hover:bg-gray-100 rounded tooltip'}
+            title="テーマ色"
+          >
+            <Palette size={16} />
+          </button>
+          {showColorPicker && (
+            <ColorPicker onSelect={(hex: string) => {
+              /* restore selection before applying color selection */
+              document.dispatchEvent(new CustomEvent('melage-restore-selection'));
+              // defer the color event slightly so restored selection is active
+              setTimeout(() => {
+                const ev = new CustomEvent('melage-color-selected', { detail: { color: hex } });
+                document.dispatchEvent(ev as any);
+                setShowColorPicker(false);
+              }, 0);
+            }} />
+          )}
+        </div>
+        <button onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="プレゼンテーション開始">
+          <Play size={16} />
+        </button>
+        <button onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="設定">
+          <Settings size={16} />
+        </button>
+        {/* MetaCognitionPanel トグル（ツールバー右側） */}
+        <button
+          onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; /* keep editor selection */ document.dispatchEvent(new CustomEvent('melage-save-selection')); onToggleMetaPanel && onToggleMetaPanel(); }}
+          className="px-2 py-1 ml-2 text-sm bg-gray-100 hover:bg-gray-200 rounded"
+          title={isMetaPanelVisible ? 'メタ認知パネルを非表示' : 'メタ認知パネルを表示'}
+        >
+          {isMetaPanelVisible ? 'メタ認知非表示' : 'メタ認知表示'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default Toolbar;
