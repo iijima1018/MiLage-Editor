@@ -64,10 +64,17 @@ const parseMarkdown = (markdown: any) => {
     });
 
     // unordered list markers (-, *) — accept no-space or space after marker so items like "-(a) ..." are supported
-    // Do not add extra per-item margins here; spacing will be controlled by the list wrapper so
-    // we avoid both per-li margin and wrapper space utilities that create extra gaps.
-    processed = processed.replace(/^\*\s*(.+)$/gm, '<li>$1</li>')
-      .replace(/^\-\s*(.+)$/gm, '<li>$1</li>');
+    // Preserve whether the original marker had a space after it by marking the generated
+    // <li> with data-melage-nospace so html->markdown round-trip can keep the same form.
+    processed = processed.replace(/^\*\s?(.+)$/gm, (_m: string, txt: string) => {
+      // asterisk lists usually have a space, but if the original didn't include one we can't detect here
+      return `<li>${txt}</li>`;
+    }).replace(/^-(\s?)(.+)$/gm, (_m: string, maybeSpace: string, txt: string) => {
+      if (maybeSpace === '') {
+        return `<li data-melage-nospace="1">${txt}</li>`;
+      }
+      return `<li>${txt}</li>`;
+    });
 
     // support image markdown: ![alt](url)
     processed = processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
@@ -184,7 +191,12 @@ const htmlToMarkdown = (html: string) => {
 
     const convertNode = (node: Node): string => {
       if (!node) return '';
-      if (node.nodeType === Node.TEXT_NODE) return (node.nodeValue || '').replace(/\s+/g, ' ');
+      if (node.nodeType === Node.TEXT_NODE) {
+        const txt = node.nodeValue || '';
+        // ignore pure-whitespace text nodes to avoid inserting stray spaces
+        if (/^\s*$/.test(txt)) return '';
+        return txt.replace(/\s+/g, ' ');
+      }
       if ((node as HTMLElement).nodeType !== Node.ELEMENT_NODE) return '';
       const el = node as HTMLElement;
       const tag = (el.tagName || '').toLowerCase();
@@ -235,7 +247,13 @@ const htmlToMarkdown = (html: string) => {
 
       if (tag === 'ul') {
         return Array.from(el.children).map(li => {
+          const node = li as HTMLElement;
           const text = Array.from(li.childNodes).map(convertNode).join('').trim();
+          // If the <li> was originally generated from a marker without a space
+          // (e.g. "-(a) ..."), preserve that by omitting the extra space.
+          if (node.getAttribute && node.getAttribute('data-melage-nospace') != null) {
+            return '-' + text;
+          }
           return '- ' + text;
         }).join('\n') + '\n';
       }
@@ -3326,9 +3344,11 @@ function MelageEditor() {
   // Range objects surviving across focus/menu interactions which were causing insertions
   // to sometimes fall back to the slide start.
   useEffect(() => {
-    let lastRange: Range | null = null;
-    let lastMarkerId: string | null = null;
-    let lastTextareaSel: { start: number; end: number } | null = null;
+  let lastRange: Range | null = null;
+  let lastMarkerId: string | null = null;
+  let lastTextareaSel: { start: number; end: number } | null = null;
+  // remember where the selection lived when saved: 'slide' | 'textarea' | null
+  let lastSelectionTarget: 'slide' | 'textarea' | null = null;
 
     const removeMarkerById = (id: string | null) => {
       if (!id) return;
@@ -3369,6 +3389,7 @@ function MelageEditor() {
                 r.collapse(false);
                 r.insertNode(marker);
                 lastMarkerId = markerId;
+                lastSelectionTarget = 'slide';
               } catch (e) {
                 // insert may fail in some contexts; ignore and keep lastRange as fallback
               }
@@ -3379,35 +3400,42 @@ function MelageEditor() {
         }
       } catch (e) { lastRange = null; }
 
-      // save textarea selection if available (markdown editor)
+      // save textarea selection only if the textarea currently has focus
       try {
         const ta = textareaRef.current;
-        if (ta) {
+        if (ta && document.activeElement === ta) {
           try {
             lastTextareaSel = { start: ta.selectionStart, end: ta.selectionEnd };
+            lastSelectionTarget = 'textarea';
           } catch (e) { lastTextareaSel = null; }
+        } else {
+          // do not overwrite previously saved textarea selection if textarea was not the active target
         }
       } catch (e) { lastTextareaSel = null; }
     };
 
     const restoreSelection = () => {
       try {
-        // First prioritize textarea restore if selection saved
-        try {
-          const savedTA: any = (document as any).__melage_textarea_selection || lastTextareaSel;
-          const ta = textareaRef.current;
-          if (ta && savedTA && typeof savedTA.start === 'number') {
-            try {
-              ta.focus();
-              ta.setSelectionRange(savedTA.start, savedTA.end);
-              return;
-            } catch (e) {
-              // continue to other fallbacks
-            }
-          }
-        } catch (e) {}
-
+        // Decide restore order based on where the selection was saved from.
+        const savedTarget: 'slide' | 'textarea' | null = (document as any).__melage_selection_target || lastSelectionTarget || null;
         const sel = window.getSelection();
+        // If the saved target was textarea, try textarea first
+        if (savedTarget === 'textarea') {
+          try {
+            const savedTA: any = (document as any).__melage_textarea_selection || lastTextareaSel;
+            const ta = textareaRef.current;
+            if (ta && savedTA && typeof savedTA.start === 'number') {
+              try {
+                ta.focus();
+                ta.setSelectionRange(savedTA.start, savedTA.end);
+                return;
+              } catch (e) {
+                // continue to other fallbacks
+              }
+            }
+          } catch (e) {}
+        }
+
         // Then try to find and use the marker for slide restore
         const markerId = (document as any).__melage_saved_markerId || lastMarkerId;
         if (markerId) {
@@ -3462,6 +3490,7 @@ function MelageEditor() {
       try { (document as any).__melage_lastRange = lastRange; } catch (e) {}
       try { (document as any).__melage_saved_markerId = lastMarkerId; } catch (e) {}
       try { (document as any).__melage_textarea_selection = lastTextareaSel; } catch (e) {}
+      try { (document as any).__melage_selection_target = lastSelectionTarget; } catch (e) {}
     };
 
     const restoreSelectionExposed = () => {
