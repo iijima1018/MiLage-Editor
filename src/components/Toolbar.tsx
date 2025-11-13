@@ -49,15 +49,71 @@ const ShapePicker = ({ onSelect }: any) => {
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex flex-col space-y-1">
-  <button type="button" onClick={(e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('melage-restore-selection')); setTimeout(() => { onSelect && onSelect('rectangle'); setOpen(false); }, 0); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+  <button type="button" onClick={(e) => { 
+    e.stopPropagation(); 
+    // Try synchronous restore if helper is available
+    const doRestore = (window as any).__melage_do_restore;
+    if (typeof doRestore === 'function') {
+      const restored = doRestore();
+      if (restored) {
+        requestAnimationFrame(() => {
+          onSelect && onSelect('rectangle');
+          setOpen(false);
+        });
+        return;
+      }
+    }
+    // Fallback: dispatch restore and wait
+    document.dispatchEvent(new CustomEvent('melage-restore-selection')); 
+    requestAnimationFrame(() => { 
+      onSelect && onSelect('rectangle'); 
+      setOpen(false); 
+    }); 
+  }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
           <svg width="18" height="14" className="mr-2"><rect width="18" height="14" fill="#e5e7eb" stroke="#9ca3af"/></svg>
           <span>四角形</span>
         </button>
-  <button type="button" onClick={(e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('melage-restore-selection')); setTimeout(() => { onSelect && onSelect('circle'); setOpen(false); }, 0); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+  <button type="button" onClick={(e) => { 
+    e.stopPropagation(); 
+    const doRestore = (window as any).__melage_do_restore;
+    if (typeof doRestore === 'function') {
+      const restored = doRestore();
+      if (restored) {
+        requestAnimationFrame(() => {
+          onSelect && onSelect('circle');
+          setOpen(false);
+        });
+        return;
+      }
+    }
+    document.dispatchEvent(new CustomEvent('melage-restore-selection')); 
+    requestAnimationFrame(() => { 
+      onSelect && onSelect('circle'); 
+      setOpen(false); 
+    }); 
+  }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
           <svg width="18" height="14" className="mr-2"><circle cx="9" cy="7" r="6" fill="#e5e7eb" stroke="#9ca3af"/></svg>
           <span>円</span>
         </button>
-  <button type="button" onClick={(e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('melage-restore-selection')); setTimeout(() => { onSelect && onSelect('triangle'); setOpen(false); }, 0); }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
+  <button type="button" onClick={(e) => { 
+    e.stopPropagation(); 
+    const doRestore = (window as any).__melage_do_restore;
+    if (typeof doRestore === 'function') {
+      const restored = doRestore();
+      if (restored) {
+        requestAnimationFrame(() => {
+          onSelect && onSelect('triangle');
+          setOpen(false);
+        });
+        return;
+      }
+    }
+    document.dispatchEvent(new CustomEvent('melage-restore-selection')); 
+    requestAnimationFrame(() => { 
+      onSelect && onSelect('triangle'); 
+      setOpen(false); 
+    }); 
+  }} className="text-sm px-3 py-1 hover:bg-gray-100 text-left flex items-center" role="menuitem">
           <svg width="18" height="14" className="mr-2"><polygon points="9,2 16,12 2,12" fill="#e5e7eb" stroke="#9ca3af"/></svg>
           <span>三角形</span>
         </button>

@@ -127,7 +127,7 @@ const parseMarkdown = (markdown: any) => {
     // For each paragraph block (separated by 2+ newlines):
     //  - if it contains list items (<li>), keep as-is so later list-wrapping works
     //  - otherwise wrap in <p> and turn single newlines into <br/>
-    processed = processed.split(/\n{2,}/g).map(block => {
+    const blocks = processed.split(/\n{2,}/g).map(block => {
       const raw = String(block || '');
       const trimmed = raw.trim();
       // If the block contained only whitespace/newlines between paragraphs,
@@ -145,6 +145,18 @@ const parseMarkdown = (markdown: any) => {
       // Reset default paragraph margins so single-newline paragraphs
       // don't render with extra vertical gap in the slide preview.
       return `<p class="mb-0">${inner}</p>`;
+    });
+    
+    // Join blocks with a <p> wrapper to preserve spacing between blocks
+    // (which represent paragraphs/lists separated by blank lines in markdown)
+    processed = blocks.map(b => {
+      if (!b) return '';
+      // If the block is already a structural element (list, div, p), wrap it in a paragraph container
+      // to ensure vertical spacing. Use a minimal margin paragraph.
+      if (/^<(ul|ol|div)/.test(b)) {
+        return `<p></p>${b}`;
+      }
+      return b;
     }).join('');
 
     // remove accidental <br/> that were inserted between list items so they remain adjacent
@@ -255,10 +267,10 @@ const htmlToMarkdown = (html: string) => {
             return '-' + text;
           }
           return '- ' + text;
-        }).join('\n') + '\n';
+        }).join('\n') + '\n\n';
       }
       if (tag === 'ol') {
-        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n') + '\n';
+        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n') + '\n\n';
       }
 
       if (tag === 'p' || tag === 'div' || tag === 'section') {
@@ -3500,29 +3512,85 @@ function MelageEditor() {
       // Otherwise insert into the contentEditable slide preview
       const el = slideEditableRef.current;
       if (!el) return;
-      el.focus();
+      
+      // Ensure focus and try to use saved marker/range for precise insertion
+      try { if (typeof el.focus === 'function') el.focus(); } catch (e) {}
+      
       const sel = window.getSelection();
       let range: Range | null = null;
-      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0);
-
-      if (!range) {
-        el.insertAdjacentHTML('beforeend', svg);
-      } else {
+      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0).cloneRange();
+      
+      // Try to use saved marker for precise insertion at original caret
+      const markerIdNow = (document as any).__melage_saved_markerId;
+      const markerElNow = markerIdNow ? document.querySelector(`[data-melage-selection-marker="${markerIdNow}"]`) : null;
+      
+      if (markerElNow && markerElNow.parentNode) {
         try {
-          range.deleteContents();
-          const frag = range.createContextualFragment(svg);
-          const lastInserted = frag.lastChild;
-          range.insertNode(frag);
-          // move caret after the inserted fragment's last node
+          const frag = (document.createRange()).createContextualFragment(svg);
+          markerElNow.parentNode.insertBefore(frag, markerElNow);
+          const lastNode = markerElNow.previousSibling;
           sel.removeAllRanges();
           const newRange = document.createRange();
-          if (lastInserted) {
-            try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(el, el.childNodes.length); }
+          if (lastNode) {
+            try { newRange.setStartAfter(lastNode); } catch (e) { newRange.setStart(el, el.childNodes.length); }
           } else {
-            newRange.setStart(el, el.childNodes.length);
+            try { newRange.setStartBefore(markerElNow); } catch (e) { newRange.setStart(el, el.childNodes.length); }
           }
           newRange.collapse(true);
           sel.addRange(newRange);
+          try { if (markerElNow.parentNode) markerElNow.parentNode.removeChild(markerElNow); } catch (e) {}
+          try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+        } catch (e) {
+          // fallback to range or append
+          if (range) {
+            try {
+              range.deleteContents();
+              const frag = range.createContextualFragment(svg);
+              range.insertNode(frag);
+            } catch (err) { el.insertAdjacentHTML('beforeend', svg); }
+          } else {
+            el.insertAdjacentHTML('beforeend', svg);
+          }
+        }
+      } else if (range) {
+        // no marker: try saved range
+        try {
+          const saved: any = (document as any).__melage_lastRange;
+          if (saved && typeof saved.cloneRange === 'function') {
+            const sr = saved.cloneRange();
+            sr.collapse(false);
+            const frag2 = (document.createRange()).createContextualFragment(svg);
+            sr.insertNode(frag2);
+          } else {
+            range.deleteContents();
+            const frag = range.createContextualFragment(svg);
+            const lastInserted = frag.lastChild;
+            range.insertNode(frag);
+            sel.removeAllRanges();
+            const newRange = document.createRange();
+            if (lastInserted) {
+              try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(el, el.childNodes.length); }
+            } else {
+              newRange.setStart(el, el.childNodes.length);
+            }
+            newRange.collapse(true);
+            sel.addRange(newRange);
+          }
+        } catch (err) {
+          el.insertAdjacentHTML('beforeend', svg);
+        }
+      } else {
+        // no range: try saved range or append
+        try {
+          const saved: any = (document as any).__melage_lastRange;
+          if (saved && typeof saved.cloneRange === 'function') {
+            const sr = saved.cloneRange();
+            sr.collapse(false);
+            const frag3 = (document.createRange()).createContextualFragment(svg);
+            sr.insertNode(frag3);
+          } else {
+            el.insertAdjacentHTML('beforeend', svg);
+          }
         } catch (err) {
           el.insertAdjacentHTML('beforeend', svg);
         }
