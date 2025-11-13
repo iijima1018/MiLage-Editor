@@ -119,13 +119,80 @@ const ListPicker = ({ onInsert }: any) => {
   const ignoreNextClickRef = useRef(false);
   const toggle = () => setOpen(v => !v);
   const choose = (type: string) => {
-    /* restore selection inside editor before performing insertion */
-    document.dispatchEvent(new CustomEvent('melage-restore-selection'));
-    // Defer actual insertion slightly to allow the browser to apply the restored selection
-    setTimeout(() => {
+    // Try synchronous restore first (if available). This will immediately
+    // attempt to restore the caret/marker inside the slide and return true
+    // if the caret is now inside the slide editable area.
+    try {
+      const doRestore = (window as any).__melage_do_restore;
+      let restored = false;
+      if (typeof doRestore === 'function') {
+        try { restored = !!doRestore(); } catch (e) { restored = false; }
+      } else {
+        // fallback to dispatching the event (older behavior)
+        try { document.dispatchEvent(new CustomEvent('melage-restore-selection')); } catch (e) {}
+      }
+
+      // If restore succeeded (caret is inside slide), defer one frame then insert.
+      // Some browsers need a tick to apply restored Range/focus; waiting one
+      // animation frame prevents insertion at slide-start.
+      if (restored) {
+        try {
+          requestAnimationFrame(() => {
+            try {
+              if (onInsert) onInsert(type);
+            } catch (e) { /* ignore insertion errors */ }
+            try { setOpen(false); } catch (e) {}
+          });
+        } catch (e) {
+          // fallback to immediate insert if RAF isn't available
+          if (onInsert) onInsert(type);
+          setOpen(false);
+        }
+        return;
+      }
+
+      // If sync restore not available or didn't find caret, dispatch a restore
+      // event then poll briefly (small retries) for the restored caret. This
+      // handles platforms where restore is applied asynchronously by the
+      // browser. If polling times out, perform the insert anyway.
+      try { document.dispatchEvent(new CustomEvent('melage-restore-selection')); } catch (e) {}
+      const doRestoreFn = (window as any).__melage_do_restore;
+      const maxAttempts = 10;
+      const intervalMs = 8;
+      let attempts = 0;
+      const waitForRestore = () => new Promise<boolean>((resolve) => {
+        const check = () => {
+          let ok = false;
+          if (typeof doRestoreFn === 'function') {
+            try { ok = !!doRestoreFn(); } catch (e) { ok = false; }
+          }
+          attempts += 1;
+          if (ok || attempts >= maxAttempts) return resolve(!!ok);
+          setTimeout(check, intervalMs);
+        };
+        check();
+      });
+
+      waitForRestore().then((ok) => {
+        // wait one animation frame after restore to allow the browser to
+        // reflect the restored Range/focus, then insert.
+        try {
+          requestAnimationFrame(() => {
+            try { if (onInsert) onInsert(type); } catch (e) {}
+            try { setOpen(false); } catch (e) {}
+          });
+        } catch (e) {
+          if (onInsert) onInsert(type);
+          setOpen(false);
+        }
+      });
+      return;
+    } catch (e) {
+      // last resort: insert immediately
       if (onInsert) onInsert(type);
       setOpen(false);
-    }, 0);
+      return;
+    }
   };
 
   useLayoutEffect(() => {

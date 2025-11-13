@@ -2395,6 +2395,19 @@ function MelageEditor() {
     const el = slideEditableRef.current;
     if (!el) return;
     if (document.activeElement === el) return; // don't clobber while editing
+    
+    // CRITICAL: if a selection marker exists in the DOM, do NOT overwrite innerHTML
+    // because toolbar interactions (save-selection -> menu -> restore-selection -> insert)
+    // rely on the marker being present in the DOM. Overwriting innerHTML would destroy
+    // the marker and cause insertions to fall back to append-at-end behavior.
+    try {
+      const markerExists = el.querySelector('[data-melage-selection-marker]');
+      if (markerExists) {
+        try { console.log('[slide sync] skipping innerHTML update because selection marker exists'); } catch (e) {}
+        return;
+      }
+    } catch (e) {}
+
     let desiredHtml = slides[currentSlideIndex]?.html || slides[currentSlideIndex]?.content || '';
     // If the slide HTML contains only an empty slide-content wrapper with a single <br>,
     // treat it as empty to avoid an accidental visual gap in the editable area.
@@ -2932,6 +2945,8 @@ function MelageEditor() {
       }
     } catch (e) {}
 
+  try { console.log('[handleInsertList] selectionInSlide=', selectionInSlide); } catch (e) {}
+
     // Fallback: if the current window.getSelection() didn't point inside the slide,
     // try the saved range stored by the melage-save-selection handler (document.__melage_lastRange).
     // This handles timing cases where the browser selection is lost between menu open/choice.
@@ -3015,6 +3030,10 @@ function MelageEditor() {
       return;
     }
 
+    // Ensure the slide editable has focus before performing DOM insertion so
+    // that Range/Selection operations behave predictably.
+    try { if (typeof container.focus === 'function') container.focus(); } catch (e) {}
+
     const sel = window.getSelection();
     let range: Range | null = null;
     if (sel && sel.rangeCount > 0) {
@@ -3068,6 +3087,7 @@ function MelageEditor() {
       } catch (e) {}
 
       setTimeout(() => {
+  try { console.log('[handleInsertList] retry after restore: checking selection'); } catch (e) {}
         try {
           const selRetry = window.getSelection();
           let rangeRetry: Range | null = null;
@@ -3075,9 +3095,38 @@ function MelageEditor() {
 
           if (!rangeRetry) {
             // still no range -> append at end
-            container.insertAdjacentHTML('beforeend', html);
+            // Try to honor a saved marker by inserting before it if present
             try {
-              const htmlContent = container.innerHTML;
+              const markerId = (document as any).__melage_saved_markerId;
+              const markerEl = markerId ? document.querySelector(`[data-melage-selection-marker="${markerId}"]`) : null;
+              try {
+                if (markerEl && markerEl.parentNode) {
+                  const frag = (document.createRange()).createContextualFragment(html);
+                  markerEl.parentNode.insertBefore(frag, markerEl);
+                  try { markerEl.parentNode.removeChild(markerEl); } catch (e) {}
+                  try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+                } else {
+                  // fallback: if a saved range exists, insert at that range
+                  const saved: any = (document as any).__melage_lastRange;
+                  if (saved && typeof saved.cloneRange === 'function') {
+                    const sr = saved.cloneRange();
+                    sr.collapse(false);
+                    const frag2 = (document.createRange()).createContextualFragment(html);
+                    sr.insertNode(frag2);
+                  } else {
+                    container.insertAdjacentHTML('beforeend', html);
+                  }
+                }
+              } catch (err) {
+                try { container.insertAdjacentHTML('beforeend', html); } catch (e) {}
+              }
+            } catch (err) {
+              try { container.insertAdjacentHTML('beforeend', html); } catch (e) {}
+            }
+            try { console.warn('[handleInsertList] appended at end (no range)'); } catch (e) {}
+            try {
+              const wrapper = container.querySelector && container.querySelector('.slide-content') as HTMLElement | null;
+              const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
@@ -3085,6 +3134,7 @@ function MelageEditor() {
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
+              try { console.log('[handleInsertList] sync after append done'); } catch (e) {}
             } catch (err) {}
             return;
           }
@@ -3092,22 +3142,64 @@ function MelageEditor() {
           try {
             rangeRetry.deleteContents();
             const frag = rangeRetry.createContextualFragment(html);
-            const lastInserted = frag.lastChild;
-            rangeRetry.insertNode(frag);
-            // move caret after the inserted fragment's last node
-            selRetry.removeAllRanges();
-            const newRange = document.createRange();
-            if (lastInserted) {
-              try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+            // If a saved marker exists, insert before the marker (precise caret spot)
+            const markerId = (document as any).__melage_saved_markerId;
+            const markerEl = markerId ? document.querySelector(`[data-melage-selection-marker="${markerId}"]`) : null;
+            if (markerEl && markerEl.parentNode) {
+              try {
+                markerEl.parentNode.insertBefore(frag, markerEl);
+                // last inserted node will be the previous sibling of markerEl
+                const lastInsertedNode = markerEl.previousSibling;
+                selRetry.removeAllRanges();
+                const nr = document.createRange();
+                if (lastInsertedNode) {
+                  try { nr.setStartAfter(lastInsertedNode); } catch (e) { nr.setStart(container, container.childNodes.length); }
+                } else {
+                  try { nr.setStartBefore(markerEl); } catch (e) { nr.setStart(container, container.childNodes.length); }
+                }
+                nr.collapse(true);
+                selRetry.addRange(nr);
+                // remove marker now that we've used it
+                try { if (markerEl.parentNode) markerEl.parentNode.removeChild(markerEl); } catch (e) {}
+                try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+              } catch (e) {
+                // fallback to inserting via saved range if available
+                try {
+                  const saved: any = (document as any).__melage_lastRange;
+                  if (saved && typeof saved.cloneRange === 'function') {
+                    const sr = saved.cloneRange();
+                    sr.collapse(false);
+                    sr.insertNode(frag);
+                    // move caret after inserted fragment
+                    const lastNode = sr.endContainer && sr.endContainer.nodeType === 1 ? sr.endContainer.childNodes[sr.endOffset - 1] : null;
+                    try {
+                      selRetry.removeAllRanges();
+                      const nr2 = document.createRange();
+                      if (lastNode) {
+                        try { nr2.setStartAfter(lastNode); } catch (e) { nr2.setStart(container, container.childNodes.length); }
+                      } else {
+                        nr2.setStart(container, container.childNodes.length);
+                      }
+                      nr2.collapse(true);
+                      selRetry.addRange(nr2);
+                    } catch (e) {}
+                  } else {
+                    rangeRetry.insertNode(frag);
+                  }
+                } catch (err) {
+                  rangeRetry.insertNode(frag);
+                }
+              }
             } else {
-              newRange.setStart(container, container.childNodes.length);
+              // no marker available: default to inserting at range
+              rangeRetry.insertNode(frag);
             }
-            newRange.collapse(true);
-            selRetry.addRange(newRange);
+            // ensure focus
             container.focus();
 
             try {
-              const htmlContent = container.innerHTML;
+              const wrapper = container.querySelector && container.querySelector('.slide-content') as HTMLElement | null;
+              const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
@@ -3115,20 +3207,36 @@ function MelageEditor() {
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
+              try { console.log('[handleInsertList] inserted via restored range'); } catch (e) {}
             } catch (err) {}
           } catch (err) {
             // fallback append
             container.insertAdjacentHTML('beforeend', html);
-            try {
-              const htmlContent = container.innerHTML;
-              setEditingSlideHTML(htmlContent);
-              const converted = htmlToMarkdown(htmlContent);
-              const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
-              setMarkdown(newMarkdown);
-              const parsed = parseMarkdown(newMarkdown);
-              setSlides(parsed);
-            } catch (err) {}
+            try { console.warn('[handleInsertList] fallback appended after error'); } catch (e) {}
+              try {
+                // If the editable container includes a nested `.slide-content` wrapper
+                // use that region for conversion. Try to find the element we just
+                // appended and move it into the wrapper if it landed outside.
+                const wrapper = container.querySelector && container.querySelector('.slide-content') as HTMLElement | null;
+                try {
+                  const lastChild = container.lastChild as Node | null;
+                  if (lastChild && wrapper && !wrapper.contains(lastChild)) {
+                    try { wrapper.appendChild(lastChild); } catch (e) { /* ignore */ }
+                  }
+                } catch (e) {}
+
+                const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
+                console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
+                console.log('[handleInsertList] htmlContent after insert=', htmlContent.substring(0, 400));
+                setEditingSlideHTML(htmlContent);
+                const converted = htmlToMarkdown(htmlContent);
+                const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+                const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
+                setMarkdown(newMarkdown);
+                const parsed = parseMarkdown(newMarkdown);
+                setSlides(parsed);
+              } catch (err) { console.warn('[handleInsertList] error syncing after insert', err); }
           }
         } catch (e) {
           try { container.insertAdjacentHTML('beforeend', html); } catch (err) {}
@@ -3142,29 +3250,114 @@ function MelageEditor() {
       range.deleteContents();
       const frag = range.createContextualFragment(html);
       const lastInserted = frag.lastChild;
-      range.insertNode(frag);
-      // move caret after the inserted fragment's last node (robust even if inserted mid-node)
-      sel.removeAllRanges();
-      const newRange = document.createRange();
-      if (lastInserted) {
-        try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+      // Prefer inserting at saved marker position if available
+      const markerIdNow = (document as any).__melage_saved_markerId;
+      const markerElNow = markerIdNow ? document.querySelector(`[data-melage-selection-marker="${markerIdNow}"]`) : null;
+      if (markerElNow && markerElNow.parentNode) {
+        try {
+          markerElNow.parentNode.insertBefore(frag, markerElNow);
+          // caret after inserted node -> previousSibling of marker
+          const lastNode = markerElNow.previousSibling;
+          sel.removeAllRanges();
+          const newRange = document.createRange();
+          if (lastNode) {
+            try { newRange.setStartAfter(lastNode); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+          } else {
+            try { newRange.setStartBefore(markerElNow); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+          }
+          newRange.collapse(true);
+          sel.addRange(newRange);
+          // remove marker after using it
+          try { if (markerElNow.parentNode) markerElNow.parentNode.removeChild(markerElNow); } catch (e) {}
+          try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+        } catch (e) {
+          // fallback: try saved range insertion
+          try {
+            const saved: any = (document as any).__melage_lastRange;
+            if (saved && typeof saved.cloneRange === 'function') {
+              const sr = saved.cloneRange();
+              sr.collapse(false);
+              sr.insertNode(frag);
+              // attempt to position caret after inserted fragment
+              try {
+                const nr = document.createRange();
+                // best-effort: place at end of container
+                nr.setStart(container, container.childNodes.length);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+              } catch (er) {}
+            } else {
+              range.insertNode(frag);
+            }
+          } catch (err) {
+            range.insertNode(frag);
+          }
+        }
       } else {
-        newRange.setStart(container, container.childNodes.length);
+        // marker not present: try saved range first, then fallback to range.insertNode
+        try {
+          const saved: any = (document as any).__melage_lastRange;
+          if (saved && typeof saved.cloneRange === 'function') {
+            const sr = saved.cloneRange();
+            sr.collapse(false);
+            sr.insertNode(frag);
+            try {
+              const nr = document.createRange();
+              nr.setStart(container, container.childNodes.length);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            } catch (er) {}
+          } else {
+            range.insertNode(frag);
+            // move caret after the inserted fragment's last node
+            sel.removeAllRanges();
+            const newRange = document.createRange();
+            if (lastInserted) {
+              try { newRange.setStartAfter(lastInserted); } catch (e) { newRange.setStart(container, container.childNodes.length); }
+            } else {
+              newRange.setStart(container, container.childNodes.length);
+            }
+            newRange.collapse(true);
+            sel.addRange(newRange);
+          }
+        } catch (err) {
+          range.insertNode(frag);
+        }
       }
-      newRange.collapse(true);
-      sel.addRange(newRange);
       container.focus();
+  try { console.log('[handleInsertList] inserted via current range'); } catch (e) {}
       // sync slide HTML -> markdown immediately so external clicks don't lose the change
-      try {
-        const htmlContent = container.innerHTML;
-        setEditingSlideHTML(htmlContent);
-        const converted = htmlToMarkdown(htmlContent);
-        const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
-        setMarkdown(newMarkdown);
-        const parsed = parseMarkdown(newMarkdown);
-        setSlides(parsed);
-      } catch (err) {}
+            try {
+              // Prefer `.slide-content` and ensure the inserted node is inside it.
+              const wrapper = container.querySelector && container.querySelector('.slide-content') as HTMLElement | null;
+              try {
+                if (lastInserted && wrapper && !wrapper.contains(lastInserted)) {
+                  try { wrapper.appendChild(lastInserted); } catch (e) { /* ignore */ }
+                  try {
+                    const s2 = window.getSelection();
+                    s2.removeAllRanges();
+                    const nr2 = document.createRange();
+                    nr2.setStartAfter(lastInserted);
+                    nr2.collapse(true);
+                    s2.addRange(nr2);
+                  } catch (e) {}
+                }
+              } catch (e) {}
+
+              const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
+              console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
+              console.log('[handleInsertList] htmlContent after restored insert=', htmlContent.substring(0, 400));
+              setEditingSlideHTML(htmlContent);
+              const converted = htmlToMarkdown(htmlContent);
+              const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
+              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
+              setMarkdown(newMarkdown);
+              const parsed = parseMarkdown(newMarkdown);
+              setSlides(parsed);
+            } catch (err) { console.warn('[handleInsertList] error syncing after restored insert', err); }
     } catch (e) {
       container.insertAdjacentHTML('beforeend', html);
       // best-effort sync after fallback insertion
@@ -3179,7 +3372,18 @@ function MelageEditor() {
         setSlides(parsed);
       } catch (err) {}
     }
-  }, [activeTab, markdown, setMarkdown, handleInsert]);
+  }, [
+    activeTab,
+    markdown,
+    setMarkdown,
+    handleInsert,
+    slides,
+    currentSlideIndex,
+    setEditingSlideHTML,
+    setSlides,
+    htmlToMarkdown,
+    parseMarkdown
+  ]);
 
   // Insert local image into the contentEditable slide at the current caret position.
   const handleInsertImage = useCallback(() => {
@@ -3191,7 +3395,7 @@ function MelageEditor() {
       const file = (input.files && input.files[0]) || null;
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => {
+    reader.onload = async () => {
         const dataUrl = reader.result as string;
         // If markdown tab is active, insert markdown image syntax into textarea instead
         if (activeTab === 'markdown' && textareaRef.current) {
@@ -3200,11 +3404,18 @@ function MelageEditor() {
           handleInsert(mdImage);
           return;
         }
-        const el = slideEditableRef.current;
-        if (!el) return;
-        el.focus();
-        const sel = window.getSelection();
-        let range: Range | null = null;
+  const el = slideEditableRef.current;
+  if (!el) return;
+  // Attempt to restore the saved selection (marker/range/textarea) before focusing
+  // and performing the insert. Toolbar actions save the selection on mousedown,
+  // but the file picker round-trip can clear the live window.getSelection(), so
+  // restore now to ensure insertion happens at the original caret.
+  try { document.dispatchEvent(new CustomEvent('melage-restore-selection')); } catch (e) {}
+  // give the browser a tick to apply the restored range
+  await new Promise(res => setTimeout(res, 0));
+  el.focus();
+  const sel = window.getSelection();
+  let range: Range | null = null;
         if (sel && sel.rangeCount > 0) {
           range = sel.getRangeAt(0);
         }
@@ -3350,6 +3561,48 @@ function MelageEditor() {
   // remember where the selection lived when saved: 'slide' | 'textarea' | null
   let lastSelectionTarget: 'slide' | 'textarea' | null = null;
 
+    // lightweight on-screen debug/messages (visible even when console is hidden)
+    let debugContainer: HTMLElement | null = null;
+    const ensureDebugContainer = () => {
+      if (debugContainer) return debugContainer;
+      try {
+        debugContainer = document.createElement('div');
+        debugContainer.style.position = 'fixed';
+        debugContainer.style.right = '12px';
+        debugContainer.style.top = '12px';
+        debugContainer.style.zIndex = '99999';
+        debugContainer.style.display = 'flex';
+        debugContainer.style.flexDirection = 'column';
+        debugContainer.style.gap = '6px';
+        document.body.appendChild(debugContainer);
+      } catch (e) { debugContainer = null; }
+      return debugContainer;
+    };
+
+    const showDebugMessage = (text: string, level: 'info'|'warn' = 'info') => {
+      try {
+        const c = ensureDebugContainer();
+        if (!c) return;
+        const el = document.createElement('div');
+        el.textContent = text;
+        el.style.background = level === 'warn' ? 'rgba(250, 224, 210, 0.95)' : 'rgba(220, 234, 255, 0.95)';
+        el.style.color = '#111827';
+        el.style.padding = '6px 10px';
+        el.style.borderRadius = '6px';
+        el.style.boxShadow = '0 2px 6px rgba(0,0,0,0.12)';
+        el.style.fontSize = '12px';
+        el.style.maxWidth = '320px';
+        el.style.overflow = 'hidden';
+        el.style.whiteSpace = 'nowrap';
+        el.style.textOverflow = 'ellipsis';
+        c.appendChild(el);
+        setTimeout(() => {
+          try { el.style.transition = 'opacity 300ms'; el.style.opacity = '0'; } catch (e) {}
+          setTimeout(() => { try { if (el && el.parentNode) el.parentNode.removeChild(el); } catch (e) {} }, 320);
+        }, 1600);
+      } catch (e) {}
+    };
+
     const removeMarkerById = (id: string | null) => {
       if (!id) return;
       try {
@@ -3360,6 +3613,8 @@ function MelageEditor() {
 
     const saveHandler = () => {
       try {
+  try { console.log('[melage-save-selection] invoked'); } catch (e) {}
+  try { showDebugMessage('[melage-save-selection] invoked', 'info'); } catch (e) {}
         // save DOM Range if present
         const sel = window.getSelection();
         if (sel && sel.rangeCount > 0) {
@@ -3369,7 +3624,9 @@ function MelageEditor() {
           try {
             const r = sel.getRangeAt(0).cloneRange();
             const common = r.commonAncestorContainer as Node | null;
-            if (common && slideEditableRef.current && slideEditableRef.current.contains(common)) {
+            const insideSlide = !!(common && slideEditableRef.current && slideEditableRef.current.contains(common));
+            try { console.log('[melage-save-selection] range present, insideSlide=', insideSlide); } catch (e) {}
+            if (insideSlide) {
               // remove previous marker if any
               try { removeMarkerById(lastMarkerId); } catch (e) {}
 
@@ -3385,17 +3642,21 @@ function MelageEditor() {
               marker.setAttribute('aria-hidden', 'true');
 
               // Collapse the range to the caret position and insert marker
-              try {
+                try {
                 r.collapse(false);
                 r.insertNode(marker);
                 lastMarkerId = markerId;
                 lastSelectionTarget = 'slide';
+                try { console.log('[melage-save-selection] marker inserted id=', markerId); } catch (e) {}
+                try { showDebugMessage(`[melage-save-selection] marker inserted id=${markerId}`, 'info'); } catch (e) {}
               } catch (e) {
                 // insert may fail in some contexts; ignore and keep lastRange as fallback
+                try { console.warn('[melage-save-selection] marker insert failed', e); } catch (e) {}
               }
             }
           } catch (e) {
             // ignore marker attempt failures
+            try { console.warn('[melage-save-selection] marker attempt error', e); } catch (e) {}
           }
         }
       } catch (e) { lastRange = null; }
@@ -3416,9 +3677,13 @@ function MelageEditor() {
 
     const restoreSelection = () => {
       try {
+    try { console.log('[melage-restore-selection] invoked'); } catch (e) {}
+    try { showDebugMessage('[melage-restore-selection] invoked', 'info'); } catch (e) {}
         // Decide restore order based on where the selection was saved from.
         const savedTarget: 'slide' | 'textarea' | null = (document as any).__melage_selection_target || lastSelectionTarget || null;
         const sel = window.getSelection();
+  try { console.log('[melage-restore-selection] savedTarget=', savedTarget, 'lastMarkerId=', lastMarkerId, 'hasLastRange=', !!lastRange); } catch (e) {}
+  try { showDebugMessage('[melage-restore-selection] savedTarget=' + String(savedTarget), 'info'); } catch (e) {}
         // If the saved target was textarea, try textarea first
         if (savedTarget === 'textarea') {
           try {
@@ -3439,9 +3704,9 @@ function MelageEditor() {
         // Then try to find and use the marker for slide restore
         const markerId = (document as any).__melage_saved_markerId || lastMarkerId;
         if (markerId) {
-          try {
+            try {
             const el = document.querySelector(`[data-melage-selection-marker="${markerId}"]`);
-            if (el) {
+              if (el) {
               const r = document.createRange();
               try {
                 // place caret after the marker
@@ -3453,14 +3718,18 @@ function MelageEditor() {
               r.collapse(true);
               sel.removeAllRanges();
               sel.addRange(r);
-              // remove marker from DOM immediately
-              try { if (el.parentNode) el.parentNode.removeChild(el); } catch (e) {}
-              // clear stored marker id
-              lastMarkerId = null;
-              try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+              // ensure the editable slide has focus so further DOM operations insert at caret
+              try { if (slideEditableRef.current && typeof slideEditableRef.current.focus === 'function') slideEditableRef.current.focus(); } catch (e) {}
+              try { console.log('[melage-restore-selection] restored via marker id=', markerId); } catch (e) {}
+              try { showDebugMessage('[melage-restore-selection] restored via marker id=' + markerId, 'info'); } catch (e) {}
+              // NOTE: do NOT remove the marker here. Leave it in the DOM so
+              // insertion code can locate the exact caret spot and insert
+              // the fragment right before the marker. The marker will be
+              // removed by the insertion path after successful insertion.
               return;
             }
           } catch (e) {
+            try { console.warn('[melage-restore-selection] marker-based restore failed', e); } catch (e) {}
             // continue to fallback
           }
         }
@@ -3469,6 +3738,9 @@ function MelageEditor() {
         if (lastRange) {
           sel.removeAllRanges();
           sel.addRange(lastRange);
+          try { if (slideEditableRef.current && typeof slideEditableRef.current.focus === 'function') slideEditableRef.current.focus(); } catch (e) {}
+          try { console.log('[melage-restore-selection] restored via lastRange'); } catch (e) {}
+          try { showDebugMessage('[melage-restore-selection] restored via lastRange', 'info'); } catch (e) {}
           return;
         }
 
@@ -3479,6 +3751,8 @@ function MelageEditor() {
             const r2 = saved.cloneRange();
             sel.removeAllRanges();
             sel.addRange(r2);
+            try { if (slideEditableRef.current && typeof slideEditableRef.current.focus === 'function') slideEditableRef.current.focus(); } catch (e) {}
+            try { console.log('[melage-restore-selection] restored via document.__melage_lastRange'); } catch (e) {}
           }
         } catch (e) {}
       } catch (e) {}
@@ -3491,23 +3765,55 @@ function MelageEditor() {
       try { (document as any).__melage_saved_markerId = lastMarkerId; } catch (e) {}
       try { (document as any).__melage_textarea_selection = lastTextareaSel; } catch (e) {}
       try { (document as any).__melage_selection_target = lastSelectionTarget; } catch (e) {}
+  try { console.log('[melage-save-selection] exposed saved', { lastSelectionTarget, lastMarkerId, hasLastRange: !!lastRange, lastTextareaSel }); } catch (e) {}
+  try { showDebugMessage('[melage-save-selection] exposed saved target=' + String(lastSelectionTarget), 'info'); } catch (e) {}
     };
 
     const restoreSelectionExposed = () => {
       try {
+        try { console.log('[melage-restore-selection] exposed called'); } catch (e) {}
+        try { showDebugMessage('[melage-restore-selection] exposed called', 'info'); } catch (e) {}
         // attempt immediate restore via textarea / marker / range
         restoreSelection();
-      } catch (e) {}
+      } catch (e) { try { console.warn('[melage-restore-selection] exposed error', e); } catch (e) {} }
     };
 
     document.addEventListener('melage-save-selection', saveHandlerExposed as EventListener);
     document.addEventListener('melage-restore-selection', restoreSelectionExposed as EventListener);
+
+    // Expose a synchronous restore function so toolbar/menu code can request
+    // immediate restoration and receive a boolean indicating whether the
+    // caret/selection is now inside the slide editable area.
+    try {
+      (window as any).__melage_do_restore = () => {
+        try {
+          restoreSelection();
+        } catch (e) {
+          try { console.warn('__melage_do_restore: restoreSelection threw', e); } catch (er) {}
+        }
+        try {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && slideEditableRef.current) {
+            try {
+              const r = sel.getRangeAt(0);
+              const common = r.commonAncestorContainer as Node | null;
+              const inside = !!(common && slideEditableRef.current && slideEditableRef.current.contains(common));
+              try { showDebugMessage('__melage_do_restore -> ' + String(inside), inside ? 'info' : 'warn'); } catch (e) {}
+              return inside;
+            } catch (e) { try { showDebugMessage('__melage_do_restore -> false (error)', 'warn'); } catch (er) {} return false; }
+          }
+        } catch (e) {}
+        try { showDebugMessage('__melage_do_restore -> false', 'warn'); } catch (e) {}
+        return false;
+      };
+    } catch (e) {}
 
     return () => {
       try { removeMarkerById(lastMarkerId); } catch (e) {}
       try { delete (document as any).__melage_lastRange; } catch (e) {}
       try { delete (document as any).__melage_saved_markerId; } catch (e) {}
       try { delete (document as any).__melage_textarea_selection; } catch (e) {}
+      try { delete (window as any).__melage_do_restore; } catch (e) {}
       document.removeEventListener('melage-save-selection', saveHandlerExposed as EventListener);
       document.removeEventListener('melage-restore-selection', restoreSelectionExposed as EventListener);
     };
