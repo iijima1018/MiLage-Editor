@@ -215,30 +215,41 @@ const parseMarkdown = (markdown: any) => {
 
 // Convert HTML (from contentEditable) back into Markdown-ish text.
 const htmlToMarkdown = (html: string) => {
+  console.log('DEBUG input HTML:', html);
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html').body.firstElementChild as HTMLElement;
 
+    // slide-contentラッパーを除去（再レンダリング後のHTMLの場合）
+    const slideContent = doc.querySelector('.slide-content');
+    const rootElement = slideContent || doc;
+
     const convertNode = (node: Node): string => {
       if (!node) return '';
       if (node.nodeType === Node.TEXT_NODE) {
-        const txt = node.nodeValue || '';
-        // ignore pure-whitespace text nodes to avoid inserting stray spaces
+        let txt = node.nodeValue || '';
+        // normalize CRLF/CR to LF
+        txt = txt.replace(/\r\n?/g, '\n');
+        // if it's only whitespace (incl. newlines), ignore here and let block elements decide spacing
         if (/^\s*$/.test(txt)) return '';
-        return txt.replace(/\s+/g, ' ');
+        // collapse spaces and tabs but preserve explicit newlines
+        txt = txt.replace(/[ \t]+/g, ' ');
+        // trim spaces around newlines
+        txt = txt.replace(/[ \t]*\n[ \t]*/g, '\n');
+        return txt;
       }
       if ((node as HTMLElement).nodeType !== Node.ELEMENT_NODE) return '';
       const el = node as HTMLElement;
       const tag = (el.tagName || '').toLowerCase();
 
       if (tag === 'br') return '\n';
-      // recognize our blank placeholder element and emit an explicit blank line
+      // blank placeholder: emit as empty marker
       if ((el.getAttribute && el.getAttribute('data-melage-blank') != null) || (el.classList && el.classList.contains('slide-blank'))) {
-        return '\n\n';
+        return '';
       }
-      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('') + '\n';
-      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('') + '\n';
-      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('') + '\n';
+      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('');
+      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('');
+      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('');
       if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
       if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
       if (tag === 'img') {
@@ -314,34 +325,96 @@ const htmlToMarkdown = (html: string) => {
         return Array.from(el.children).map(li => {
           const node = li as HTMLElement;
           const text = Array.from(li.childNodes).map(convertNode).join('').trim();
-          // If the <li> was originally generated from a marker without a space
-          // (e.g. "-(a) ..."), preserve that by omitting the extra space.
           if (node.getAttribute && node.getAttribute('data-melage-nospace') != null) {
             return '-' + text;
           }
           return '- ' + text;
-        }).join('\n') + '\n';
+        }).join('\n');
       }
       if (tag === 'ol') {
-        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n') + '\n';
+        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n');
       }
 
       if (tag === 'p' || tag === 'div' || tag === 'section') {
         const inner = Array.from(el.childNodes).map(convertNode).join('');
-        // ブロックが空（または<br>のみ等）なら、明示的に空行として扱う
-        if (inner.trim() === '') return '\n';
-        return inner + '\n';
+        if (inner.trim() === '') return ''; // empty block -> blank line by join
+        return inner;
       }
 
       // default: recurse
       return Array.from(el.childNodes).map(convertNode).join('');
     };
 
-  const parts = Array.from(doc.childNodes).map(convertNode).filter(s => s !== '');
-  let md = parts.join('\n');
+  // rootElementの直接の子ノードを処理する際、空白のみのTEXT_NODEを除外
+  const parts = Array.from(rootElement.childNodes)
+    .filter(node => {
+      // 要素ノードは常に保持
+      if (node.nodeType === Node.ELEMENT_NODE) return true;
+      // TEXT_NODEの場合、空白のみなら除外（HTMLの整形用改行）
+      if (node.nodeType === Node.TEXT_NODE) {
+        const txt = node.nodeValue || '';
+        return !/^\s*$/.test(txt);
+      }
+      return true;
+    })
+    .map(convertNode);
+  console.log('DEBUG parts:', parts);
+  // Filter out pure whitespace parts that come from HTML formatting (not from slide-blank)
+  // Keep only: non-empty parts OR empty strings that represent actual blank lines
+  const filtered = parts.filter((p, idx) => {
+    const str = String(p);
+    // Keep non-whitespace content
+    if (!/^\s*$/.test(str)) return true;
+    // For whitespace-only parts, check if it's from slide-blank (previous sibling check)
+    // Since we converted slide-blank to '', we need to be more careful
+    // Actually, just filter out single newline or whitespace-only that's not explicitly empty string
+    if (str === '') return true; // explicit empty from slide-blank
+    return false; // filter out whitespace from HTML formatting
+  });
   
-  // cleanup: ユーザーの空行意図を保持するため、連続改行は圧縮しない
-  
+  // Collapse consecutive empties to single empty
+  const normalized: string[] = [];
+  for (let i = 0; i < filtered.length; i++) {
+    const cur = filtered[i];
+    if (cur === '') {
+      if (normalized.length === 0 || normalized[normalized.length - 1] !== '') {
+        normalized.push('');
+      }
+    } else {
+      normalized.push(cur);
+    }
+  }
+  console.log('DEBUG normalized:', normalized);
+  // Build final markdown parts, ensuring lists are separated from adjacent blocks.
+  const mdParts: string[] = [];
+  const isListBlock = (s: string) => /(^|\n)(\s*([-*]\s|\d+\.\s))/m.test(s);
+
+  for (let i = 0; i < normalized.length; i++) {
+    const cur = normalized[i];
+    if (cur === '') {
+      // preserve single blank marker
+      if (mdParts.length === 0 || mdParts[mdParts.length - 1] !== '') mdParts.push('');
+      continue;
+    }
+
+    const curIsList = isListBlock(cur);
+    const prevIsList = mdParts.length > 0 && isListBlock(mdParts[mdParts.length - 1]);
+
+    // If previous part exists and neither side is blank and one is a list, ensure blank line separator
+    if (mdParts.length > 0 && mdParts[mdParts.length - 1] !== '' && curIsList) {
+      mdParts.push('');
+    }
+
+    mdParts.push(cur);
+
+    // If current is a list, ensure a blank line after it (separate from following paragraph)
+    if (curIsList) {
+      if (i < normalized.length - 1 && normalized[i + 1] !== '') mdParts.push('');
+    }
+  }
+  console.log('DEBUG mdParts:', mdParts);
+
+  const md = mdParts.join('\n');
   // Do not trim here; preserve leading/trailing blank lines to keep round-trip spacing stable
   return md;
   } catch (e) {
@@ -406,12 +479,7 @@ const styles = {
 };
 
 // ==================== 初期データ ====================
-const initialMarkdown = `# メタ認知知識の3つの構成要素
-- (a) いつ考えるのが有効か: 何を考えるときに
-- (b) 何を考えるのが有効か: 具体的な思考内容
-- (c) なぜそれを考えるのが有効か: 思考の有効性・合目的性
-
-これらをメタ認知知識を表すオントロジーの構成素として定義`;
+const initialMarkdown = ``;
 
 // ==================== コンポーネント ====================
 
@@ -5379,7 +5447,91 @@ function MelageEditor() {
               onSlideMouseOver={handleSlideMouseOver}
               onSlideMouseOut={handleSlideMouseOut}
             />
-            <div className="flex justify-center items-start pt-2 h-full">
+            <div className="flex flex-col justify-start items-center gap-2 pt-2 h-full">
+                {/* スライド外ルーラー */}
+                <div
+                  ref={rulerRef}
+                  className="relative select-none"
+                  style={{
+                    height: 24,
+                    width: '90%',
+                    backgroundImage: `repeating-linear-gradient(90deg, #e5e7eb, #e5e7eb 1px, transparent 1px, transparent 10px)`,
+                    borderBottom: '1px solid #e5e7eb'
+                  }}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    try {
+                      const sel = window.getSelection();
+                      const anchor = sel?.anchorNode || null;
+                      const editable = slideEditableRef.current as HTMLElement | null;
+                      let targetEl: HTMLElement | null = null;
+                      if (anchor && editable) {
+                        let node: Node | null = anchor;
+                        while (node && node !== editable) {
+                          if (node instanceof HTMLElement) {
+                            if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
+                              targetEl = node;
+                              break;
+                            }
+                          }
+                          node = node.parentNode;
+                        }
+                      }
+                      indentTargetRef.current = targetEl;
+                      if (targetEl) {
+                        const cs = getComputedStyle(targetEl);
+                        const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
+                        setTextStartPx(pad);
+                      }
+                    } catch {}
+                    setIsDraggingRuler(true);
+                  }}
+                >
+                  <div
+                    role="slider"
+                    aria-label="text-indent"
+                    aria-valuemin={0}
+                    aria-valuemax={1000}
+                    aria-valuenow={Math.round(textStartPx)}
+                    className="absolute top-0 h-full cursor-col-resize"
+                    style={{
+                      left: `${(rulerLeftOffset) + (textStartPx * (slideScale || 1))}px`,
+                      width: 8,
+                      backgroundColor: '#60a5fa'
+                    }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      try {
+                        const sel = window.getSelection();
+                        const anchor = sel?.anchorNode || null;
+                        const editable = slideEditableRef.current as HTMLElement | null;
+                        let targetEl: HTMLElement | null = null;
+                        if (anchor && editable) {
+                          let node: Node | null = anchor;
+                          while (node && node !== editable) {
+                            if (node instanceof HTMLElement) {
+                              if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
+                                targetEl = node;
+                                break;
+                              }
+                            }
+                            node = node.parentNode;
+                          }
+                        }
+                        indentTargetRef.current = targetEl;
+                        if (targetEl) {
+                          const cs = getComputedStyle(targetEl);
+                          const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
+                          setTextStartPx(pad);
+                        }
+                      } catch {}
+                      setIsDraggingRuler(true);
+                    }}
+                    title={`左余白: ${Math.round(textStartPx)}px`}
+                  />
+                </div>
+                
                 <div 
                   ref={slideContainerRef}
                   className="border border-gray-200 rounded-lg bg-white shadow-inner overflow-hidden"
@@ -5401,101 +5553,10 @@ function MelageEditor() {
                   onDragOver={handleSlideDragOver}
                   onDrop={handleSlideDrop}
                 >
-                  {/* テキスト開始位置ルーラー（オーバーレイ） */}
-                  <div
-                    ref={rulerRef}
-                    className="absolute select-none"
-                    style={{
-                      top: 0,
-                      left: 0,
-                      height: 24,
-                      width: '100%',
-                      backgroundImage: `repeating-linear-gradient(90deg, #e5e7eb, #e5e7eb 1px, transparent 1px, transparent 10px)`,
-                      borderBottom: '1px solid #e5e7eb',
-                      zIndex: 200
-                    }}
-                    onMouseDown={(e) => {
-                      // ルーラーバー自体のドラッグ開始（ハンドル以外でも開始可）
-                      e.preventDefault();
-                      // 現在のキャレットのブロック要素をターゲットに設定
-                      try {
-                        const sel = window.getSelection();
-                        const anchor = sel?.anchorNode || null;
-                        const editable = slideEditableRef.current as HTMLElement | null;
-                        let targetEl: HTMLElement | null = null;
-                        if (anchor && editable) {
-                          let node: Node | null = anchor;
-                          while (node && node !== editable) {
-                            if (node instanceof HTMLElement) {
-                              if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
-                                targetEl = node;
-                                break;
-                              }
-                            }
-                            node = node.parentNode;
-                          }
-                        }
-                        indentTargetRef.current = targetEl;
-                        // 初期位置を現在のpaddingから取得
-                        if (targetEl) {
-                          const cs = getComputedStyle(targetEl);
-                          const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
-                          setTextStartPx(pad);
-                        }
-                      } catch {}
-                      setIsDraggingRuler(true);
-                    }}
-                  >
-                    {/* ドラッグハンドル */}
-                    <div
-                      role="slider"
-                      aria-label="text-indent"
-                      aria-valuemin={0}
-                      aria-valuemax={1000}
-                      aria-valuenow={Math.round(textStartPx)}
-                      className="absolute top-0 h-full cursor-col-resize"
-                      style={{
-                        left: `${(rulerLeftOffset) + (textStartPx * (slideScale || 1))}px`,
-                        width: 8,
-                        backgroundColor: '#60a5fa'
-                      }}
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        // 現在のキャレットのブロック要素をターゲットに設定
-                        try {
-                          const sel = window.getSelection();
-                          const anchor = sel?.anchorNode || null;
-                          const editable = slideEditableRef.current as HTMLElement | null;
-                          let targetEl: HTMLElement | null = null;
-                          if (anchor && editable) {
-                            let node: Node | null = anchor;
-                            while (node && node !== editable) {
-                              if (node instanceof HTMLElement) {
-                                if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
-                                  targetEl = node;
-                                  break;
-                                }
-                              }
-                              node = node.parentNode;
-                            }
-                          }
-                          indentTargetRef.current = targetEl;
-                          if (targetEl) {
-                            const cs = getComputedStyle(targetEl);
-                            const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
-                            setTextStartPx(pad);
-                          }
-                        } catch {}
-                        setIsDraggingRuler(true);
-                      }}
-                      title={`左余白: ${Math.round(textStartPx)}px`}
-                    />
-                  </div>
                   {/* ここをcontentEditableにしてスライドの内容を直接編集できるようにします。
                       編集後は markdown を更新してスライドを再生成します。 */}
                   <div
-                    className="w-full h-full text-sm leading-6 outline-none"
+                    className="w-full h-full text-lg leading-7 outline-none"
                     contentEditable
                     suppressContentEditableWarning
                     onMouseDown={() => {
