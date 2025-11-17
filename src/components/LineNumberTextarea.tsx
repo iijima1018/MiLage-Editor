@@ -81,7 +81,7 @@ const LineNumberTextarea = ({ value, onChange, textareaRef, className, placehold
         style={{ 
           fontSize: '14px',
           lineHeight: '20px',
-          minHeight: '120px'
+          minHeight: '0px'
         }}
       />
     </div>

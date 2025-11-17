@@ -83,7 +83,7 @@ const parseMarkdown = (markdown: any) => {
       return `<img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;" />`;
     });
 
-    // support shape placeholder: <!--shape id=... type=rectangle w=160 h=100 fill=%23e5e7eb stroke=%23374151-->
+    // support shape placeholder: <!--shape id=... type=rectangle w=160 h=100 x=0 y=0 fill=%23e5e7eb stroke=%23374151 text=...-->
     processed = processed.replace(/<!--\s*shape\s+([^>]+?)\s*-->/g, (_m: string, attrStr: string) => {
       try {
         const attrs: Record<string,string> = {};
@@ -101,23 +101,38 @@ const parseMarkdown = (markdown: any) => {
           attrs[k] = v;
         });
 
-        const id = attrs.id || `shape_${Date.now()}`;
-        const type = (attrs.type || 'rectangle').toLowerCase();
-        const w = attrs.w || attrs.width || '160';
-        const h = attrs.h || attrs.height || '100';
-        const fill = attrs.fill || '#e5e7eb';
-        const stroke = attrs.stroke || '#374151';
+    const id = attrs.id || `shape_${Date.now()}`;
+    const type = (attrs.type || 'rectangle').toLowerCase();
+    const w = attrs.w || attrs.width || '160';
+    const h = attrs.h || attrs.height || '100';
+    const x = attrs.x || '0';
+    const y = attrs.y || '0';
+    const fill = attrs.fill || '#e5e7eb';
+    const stroke = attrs.stroke || '#374151';
+    const sw = attrs.sw || '';
+    const text = attrs.text || '';
+    const x1 = attrs.x1 != null ? attrs.x1 : '8';
+    const y1 = attrs.y1 != null ? attrs.y1 : String(Math.max(0, Number(h) - 8));
+    const x2 = attrs.x2 != null ? attrs.x2 : String(Math.max(0, Number(w) - 8));
+    const y2 = attrs.y2 != null ? attrs.y2 : '8';
 
         let svg = '';
         if (type === 'circle') {
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${Number(w)/2}" cy="${Number(h)/2}" r="${Math.max(0, Math.min(Number(w),Number(h))/2 - 8)}" fill="${fill}" stroke="${stroke}"/></svg>`;
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${Number(w)/2}" cy="${Number(h)/2}" r="${Math.max(0, Math.min(Number(w),Number(h))/2 - 8)}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
         } else if (type === 'triangle') {
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${Number(w)/2},12 ${Number(w)-12},${Number(h)-12} 12,${Number(h)-12}" fill="${fill}" stroke="${stroke}"/></svg>`;
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${Number(w)/2},12 ${Number(w)-12},${Number(h)-12} 12,${Number(h)-12}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2 + 10}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
+        } else if (type === 'line') {
+          const swVal = sw || '3';
+          const tx = (Number(x1) + Number(x2)) / 2;
+          const ty = (Number(y1) + Number(y2)) / 2;
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${swVal}"/><text x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
         } else {
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/></svg>`;
+          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
         }
 
-        return `<div class="shape" data-shape-id="${id}">${svg}</div>`;
+        // Build transform style if position is not 0,0
+  const transformStyle = (x !== '0' || y !== '0') ? `transform:translate(${x}px, ${y}px);` : '';
+  return `<div class="shape" data-shape-id="${id}" style="position:absolute;left:0;top:0;cursor:move;z-index:1;${transformStyle}">${svg}</div>`;
       } catch (e) {
         return '';
       }
@@ -190,7 +205,7 @@ const parseMarkdown = (markdown: any) => {
   // <br/> tags control inline breaks. Using pre-line caused raw newline
   // characters to render as extra breaks and produced the visual empty line
   // between list items; removing it keeps presentation driven by generated HTML.
-  html: `<div class="slide-content h-full" style="padding-left:0rem; box-sizing:border-box">${processed}</div>`
+  html: `<div class="slide-content h-full" style="padding-left:0rem; box-sizing:border-box; position: relative;">${processed}</div>`
     };
   });
 };
@@ -229,7 +244,7 @@ const htmlToMarkdown = (html: string) => {
         return `![${alt}](${src})`;
       }
 
-      // shape wrapper: emit placeholder comment
+      // shape wrapper: emit placeholder comment with position
       if (el.classList && el.classList.contains('shape')) {
         // look for inner svg and try to extract attributes
         const svg = el.tagName.toLowerCase() === 'svg' ? el as unknown as SVGElement : el.querySelector('svg');
@@ -237,8 +252,21 @@ const htmlToMarkdown = (html: string) => {
         let type = 'rectangle';
         let w = '';
         let h = '';
-        let fill = '';
-        let stroke = '';
+  let fill = '';
+  let stroke = '';
+  let sw = '';
+        let x = '0';
+        let y = '0';
+        let text = '';
+        
+        // Extract position from transform
+        const transform = (el as HTMLElement).style.transform || '';
+        const translateMatch = transform.match(/translate\(([^,]+)px,\s*([^)]+)px\)/);
+        if (translateMatch) {
+          x = translateMatch[1];
+          y = translateMatch[2];
+        }
+        
         if (svg) {
           const s = svg as SVGElement;
           w = s.getAttribute('width') || s.getAttribute('viewBox')?.split(' ')[2] || '';
@@ -246,14 +274,36 @@ const htmlToMarkdown = (html: string) => {
           // infer type
           if (s.querySelector('circle')) type = 'circle';
           else if (s.querySelector('polygon')) type = 'triangle';
+          else if (s.querySelector('line')) type = 'line';
           else type = 'rectangle';
-          const shapeEl = (s.querySelector('rect, circle, polygon') || s) as SVGElement | null;
+          const shapeEl = (s.querySelector('rect, circle, polygon, line') || s) as SVGElement | null;
           if (shapeEl) {
             fill = shapeEl.getAttribute('fill') || '';
             stroke = shapeEl.getAttribute('stroke') || '';
           }
+          if (type === 'line') {
+            const ln = s.querySelector('line');
+            sw = (ln && ln.getAttribute('stroke-width')) || '';
+          }
+          // Extract text content
+          const textEl = s.querySelector('.shape-text');
+          if (textEl) {
+            text = textEl.textContent || '';
+          }
         }
-        const ph = `<!--shape id=${id} type=${type} w=${w} h=${h} fill=${encodeURIComponent(fill||'')} stroke=${encodeURIComponent(stroke||'')}-->`;
+        // If line, also capture endpoints
+        let extra = '';
+        if (type === 'line' && svg) {
+          const ln = (svg as SVGElement).querySelector('line');
+          if (ln) {
+            const x1 = ln.getAttribute('x1') || '8';
+            const y1 = ln.getAttribute('y1') || String(Math.max(0, (parseFloat(h||'0')||0) - 8));
+            const x2 = ln.getAttribute('x2') || String(Math.max(0, (parseFloat(w||'0')||0) - 8));
+            const y2 = ln.getAttribute('y2') || '8';
+            extra = ` x1=${encodeURIComponent(x1)} y1=${encodeURIComponent(y1)} x2=${encodeURIComponent(x2)} y2=${encodeURIComponent(y2)}`;
+          }
+        }
+        const ph = `<!--shape id=${id} type=${type} w=${w} h=${h} x=${x} y=${y} fill=${encodeURIComponent(fill||'')} stroke=${encodeURIComponent(stroke||'')} sw=${encodeURIComponent(sw||'')} text=${encodeURIComponent(text)}${extra}-->`;
         return ph;
       }
 
@@ -2376,6 +2426,9 @@ function MelageEditor() {
   const [metaPanelHeight, setMetaPanelHeight] = useState<number>(160);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
   const [activeTab, setActiveTab] = useState<'markdown'|'ontology'>('markdown');
+  // Slide scale state to track container size for responsive scaling
+  const [slideScale, setSlideScale] = useState<number>(1);
+  const slideContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Initialize / keep slides in sync with markdown. Avoid clobbering while user edits the slide
   // directly because the editable div effect below checks document.activeElement.
@@ -2387,6 +2440,31 @@ function MelageEditor() {
       // ignore parse errors
     }
   }, [markdown]);
+
+  // Update slide scale based on container size
+  useEffect(() => {
+    const updateScale = () => {
+      if (slideContainerRef.current) {
+        const containerWidth = slideContainerRef.current.offsetWidth;
+        // Base width is assumed to be around 800px at 100% left panel width
+        // Scale proportionally to maintain visual consistency
+        const baseWidth = 600; // Reference width for scale = 1
+        const scale = containerWidth / baseWidth;
+        setSlideScale(Math.max(0.3, Math.min(scale, 2))); // Clamp between 0.3 and 2
+      }
+    };
+    
+    updateScale();
+    window.addEventListener('resize', updateScale);
+    
+    // Also update on leftPanelWidth change
+    const timer = setTimeout(updateScale, 100);
+    
+    return () => {
+      window.removeEventListener('resize', updateScale);
+      clearTimeout(timer);
+    };
+  }, [leftPanelWidth]);
 
   // ontology / markdown context menu state
   const [ontologyData, setOntologyData] = useState<any>(null);
@@ -3483,33 +3561,40 @@ function MelageEditor() {
 
   // Global insertion hook for ShapePicker → inserts a simple SVG shape at caret in the slide preview
   useEffect(() => {
+    // Track last inserted shape position for consecutive inserts without caret/marker
+    let lastInsertedShapeId: string | null = null;
+
     (window as any).__melage_insert_shape = (type: string) => {
+      try { console.log('[__melage_insert_shape] type=', type, 'activeTab=', activeTab); } catch (e) {}
       const w = 160;
       const h = 100;
       let svg = '';
       if (type === 'rectangle') {
-        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/><text x="${w/2}" y="${h/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text"></text></svg>`;
       } else if (type === 'circle') {
-        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${w/2}" cy="${h/2}" r="${Math.min(w,h)/2 - 8}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${w/2}" cy="${h/2}" r="${Math.min(w,h)/2 - 8}" fill="#e5e7eb" stroke="#374151"/><text x="${w/2}" y="${h/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text"></text></svg>`;
       } else if (type === 'triangle') {
-        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${w/2},12 ${w-12},${h-12} 12,${h-12}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${w/2},12 ${w-12},${h-12} 12,${h-12}" fill="#e5e7eb" stroke="#374151"/><text x="${w/2}" y="${h/2 + 10}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text"></text></svg>`;
+      } else if (type === 'line') {
+        const stroke = '#374151';
+        const sw = 3;
+        svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><line x1="8" y1="${h-8}" x2="${w-8}" y2="8" stroke="${stroke}" stroke-width="${sw}"/><text x="${w/2}" y="${h/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text"></text></svg>`;
       } else {
-        svg = `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/></svg>`;
+        svg = `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="#e5e7eb" stroke="#374151"/><text x="${w/2}" y="${h/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text"></text></svg>`;
       }
 
-      // If the markdown editor is active, insert a placeholder comment instead of raw SVG
-      if (activeTab === 'markdown' && textareaRef && textareaRef.current && typeof handleInsert === 'function') {
-        const id = `shape_${Date.now().toString(36)}_${Math.floor(Math.random() * 10000)}`;
-        const wAttr = String(w);
-        const hAttr = String(h);
-        const fillAttr = encodeURIComponent('#e5e7eb');
-        const strokeAttr = encodeURIComponent('#374151');
-        const placeholder = `\n<!--shape id=${id} type=${type} w=${wAttr} h=${hAttr} fill=${fillAttr} stroke=${strokeAttr}-->\n`;
-        handleInsert(placeholder);
-        return;
-      }
+      // Wrap svg in a shape container so DOM structure remains stable and we can relocate precisely.
+      // Add inline styles for positioning and resizing capability.
+      const shapeId = `shape_${Date.now().toString(36)}_${Math.floor(Math.random()*10000)}`;
+  const shapeHtml = `<div class="shape" data-shape-id="${shapeId}" style="position:absolute;left:0;top:0;cursor:move;z-index:1;">${svg}</div>`;
 
-      // Otherwise insert into the contentEditable slide preview
+      // Always insert into the slide preview (contentEditable) even if markdown tab is active.
+      // This ensures consistent placement (using markers/ranges) and avoids the markdown→HTML
+      // conversion from reordering shapes. The slide→markdown sync will reflect the change
+      // immediately in the markdown editor.
+      // (Removed the activeTab==='markdown' early-return path that was causing position drift.)
+
+      // Insert into the contentEditable slide preview
       const el = slideEditableRef.current;
       if (!el) return;
       
@@ -3518,38 +3603,70 @@ function MelageEditor() {
       
       const sel = window.getSelection();
       let range: Range | null = null;
-      if (sel && sel.rangeCount > 0) range = sel.getRangeAt(0).cloneRange();
+      if (sel && sel.rangeCount > 0) {
+        const r = sel.getRangeAt(0).cloneRange();
+        // Use the range only if it's inside the slide editable; otherwise ignore
+        if (el.contains(r.commonAncestorContainer)) {
+          range = r;
+        }
+      }
       
       // Try to use saved marker for precise insertion at original caret
       const markerIdNow = (document as any).__melage_saved_markerId;
       const markerElNow = markerIdNow ? document.querySelector(`[data-melage-selection-marker="${markerIdNow}"]`) : null;
+      try { console.log('[__melage_insert_shape] markerId=', markerIdNow, 'markerEl exists=', !!markerElNow, 'hasRange=', !!range); } catch (e) {}
       
       if (markerElNow && markerElNow.parentNode) {
         try {
-          const frag = (document.createRange()).createContextualFragment(svg);
+          const frag = (document.createRange()).createContextualFragment(shapeHtml);
           markerElNow.parentNode.insertBefore(frag, markerElNow);
-          const lastNode = markerElNow.previousSibling;
+          // After insertion, ensure the shape is inside .slide-content
+          try {
+            const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+            const shapeEl = document.querySelector(`[data-shape-id="${shapeId}"]`) as HTMLElement | null;
+            if (wrapper && shapeEl && !wrapper.contains(shapeEl)) {
+              // Shape was inserted outside wrapper, move it to just before the marker
+              const markerInWrapper = wrapper.contains(markerElNow);
+              if (markerInWrapper) {
+                try { wrapper.insertBefore(shapeEl, markerElNow); } catch (e) {}
+              } else {
+                try { wrapper.appendChild(shapeEl); } catch (e) {}
+              }
+            }
+          } catch (e) {}
+
+          // Place caret after the inserted shape
+          const shapeEl = document.querySelector(`[data-shape-id="${shapeId}"]`) as HTMLElement | null;
           sel.removeAllRanges();
           const newRange = document.createRange();
-          if (lastNode) {
-            try { newRange.setStartAfter(lastNode); } catch (e) { newRange.setStart(el, el.childNodes.length); }
+          if (shapeEl) {
+            try { newRange.setStartAfter(shapeEl); } catch (e) { newRange.setStart(el, el.childNodes.length); }
           } else {
             try { newRange.setStartBefore(markerElNow); } catch (e) { newRange.setStart(el, el.childNodes.length); }
           }
           newRange.collapse(true);
           sel.addRange(newRange);
-          try { if (markerElNow.parentNode) markerElNow.parentNode.removeChild(markerElNow); } catch (e) {}
-          try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+          lastInsertedShapeId = shapeId;
+          try { console.log('[__melage_insert_shape] inserted via marker'); } catch (e) {}
         } catch (e) {
           // fallback to range or append
           if (range) {
             try {
               range.deleteContents();
-              const frag = range.createContextualFragment(svg);
+              const frag = range.createContextualFragment(shapeHtml);
               range.insertNode(frag);
-            } catch (err) { el.insertAdjacentHTML('beforeend', svg); }
+              // ensure inserted shape resides inside .slide-content even if the range was outside
+              try {
+                const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+                const shapeEl = document.querySelector(`[data-shape-id="${shapeId}"]`) as HTMLElement | null;
+                if (wrapper && shapeEl && !wrapper.contains(shapeEl)) {
+                  try { wrapper.appendChild(shapeEl); } catch (e) {}
+                }
+              } catch (e) {}
+              try { console.log('[__melage_insert_shape] inserted via current range'); } catch (er) {}
+            } catch (err) { el.insertAdjacentHTML('beforeend', shapeHtml); }
           } else {
-            el.insertAdjacentHTML('beforeend', svg);
+            el.insertAdjacentHTML('beforeend', shapeHtml);
           }
         }
       } else if (range) {
@@ -3559,11 +3676,20 @@ function MelageEditor() {
           if (saved && typeof saved.cloneRange === 'function') {
             const sr = saved.cloneRange();
             sr.collapse(false);
-            const frag2 = (document.createRange()).createContextualFragment(svg);
+            const frag2 = (document.createRange()).createContextualFragment(shapeHtml);
             sr.insertNode(frag2);
+            try { console.log('[__melage_insert_shape] inserted via saved range'); } catch (e) {}
+            // ensure inserted shape resides inside .slide-content
+            try {
+              const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+              const shapeEl = document.querySelector(`[data-shape-id="${shapeId}"]`) as HTMLElement | null;
+              if (wrapper && shapeEl && !wrapper.contains(shapeEl)) {
+                try { wrapper.appendChild(shapeEl); } catch (e) {}
+              }
+            } catch (e) {}
           } else {
             range.deleteContents();
-            const frag = range.createContextualFragment(svg);
+            const frag = range.createContextualFragment(shapeHtml);
             const lastInserted = frag.lastChild;
             range.insertNode(frag);
             sel.removeAllRanges();
@@ -3575,24 +3701,49 @@ function MelageEditor() {
             }
             newRange.collapse(true);
             sel.addRange(newRange);
+            lastInsertedShapeId = shapeId; // remember for consecutive inserts
+            try { console.log('[__melage_insert_shape] inserted via range fallback'); } catch (e) {}
+            // ensure inserted shape resides inside .slide-content
+            try {
+              const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+              const shapeEl = document.querySelector(`[data-shape-id="${shapeId}"]`) as HTMLElement | null;
+              if (wrapper && shapeEl && !wrapper.contains(shapeEl)) {
+                try { wrapper.appendChild(shapeEl); } catch (e) {}
+              }
+            } catch (e) {}
           }
         } catch (err) {
-          el.insertAdjacentHTML('beforeend', svg);
+          el.insertAdjacentHTML('beforeend', shapeHtml);
         }
       } else {
-        // no range: try saved range or append
+        // no marker and no range: insert after the last inserted shape, or at start if this is the first
         try {
-          const saved: any = (document as any).__melage_lastRange;
-          if (saved && typeof saved.cloneRange === 'function') {
-            const sr = saved.cloneRange();
-            sr.collapse(false);
-            const frag3 = (document.createRange()).createContextualFragment(svg);
-            sr.insertNode(frag3);
+          const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+          if (wrapper) {
+            const frag = (document.createRange()).createContextualFragment(shapeHtml);
+            // Try to insert after the last shape we inserted
+            const lastShape = lastInsertedShapeId ? document.querySelector(`[data-shape-id="${lastInsertedShapeId}"]`) : null;
+            if (lastShape && wrapper.contains(lastShape) && lastShape.nextSibling) {
+              wrapper.insertBefore(frag, lastShape.nextSibling);
+              try { console.log('[__melage_insert_shape] inserted after last shape id=', lastInsertedShapeId); } catch (e) {}
+            } else if (lastShape && wrapper.contains(lastShape)) {
+              wrapper.appendChild(frag);
+              try { console.log('[__melage_insert_shape] appended after last shape id=', lastInsertedShapeId); } catch (e) {}
+            } else {
+              // first insert or last shape not found: append at end for more natural placement
+              wrapper.appendChild(frag);
+              try { console.log('[__melage_insert_shape] appended at slide-content end (first insert)'); } catch (e) {}
+            }
+            lastInsertedShapeId = shapeId;
           } else {
-            el.insertAdjacentHTML('beforeend', svg);
+            el.insertAdjacentHTML('beforeend', shapeHtml);
+            lastInsertedShapeId = shapeId;
+            try { console.log('[__melage_insert_shape] appended at end (no wrapper)'); } catch (e) {}
           }
         } catch (err) {
-          el.insertAdjacentHTML('beforeend', svg);
+          el.insertAdjacentHTML('beforeend', shapeHtml);
+          lastInsertedShapeId = shapeId;
+          try { console.log('[__melage_insert_shape] appended after error'); } catch (e) {}
         }
       }
 
@@ -3612,10 +3763,693 @@ function MelageEditor() {
       } catch (err) {
         console.error('shape insert sync failed', err);
       }
+      // auto-select the newly inserted shape to make it visible (brings z-index up and shows handles)
+      try {
+        const attemptReselect = (delays: number[]) => {
+          delays.forEach(d => {
+            setTimeout(() => {
+              const inserted = document.querySelector(`[data-shape-id="${shapeId}"]`) as HTMLElement | null;
+              if (inserted) inserted.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            }, d);
+          });
+        };
+        attemptReselect([0, 60, 120, 240]);
+      } catch (e) {}
     };
 
     return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
   }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert]);
+
+  // Shape resizing functionality: add resize handles to shapes and enable drag-to-resize
+  useEffect(() => {
+    const el = slideEditableRef.current;
+    if (!el) return;
+
+    let selectedShape: HTMLElement | null = null;
+    let resizeHandles: HTMLElement[] = [];
+    let isResizing = false;
+    let isDragging = false;
+    let resizeDirection = '';
+  let dragStartX = 0;
+    let dragStartY = 0;
+    let shapeStartX = 0;
+    let shapeStartY = 0;
+    let startX = 0;
+    let startY = 0;
+    let startWidth = 0;
+    let startHeight = 0;
+    let startTranslateX = 0;
+    let startTranslateY = 0;
+  // line-specific drag state
+  let isLineDragging = false;
+  let lineDragTarget: '1' | '2' | '' = '';
+  let lineDragStartX = 0;
+  let lineDragStartY = 0;
+  let startLineX1 = 0, startLineY1 = 0, startLineX2 = 0, startLineY2 = 0;
+
+    const createResizeHandles = (shape: HTMLElement) => {
+      // Remove any existing handles first
+      removeResizeHandles();
+      selectedShape = shape;
+
+      // Check if this is a line shape
+      const svg = shape.querySelector('svg');
+      const ln = svg ? (svg.querySelector('line') as SVGLineElement | null) : null;
+      const isLine = !!ln;
+
+      // For line shapes, skip the 8-direction resize handles (only use endpoint handles)
+      if (!isLine) {
+        const positions = [
+          { name: 'nw', cursor: 'nw-resize', top: '-4px', left: '-4px' },
+          { name: 'n', cursor: 'n-resize', top: '-4px', left: '50%', transform: 'translateX(-50%)' },
+          { name: 'ne', cursor: 'ne-resize', top: '-4px', right: '-4px' },
+          { name: 'e', cursor: 'e-resize', top: '50%', right: '-4px', transform: 'translateY(-50%)' },
+          { name: 'se', cursor: 'se-resize', bottom: '-4px', right: '-4px' },
+          { name: 's', cursor: 's-resize', bottom: '-4px', left: '50%', transform: 'translateX(-50%)' },
+          { name: 'sw', cursor: 'sw-resize', bottom: '-4px', left: '-4px' },
+          { name: 'w', cursor: 'w-resize', top: '50%', left: '-4px', transform: 'translateY(-50%)' }
+        ];
+
+        positions.forEach(pos => {
+          const handle = document.createElement('div');
+          handle.className = 'resize-handle';
+          handle.dataset.direction = pos.name;
+          handle.style.position = 'absolute';
+          handle.style.width = '8px';
+          handle.style.height = '8px';
+          handle.style.background = '#3b82f6';
+          handle.style.border = '1px solid #fff';
+          handle.style.borderRadius = '50%';
+          handle.style.cursor = pos.cursor;
+          handle.style.zIndex = '1000';
+          if (pos.top) handle.style.top = pos.top;
+          if (pos.bottom) handle.style.bottom = pos.bottom;
+          if (pos.left) handle.style.left = pos.left;
+          if (pos.right) handle.style.right = pos.right;
+          if (pos.transform) handle.style.transform = pos.transform;
+
+          handle.addEventListener('mousedown', startResize);
+          shape.appendChild(handle);
+          resizeHandles.push(handle);
+        });
+      }
+
+      // If line shape, add endpoint handles for free orientation
+      const addEndpointHandle = (x: number, y: number, endpoint: '1' | '2') => {
+        const h = document.createElement('div');
+        h.className = 'line-endpoint-handle';
+        (h as any).dataset.endpoint = endpoint;
+        h.style.position = 'absolute';
+        h.style.width = '10px';
+        h.style.height = '10px';
+        h.style.background = '#10b981';
+        h.style.border = '2px solid #fff';
+        h.style.borderRadius = '50%';
+        h.style.cursor = 'move';
+        h.style.left = `${Math.max(0, x - 5)}px`;
+        h.style.top = `${Math.max(0, y - 5)}px`;
+        h.style.zIndex = '1001';
+        h.addEventListener('mousedown', startLineEndpointDrag);
+        shape.appendChild(h);
+        resizeHandles.push(h);
+      };
+      if (ln) {
+        const x1 = parseFloat(ln.getAttribute('x1') || '0');
+        const y1 = parseFloat(ln.getAttribute('y1') || '0');
+        const x2 = parseFloat(ln.getAttribute('x2') || '0');
+        const y2 = parseFloat(ln.getAttribute('y2') || '0');
+        addEndpointHandle(x1, y1, '1');
+        addEndpointHandle(x2, y2, '2');
+      }
+
+      // Add visual feedback: border around selected shape (skip outline for line shapes to keep line visible)
+      if (!isLine) {
+        shape.style.outline = '2px solid #3b82f6';
+        shape.style.outlineOffset = '2px';
+      }
+      // Bring shape above text while selected so handles remain clickable
+      shape.style.zIndex = '100';
+      
+      // Enable dragging on the shape itself (but not on resize handles)
+      shape.addEventListener('mousedown', startDrag);
+    };
+
+    const removeResizeHandles = () => {
+      resizeHandles.forEach(h => {
+        try {
+          h.removeEventListener('mousedown', startResize);
+          if (h.parentNode) h.parentNode.removeChild(h);
+        } catch (e) {}
+      });
+      resizeHandles = [];
+      if (selectedShape) {
+        selectedShape.style.outline = '';
+        selectedShape.style.outlineOffset = '';
+        // Return shape to default layer when deselected (z-index:1 keeps it visible above text)
+        selectedShape.style.zIndex = '1';
+        selectedShape.removeEventListener('mousedown', startDrag);
+        selectedShape = null;
+      }
+
+      // Remove endpoint dragging listeners if any
+      document.removeEventListener('mousemove', handleLineEndpointDrag);
+      document.removeEventListener('mouseup', stopLineEndpointDrag);
+    };
+
+    const updateLineEndpointHandles = (shape: HTMLElement) => {
+      const svg = shape.querySelector('svg');
+      const ln = svg ? (svg.querySelector('line') as SVGLineElement | null) : null;
+      if (!ln) return;
+      const x1 = parseFloat(ln.getAttribute('x1') || '0');
+      const y1 = parseFloat(ln.getAttribute('y1') || '0');
+      const x2 = parseFloat(ln.getAttribute('x2') || '0');
+      const y2 = parseFloat(ln.getAttribute('y2') || '0');
+      const handles = shape.querySelectorAll('.line-endpoint-handle') as NodeListOf<HTMLElement>;
+      handles.forEach(h => {
+        const ep = (h as any).dataset.endpoint;
+        if (ep === '1') {
+          h.style.left = `${Math.max(0, x1 - 5)}px`;
+          h.style.top = `${Math.max(0, y1 - 5)}px`;
+        } else if (ep === '2') {
+          h.style.left = `${Math.max(0, x2 - 5)}px`;
+          h.style.top = `${Math.max(0, y2 - 5)}px`;
+        }
+      });
+    };
+
+    const startLineEndpointDrag = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!selectedShape || !target.classList.contains('line-endpoint-handle')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      isLineDragging = true;
+      lineDragTarget = ((target as any).dataset.endpoint as any) || '';
+      lineDragStartX = e.clientX;
+      lineDragStartY = e.clientY;
+      const svg = selectedShape.querySelector('svg');
+      const ln = svg ? (svg.querySelector('line') as SVGLineElement | null) : null;
+      if (ln) {
+        startLineX1 = parseFloat(ln.getAttribute('x1') || '0');
+        startLineY1 = parseFloat(ln.getAttribute('y1') || '0');
+        startLineX2 = parseFloat(ln.getAttribute('x2') || '0');
+        startLineY2 = parseFloat(ln.getAttribute('y2') || '0');
+      }
+      document.addEventListener('mousemove', handleLineEndpointDrag);
+      document.addEventListener('mouseup', stopLineEndpointDrag);
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'move';
+    };
+
+    const handleLineEndpointDrag = (e: MouseEvent) => {
+      if (!isLineDragging || !selectedShape) return;
+      e.preventDefault();
+      const svg = selectedShape.querySelector('svg') as SVGSVGElement | null;
+      const ln = svg ? (svg.querySelector('line') as SVGLineElement | null) : null;
+      if (!svg || !ln || !lineDragTarget) return;
+      
+      // Get shape's bounding rectangle to convert screen coordinates to SVG coordinates
+      const shapeRect = selectedShape.getBoundingClientRect();
+      const svgX = e.clientX - shapeRect.left;
+      const svgY = e.clientY - shapeRect.top;
+      
+      // Update the appropriate endpoint based on which handle is being dragged
+      let x1 = startLineX1, y1 = startLineY1, x2 = startLineX2, y2 = startLineY2;
+      if (lineDragTarget === '1') {
+        x1 = Math.max(0, svgX);
+        y1 = Math.max(0, svgY);
+      } else if (lineDragTarget === '2') {
+        x2 = Math.max(0, svgX);
+        y2 = Math.max(0, svgY);
+      }
+      
+      // Calculate required SVG size to contain both endpoints with padding
+      const padding = 10;
+      const newWidth = Math.max(160, Math.ceil(Math.max(x1, x2) + padding));
+      const newHeight = Math.max(100, Math.ceil(Math.max(y1, y2) + padding));
+      
+      // Update SVG dimensions if needed
+      svg.setAttribute('width', String(newWidth));
+      svg.setAttribute('height', String(newHeight));
+      svg.setAttribute('viewBox', `0 0 ${newWidth} ${newHeight}`);
+      
+      // Update line endpoints
+      ln.setAttribute('x1', String(x1));
+      ln.setAttribute('y1', String(y1));
+      ln.setAttribute('x2', String(x2));
+      ln.setAttribute('y2', String(y2));
+      
+      // center text at mid-point
+      const textEl = svg.querySelector('.shape-text') as SVGTextElement | null;
+      if (textEl) {
+        textEl.setAttribute('x', String((x1 + x2) / 2));
+        textEl.setAttribute('y', String((y1 + y2) / 2));
+      }
+      updateLineEndpointHandles(selectedShape);
+    };
+
+    const stopLineEndpointDrag = () => {
+      if (!isLineDragging) return;
+      isLineDragging = false;
+      lineDragTarget = '';
+      const reselectId = selectedShape?.getAttribute('data-shape-id') || '';
+      document.removeEventListener('mousemove', handleLineEndpointDrag);
+      document.removeEventListener('mouseup', stopLineEndpointDrag);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      // sync to markdown
+      if (el) {
+        try {
+          const html = el.innerHTML;
+          setEditingSlideHTML(html);
+          const converted = htmlToMarkdown(html);
+          const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+            if (idx === currentSlideIndex) return converted;
+            return s.content || '';
+          });
+          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          setMarkdown(newMarkdown);
+          const parsed = parseMarkdown(newMarkdown);
+          setSlides(parsed);
+        } catch (err) {
+          console.error('line endpoint drag sync failed', err);
+        }
+      }
+      if (reselectId) {
+        try {
+          [0,60,120,240].forEach(d => setTimeout(() => {
+            const again = document.querySelector(`[data-shape-id="${reselectId}"]`) as HTMLElement | null;
+            if (again) {
+              again.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+              // After reselection, ensure endpoint handles are positioned correctly
+              setTimeout(() => {
+                if (selectedShape) updateLineEndpointHandles(selectedShape);
+              }, 10);
+            }
+          }, d));
+        } catch {}
+      }
+    };
+
+    const startDrag = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+  // Don't start drag if clicking on a resize handle or line endpoint handle
+  if (target.classList.contains('resize-handle') || target.classList.contains('line-endpoint-handle')) return;
+      
+      e.preventDefault();
+      e.stopPropagation();
+      
+      if (!selectedShape) return;
+      
+      isDragging = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      
+      // Get current position (from transform or default to 0)
+      const transform = selectedShape.style.transform || '';
+      const translateMatch = transform.match(/translate\(([^,]+)px,\s*([^)]+)px\)/);
+      shapeStartX = translateMatch ? parseFloat(translateMatch[1]) : 0;
+      shapeStartY = translateMatch ? parseFloat(translateMatch[2]) : 0;
+      
+      document.addEventListener('mousemove', handleDrag);
+      document.addEventListener('mouseup', stopDrag);
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'move';
+    };
+
+    const handleDrag = (e: MouseEvent) => {
+      if (!isDragging || !selectedShape) return;
+      e.preventDefault();
+      
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      
+      const newX = shapeStartX + dx;
+      const newY = shapeStartY + dy;
+      
+      selectedShape.style.transform = `translate(${newX}px, ${newY}px)`;
+    };
+
+    const stopDrag = () => {
+      if (!isDragging) return;
+      isDragging = false;
+      const reselectId = selectedShape?.getAttribute('data-shape-id') || '';
+      document.removeEventListener('mousemove', handleDrag);
+      document.removeEventListener('mouseup', stopDrag);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      
+      // Sync to markdown after drag (position is stored in inline transform style)
+      if (el) {
+        try {
+          const html = el.innerHTML;
+          setEditingSlideHTML(html);
+          const converted = htmlToMarkdown(html);
+          const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+            if (idx === currentSlideIndex) return converted;
+            return s.content || '';
+          });
+          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          setMarkdown(newMarkdown);
+          const parsed = parseMarkdown(newMarkdown);
+          setSlides(parsed);
+        } catch (err) {
+          console.error('drag sync failed', err);
+        }
+      }
+      // Reselect the same shape so it remains visible above text after re-render
+      if (reselectId) {
+        try {
+          [0,60,120,240].forEach(d => setTimeout(() => {
+            const again = document.querySelector(`[data-shape-id="${reselectId}"]`) as HTMLElement | null;
+            if (again) {
+              again.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+              // After reselection, ensure endpoint handles are positioned correctly
+              setTimeout(() => {
+                if (selectedShape) updateLineEndpointHandles(selectedShape);
+              }, 10);
+            }
+          }, d));
+        } catch {}
+      }
+    };
+
+    const startResize = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const handle = e.target as HTMLElement;
+      resizeDirection = handle.dataset.direction || '';
+      isResizing = true;
+      startX = e.clientX;
+      startY = e.clientY;
+
+      if (selectedShape) {
+        const svg = selectedShape.querySelector('svg');
+        if (svg) {
+          startWidth = parseInt(svg.getAttribute('width') || '160', 10);
+          startHeight = parseInt(svg.getAttribute('height') || '100', 10);
+          const ln = svg.querySelector('line') as SVGLineElement | null;
+          if (ln) {
+            startLineX1 = parseFloat(ln.getAttribute('x1') || '8');
+            startLineY1 = parseFloat(ln.getAttribute('y1') || String(Math.max(0, startHeight - 8)));
+            startLineX2 = parseFloat(ln.getAttribute('x2') || String(Math.max(0, startWidth - 8)));
+            startLineY2 = parseFloat(ln.getAttribute('y2') || '8');
+          }
+        }
+        
+        // Get current transform values
+        const transform = selectedShape.style.transform || '';
+        const translateMatch = transform.match(/translate\(([^,]+)px,\s*([^)]+)px\)/);
+        if (translateMatch) {
+          startTranslateX = parseFloat(translateMatch[1]);
+          startTranslateY = parseFloat(translateMatch[2]);
+        } else {
+          startTranslateX = 0;
+          startTranslateY = 0;
+        }
+      }
+
+      document.addEventListener('mousemove', handleResize);
+      document.addEventListener('mouseup', stopResize);
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = handle.style.cursor;
+    };
+
+    const handleResize = (e: MouseEvent) => {
+      if (!isResizing || !selectedShape) return;
+      e.preventDefault();
+
+      const svg = selectedShape.querySelector('svg');
+      if (!svg) return;
+
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      let newWidth = startWidth;
+      let newHeight = startHeight;
+      let newTranslateX = startTranslateX;
+      let newTranslateY = startTranslateY;
+
+      // Calculate new dimensions and position based on resize direction
+      if (resizeDirection.includes('e')) {
+        newWidth = Math.max(20, startWidth + dx);
+      }
+      if (resizeDirection.includes('w')) {
+        newWidth = Math.max(20, startWidth - dx);
+        // When resizing from the left, move the shape to the right
+        newTranslateX = startTranslateX + (startWidth - newWidth);
+      }
+      if (resizeDirection.includes('s')) {
+        newHeight = Math.max(20, startHeight + dy);
+      }
+      if (resizeDirection.includes('n')) {
+        newHeight = Math.max(20, startHeight - dy);
+        // When resizing from the top, move the shape down
+        newTranslateY = startTranslateY + (startHeight - newHeight);
+      }
+
+      // Update shape position
+      selectedShape.style.transform = `translate(${newTranslateX}px, ${newTranslateY}px)`;
+
+      // Update SVG dimensions
+      svg.setAttribute('width', String(newWidth));
+      svg.setAttribute('height', String(newHeight));
+      svg.setAttribute('viewBox', `0 0 ${newWidth} ${newHeight}`);
+
+      // Update shape geometry based on type
+  const rect = svg.querySelector('rect');
+  const circle = svg.querySelector('circle');
+  const polygon = svg.querySelector('polygon');
+  const line = svg.querySelector('line');
+      const textEl = svg.querySelector('.shape-text');
+
+      if (rect) {
+        rect.setAttribute('width', String(newWidth));
+        rect.setAttribute('height', String(newHeight));
+        // Update text position for rectangle
+        if (textEl) {
+          textEl.setAttribute('x', String(newWidth / 2));
+          textEl.setAttribute('y', String(newHeight / 2));
+        }
+      } else if (circle) {
+        const cx = newWidth / 2;
+        const cy = newHeight / 2;
+        const r = Math.min(newWidth, newHeight) / 2 - 8;
+        circle.setAttribute('cx', String(cx));
+        circle.setAttribute('cy', String(cy));
+        circle.setAttribute('r', String(Math.max(0, r)));
+        // Update text position for circle
+        if (textEl) {
+          textEl.setAttribute('x', String(cx));
+          textEl.setAttribute('y', String(cy));
+        }
+      } else if (polygon) {
+        const points = `${newWidth/2},12 ${newWidth-12},${newHeight-12} 12,${newHeight-12}`;
+        polygon.setAttribute('points', points);
+        // Update text position for triangle (slightly lower than center)
+        if (textEl) {
+          textEl.setAttribute('x', String(newWidth / 2));
+          textEl.setAttribute('y', String(newHeight / 2 + 10));
+        }
+      } else if (line) {
+        // Scale endpoints proportionally to preserve orientation
+        const scaleX = newWidth / Math.max(1, startWidth);
+        const scaleY = newHeight / Math.max(1, startHeight);
+        const nx1 = Math.min(Math.max(0, startLineX1 * scaleX), newWidth);
+        const ny1 = Math.min(Math.max(0, startLineY1 * scaleY), newHeight);
+        const nx2 = Math.min(Math.max(0, startLineX2 * scaleX), newWidth);
+        const ny2 = Math.min(Math.max(0, startLineY2 * scaleY), newHeight);
+        line.setAttribute('x1', String(nx1));
+        line.setAttribute('y1', String(ny1));
+        line.setAttribute('x2', String(nx2));
+        line.setAttribute('y2', String(ny2));
+        if (textEl) {
+          textEl.setAttribute('x', String((nx1 + nx2) / 2));
+          textEl.setAttribute('y', String((ny1 + ny2) / 2));
+        }
+        updateLineEndpointHandles(selectedShape);
+      }
+    };
+
+    const stopResize = () => {
+      if (!isResizing) return;
+      isResizing = false;
+      resizeDirection = '';
+      const reselectId = selectedShape?.getAttribute('data-shape-id') || '';
+      document.removeEventListener('mousemove', handleResize);
+      document.removeEventListener('mouseup', stopResize);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+
+      // Sync to markdown after resize
+      if (el) {
+        try {
+          const html = el.innerHTML;
+          setEditingSlideHTML(html);
+          const converted = htmlToMarkdown(html);
+          const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
+            if (idx === currentSlideIndex) return converted;
+            return s.content || '';
+          });
+          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          setMarkdown(newMarkdown);
+          const parsed = parseMarkdown(newMarkdown);
+          setSlides(parsed);
+        } catch (err) {
+          console.error('resize sync failed', err);
+        }
+      }
+      if (reselectId) {
+        try {
+          [0,60,120,240].forEach(d => setTimeout(() => {
+            const again = document.querySelector(`[data-shape-id="${reselectId}"]`) as HTMLElement | null;
+            if (again) {
+              again.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+              // After reselection, ensure endpoint handles are positioned correctly
+              setTimeout(() => {
+                if (selectedShape) updateLineEndpointHandles(selectedShape);
+              }, 10);
+            }
+          }, d));
+        } catch {}
+      }
+    };
+
+    const handleShapeClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      const shape = target.closest('.shape') as HTMLElement | null;
+
+      if (shape && !target.classList.contains('resize-handle') && !target.classList.contains('line-endpoint-handle')) {
+        e.preventDefault();
+        e.stopPropagation();
+        createResizeHandles(shape);
+      } else if (!shape && selectedShape) {
+        // Clicked outside: remove handles
+        removeResizeHandles();
+      }
+    };
+
+    const handleShapeDblClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      const shape = target.closest('.shape') as HTMLElement | null;
+      
+      if (shape) {
+        e.preventDefault();
+        e.stopPropagation();
+        
+        // Find the text element inside the SVG
+        const textEl = shape.querySelector('.shape-text') as SVGTextElement | null;
+        if (textEl) {
+          // Make text editable by creating a foreignObject with contentEditable div
+          const svg = shape.querySelector('svg');
+          if (!svg) return;
+          
+          const svgWidth = parseFloat(svg.getAttribute('width') || '160');
+          const svgHeight = parseFloat(svg.getAttribute('height') || '100');
+          
+          // Create a foreignObject to hold editable HTML content
+          const foreignObj = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+          foreignObj.setAttribute('x', '0');
+          foreignObj.setAttribute('y', '0');
+          foreignObj.setAttribute('width', svgWidth.toString());
+          foreignObj.setAttribute('height', svgHeight.toString());
+          
+          const editDiv = document.createElement('div');
+          editDiv.contentEditable = 'true';
+          editDiv.style.width = '100%';
+          editDiv.style.height = '100%';
+          editDiv.style.display = 'flex';
+          editDiv.style.alignItems = 'center';
+          editDiv.style.justifyContent = 'center';
+          editDiv.style.textAlign = 'center';
+          editDiv.style.fontSize = '16px';
+          editDiv.style.fontFamily = 'sans-serif';
+          editDiv.style.color = '#374151';
+          editDiv.style.outline = 'none';
+          editDiv.style.padding = '8px';
+          editDiv.style.wordWrap = 'break-word';
+          editDiv.textContent = textEl.textContent || '';
+          
+          foreignObj.appendChild(editDiv);
+          
+          // Hide the original text element and add foreignObject
+          textEl.style.display = 'none';
+          svg.appendChild(foreignObj);
+          
+          // Focus and select all text
+          editDiv.focus();
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(editDiv);
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          
+          // Handle blur to save text and remove foreignObject
+          const handleBlur = () => {
+            const newText = editDiv.textContent || '';
+            textEl.textContent = newText;
+            textEl.style.display = '';
+            foreignObj.remove();
+            
+            // Sync to markdown
+            try {
+              const newHtml = el.innerHTML;
+              const newMarkdown = htmlToMarkdown(newHtml);
+              setMarkdown(newMarkdown);
+              const parsed = parseMarkdown(newMarkdown);
+              setSlides(parsed);
+            } catch (err) {
+              console.error('text edit sync failed', err);
+            }
+          };
+          
+          editDiv.addEventListener('blur', handleBlur);
+          
+          // Handle Enter key to finish editing
+          const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              editDiv.blur();
+            }
+          };
+          
+          editDiv.addEventListener('keydown', handleKeyDown);
+        }
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedShape) {
+        e.preventDefault();
+        selectedShape.remove();
+        removeResizeHandles();
+        
+        // Sync to markdown
+        try {
+          const newHtml = el.innerHTML;
+          const newMarkdown = htmlToMarkdown(newHtml);
+          setMarkdown(newMarkdown);
+          const parsed = parseMarkdown(newMarkdown);
+          setSlides(parsed);
+        } catch (err) {
+          console.error('delete shape sync failed', err);
+        }
+      }
+    };
+
+    el.addEventListener('click', handleShapeClick);
+    el.addEventListener('dblclick', handleShapeDblClick);
+    document.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      el.removeEventListener('click', handleShapeClick);
+      el.removeEventListener('dblclick', handleShapeDblClick);
+      document.removeEventListener('keydown', handleKeyDown);
+      removeResizeHandles();
+      document.removeEventListener('mousemove', handleResize);
+      document.removeEventListener('mouseup', stopResize);
+      document.removeEventListener('mousemove', handleDrag);
+      document.removeEventListener('mouseup', stopDrag);
+    };
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides]);
 
   // Save/restore selection so toolbar actions don't lose caret position when they open menus
   // Improved: insert a zero-width marker element inside the slide DOM at the caret position
@@ -4147,9 +4981,11 @@ function MelageEditor() {
     const container = document.querySelector('.left-panel');
     if (!container) return;
     const containerHeight = container.clientHeight;
-    setPreviewHeight(prev => 
-      Math.min(Math.max(prev + (delta / containerHeight) * 100, 20), 80)
-    );
+    // 0〜100% の範囲で許可（ギリギリまでリサイズ）
+    setPreviewHeight(prev => {
+      const next = prev + (delta / containerHeight) * 100;
+      return Math.min(Math.max(next, 0), 100);
+    });
   }, []);
 
   const handleMarkdownContextMenu = useCallback((e) => {
@@ -4289,11 +5125,19 @@ function MelageEditor() {
             />
             <div className="flex justify-center items-start pt-2 h-full">
                 <div 
+                  ref={slideContainerRef}
                   className="border border-gray-200 rounded-lg bg-white shadow-inner overflow-hidden"
                   style={{ aspectRatio: '16 / 9', width: '90%' }}
                 >
                 <div 
                   className="w-full h-full p-4 overflow-auto"
+                  style={{
+                    transform: `scale(${slideScale})`,
+                    transformOrigin: 'top left',
+                    width: `${100 / slideScale}%`,
+                    height: `${100 / slideScale}%`,
+                    overflow: 'hidden'
+                  }}
                   onMouseOver={handleSlideMouseOver}
                   onMouseOut={handleSlideMouseOut}
                 >
@@ -4303,8 +5147,29 @@ function MelageEditor() {
                     className="w-full h-full text-sm leading-6 outline-none"
                     contentEditable
                     suppressContentEditableWarning
+                     onBeforeInput={(e: any) => {
+                       // 入力がテキスト追加の場合のみチェック
+                       if (e.inputType && e.inputType.startsWith('insert')) {
+                         const target = e.target as HTMLElement;
+                         // 現在のスクロール高さが表示高さを超えている場合は入力を拒否
+                         requestAnimationFrame(() => {
+                           if (target.scrollHeight > target.clientHeight) {
+                             // 入力後に超過している場合は元に戻す
+                             document.execCommand('undo');
+                           }
+                         });
+                       }
+                     }}
                     onInput={(e: any) => {
                       const html = e.target.innerHTML || '';
+                       // 高さ制限チェック
+                       const target = e.target as HTMLElement;
+                       if (target.scrollHeight > target.clientHeight) {
+                         // 超過している場合は元に戻す
+                         document.execCommand('undo');
+                         e.preventDefault();
+                         return;
+                       }
                       setEditingSlideHTML(html);
                       // Debounced live update to markdown and slides
                       try {
@@ -4370,7 +5235,7 @@ function MelageEditor() {
           
           <Divider orientation="horizontal" onResize={handlePreviewResize} />
           
-          <div className="flex-1 p-4 flex flex-col">
+          <div className="flex-1 p-4 flex flex-col" style={{ minHeight: 0 }}>
             <div className="flex border-b border-gray-300 mb-2">
               <button
                 className={`px-4 py-2 text-sm font-medium transition-colors ${
@@ -4395,7 +5260,7 @@ function MelageEditor() {
               <div className="flex-1 border-b border-gray-300"></div>
             </div>
             
-            <div className="flex-1">
+            <div className="flex-1" style={{ minHeight: 0 }}>
               {activeTab === 'markdown' ? (
                 <LineNumberTextarea
                   value={markdown}
