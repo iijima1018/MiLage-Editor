@@ -43,169 +43,172 @@ import StatusBar from './components/StatusBar';
 // マークダウンをパースしてスライドに変換する関数
 const parseMarkdown = (markdown: any) => {
   return markdown.split('---').map((slideContent: any, index: any) => {
-    // Do NOT trim here: preserve user's leading/trailing blank lines so
-    // round-trip editing between markdown <-> slide-content doesn't change spacing.
     const raw = slideContent;
-    let processed = raw
-      .replace(/^# (.+)$/gm, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>')
-      .replace(/^## (.+)$/gm, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>')
-      .replace(/^### (.+)$/gm, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>')
-      .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
-      .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>');
-
-    // ordered list with parenthesis, e.g. `1) item`
-    processed = processed.replace(/^(\d+)\)\s+(.+)$/gm, (_m: string, num: string, txt: string) => {
-      return `<li class="mb-1 ordered-paren">${num}) ${txt}</li>`;
-    });
-
-    // ordered list with dot, e.g. `1. item` — keep text only, ol will provide numbering
-    processed = processed.replace(/^(\d+)\.\s+(.+)$/gm, (_m: string, num: string, txt: string) => {
-      return `<li class="mb-1 ordered-dot">${txt}</li>`;
-    });
-
-    // unordered list markers (-, *) — accept no-space or space after marker so items like "-(a) ..." are supported
-    // Preserve whether the original marker had a space after it by marking the generated
-    // <li> with data-melage-nospace so html->markdown round-trip can keep the same form.
-    processed = processed.replace(/^\*\s?(.+)$/gm, (_m: string, txt: string) => {
-      // asterisk lists usually have a space, but if the original didn't include one we can't detect here
-      return `<li>${txt}</li>`;
-    }).replace(/^-(\s?)(.+)$/gm, (_m: string, maybeSpace: string, txt: string) => {
-      if (maybeSpace === '') {
-        return `<li data-melage-nospace="1">${txt}</li>`;
+    
+    // 各行を個別に処理して、適切なHTMLタグに変換
+    const lines = raw.split('\n');
+    const processedLines = lines.map((line: string) => {
+      // 空行はそのまま保持
+      if (line.trim() === '') return '';
+      
+      let processed = line
+        .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em class="italic">$1</em>');
+      
+      // 見出し
+      if (/^# (.+)$/.test(processed)) {
+        return processed.replace(/^# (.+)$/, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>');
       }
-      return `<li>${txt}</li>`;
-    });
-
-    // support image markdown: ![alt](url)
-    processed = processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
-      const safeUrl = url || '';
-      const safeAlt = (alt || '').replace(/"/g, '&quot;');
-      return `<img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;" />`;
-    });
-
-    // support shape placeholder: <!--shape id=... type=rectangle w=160 h=100 x=0 y=0 fill=%23e5e7eb stroke=%23374151 text=...-->
-    processed = processed.replace(/<!--\s*shape\s+([^>]+?)\s*-->/g, (_m: string, attrStr: string) => {
-      try {
-        const attrs: Record<string,string> = {};
-        attrStr.trim().split(/\s+/).forEach(pair => {
-          const eq = pair.indexOf('=');
-          if (eq === -1) return;
-          const k = pair.substring(0, eq);
-          let v = pair.substring(eq + 1);
-          // remove surrounding quotes if present
-          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith('\'') && v.endsWith('\''))) {
-            v = v.substring(1, v.length - 1);
-          }
-          // decode if encoded
-          try { v = decodeURIComponent(v); } catch (e) {}
-          attrs[k] = v;
+      if (/^## (.+)$/.test(processed)) {
+        return processed.replace(/^## (.+)$/, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>');
+      }
+      if (/^### (.+)$/.test(processed)) {
+        return processed.replace(/^### (.+)$/, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>');
+      }
+      
+      // 順序付きリスト（括弧）
+      if (/^(\d+)\)\s+(.+)$/.test(processed)) {
+        return processed.replace(/^(\d+)\)\s+(.+)$/, (_m: string, num: string, txt: string) => {
+          return `<li class="mb-1 ordered-paren">${num}) ${txt}</li>`;
         });
-
-    const id = attrs.id || `shape_${Date.now()}`;
-    const type = (attrs.type || 'rectangle').toLowerCase();
-    const w = attrs.w || attrs.width || '160';
-    const h = attrs.h || attrs.height || '100';
-    const x = attrs.x || '0';
-    const y = attrs.y || '0';
-    const fill = attrs.fill || '#e5e7eb';
-    const stroke = attrs.stroke || '#374151';
-    const sw = attrs.sw || '';
-    const text = attrs.text || '';
-    const x1 = attrs.x1 != null ? attrs.x1 : '8';
-    const y1 = attrs.y1 != null ? attrs.y1 : String(Math.max(0, Number(h) - 8));
-    const x2 = attrs.x2 != null ? attrs.x2 : String(Math.max(0, Number(w) - 8));
-    const y2 = attrs.y2 != null ? attrs.y2 : '8';
-
-        let svg = '';
-        if (type === 'circle') {
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${Number(w)/2}" cy="${Number(h)/2}" r="${Math.max(0, Math.min(Number(w),Number(h))/2 - 8)}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
-        } else if (type === 'triangle') {
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${Number(w)/2},12 ${Number(w)-12},${Number(h)-12} 12,${Number(h)-12}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2 + 10}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
-        } else if (type === 'line') {
-          const swVal = sw || '3';
-          const tx = (Number(x1) + Number(x2)) / 2;
-          const ty = (Number(y1) + Number(y2)) / 2;
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${swVal}"/><text x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
-        } else {
-          svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
-        }
-
-        // Build transform style if position is not 0,0
-  const transformStyle = (x !== '0' || y !== '0') ? `transform:translate(${x}px, ${y}px);` : '';
-  return `<div class="shape" data-shape-id="${id}" style="position:absolute;left:0;top:0;cursor:move;z-index:1;${transformStyle}">${svg}</div>`;
-      } catch (e) {
-        return '';
       }
-    });
+      
+      // 順序付きリスト（ドット）
+      if (/^(\d+)\.\s+(.+)$/.test(processed)) {
+        return processed.replace(/^(\d+)\.\s+(.+)$/, (_m: string, num: string, txt: string) => {
+          return `<li class="mb-1 ordered-dot">${txt}</li>`;
+        });
+      }
+      
+      // 順序なしリスト
+      if (/^\*\s?(.+)$/.test(processed)) {
+        return processed.replace(/^\*\s?(.+)$/, '<li>$1</li>');
+      }
+      if (/^-(\s?)(.+)$/.test(processed)) {
+        return processed.replace(/^-(\s?)(.+)$/, (_m: string, maybeSpace: string, txt: string) => {
+          if (maybeSpace === '') {
+            return `<li data-melage-nospace="1">${txt}</li>`;
+          }
+          return `<li>${txt}</li>`;
+        });
+      }
+      
+      // 画像
+      if (/!\[([^\]]*)\]\(([^)]+)\)/.test(processed)) {
+        return processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
+          const safeUrl = url || '';
+          const safeAlt = (alt || '').replace(/"/g, '&quot;');
+          return `<img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;" />`;
+        });
+      }
+      
+      // Shape placeholder - process and convert to div
+      if (/<!--\s*shape\s+/.test(processed)) {
+        return processed.replace(/<!--\s*shape\s+([^>]+?)\s*-->/g, (_m: string, attrStr: string) => {
+          try {
+            const attrs: Record<string,string> = {};
+            attrStr.trim().split(/\s+/).forEach(pair => {
+              const eq = pair.indexOf('=');
+              if (eq === -1) return;
+              const k = pair.substring(0, eq);
+              let v = pair.substring(eq + 1);
+              if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith('\'') && v.endsWith('\''))) {
+                v = v.substring(1, v.length - 1);
+              }
+              try { v = decodeURIComponent(v); } catch (e) {}
+              attrs[k] = v;
+            });
 
-    // Preserve paragraphs and explicit blank lines.
-    // For each paragraph block (separated by 2+ newlines):
-    //  - if it contains list items (<li>), keep as-is so later list-wrapping works
-    //  - otherwise wrap in <p> and turn single newlines into <br/>
-    const blocks = processed.split(/\n{2,}/g).map(block => {
-      const raw = String(block || '');
-      const trimmed = raw.trim();
-      // If the block contained only whitespace/newlines between paragraphs,
-      // emit an explicit placeholder so the blank line is visible in the slide
-      // and can be round-tripped back to Markdown.
-      if (trimmed === '' && raw !== '') {
-        return `<div class="slide-blank" data-melage-blank></div>`;
+            const id = attrs.id || `shape_${Date.now()}`;
+            const type = (attrs.type || 'rectangle').toLowerCase();
+            const w = attrs.w || attrs.width || '160';
+            const h = attrs.h || attrs.height || '100';
+            const x = attrs.x || '0';
+            const y = attrs.y || '0';
+            const fill = attrs.fill || '#e5e7eb';
+            const stroke = attrs.stroke || '#374151';
+            const sw = attrs.sw || '';
+            const text = attrs.text || '';
+            const x1 = attrs.x1 != null ? attrs.x1 : '8';
+            const y1 = attrs.y1 != null ? attrs.y1 : String(Math.max(0, Number(h) - 8));
+            const x2 = attrs.x2 != null ? attrs.x2 : String(Math.max(0, Number(w) - 8));
+            const y2 = attrs.y2 != null ? attrs.y2 : '8';
+
+            let svg = '';
+            if (type === 'circle') {
+              svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><circle cx="${Number(w)/2}" cy="${Number(h)/2}" r="${Math.max(0, Math.min(Number(w),Number(h))/2 - 8)}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
+            } else if (type === 'triangle') {
+              svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><polygon points="${Number(w)/2},12 ${Number(w)-12},${Number(h)-12} 12,${Number(h)-12}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2 + 10}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
+            } else if (type === 'line') {
+              const swVal = sw || '3';
+              const tx = (Number(x1) + Number(x2)) / 2;
+              const ty = (Number(y1) + Number(y2)) / 2;
+              svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${swVal}"/><text x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
+            } else {
+              svg = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><rect width="${w}" height="${h}" fill="${fill}" stroke="${stroke}"/><text x="${Number(w)/2}" y="${Number(h)/2}" text-anchor="middle" dominant-baseline="middle" fill="#374151" font-size="16" font-family="sans-serif" class="shape-text">${text}</text></svg>`;
+            }
+
+            const transformStyle = (x !== '0' || y !== '0') ? `transform:translate(${x}px, ${y}px);` : '';
+            return `<div class="shape" data-shape-id="${id}" style="position:absolute;left:0;top:0;cursor:move;z-index:1;${transformStyle}">${svg}</div>`;
+          } catch (e) {
+            return '';
+          }
+        });
       }
-      if (trimmed === '') return '';
-      // If the block already contains list markup, return untouched so list grouping later can operate
-      if (/^<li\b|<li\b|^<ul\b|^<ol\b|<\/li>/.test(trimmed)) {
-        return trimmed;
-      }
-      const inner = trimmed.replace(/\n/g, '<br/>');
-      // Reset default paragraph margins so single-newline paragraphs
-      // don't render with extra vertical gap in the slide preview.
-      return `<p class="mb-0">${inner}</p>`;
+      
+      // 通常のテキスト行は段落に
+      return `<p class="mb-0">${processed}</p>`;
     });
     
-    // Join blocks with a <p> wrapper to preserve spacing between blocks
-    // (which represent paragraphs/lists separated by blank lines in markdown)
-    processed = blocks.map(b => {
-      if (!b) return '';
-      // If the block is already a structural element (list, div, p), wrap it in a paragraph container
-      // to ensure vertical spacing. Use a minimal margin paragraph.
-      if (/^<(ul|ol|div)/.test(b)) {
-        return `<p></p>${b}`;
+    // 空行で区切られたグループに分割
+    let html = '';
+    let currentGroup: string[] = [];
+    
+    processedLines.forEach((line, idx) => {
+      if (line === '') {
+        // 空行に遭遇したらグループを処理
+        if (currentGroup.length > 0) {
+          html += processGroup(currentGroup);
+          currentGroup = [];
+          // 次の行がある場合は空行マーカーを追加
+          if (idx < processedLines.length - 1 && processedLines[idx + 1] !== '') {
+            html += '<div class="slide-blank" data-melage-blank style="height:1.5em;"></div>';
+          }
+        }
+      } else {
+        currentGroup.push(line);
       }
-      return b;
-    }).join('');
-
-    // remove accidental <br/> that were inserted between list items so they remain adjacent
-    // e.g. turn '</li><br/><li...' back into '</li><li...'
-    processed = processed.replace(/<\/li>\s*<br\s*\/?>(\s*)<li/g, '</li><li');
-
-  // 連続する <li> 要素を適切に <ul> または <ol> でラップしてリスト表示を整える
-  // Match any <li> (with or without classes/attributes) so we don't rely on
-  // the presence of a specific class. Previously we looked for `class="mb-1"`
-  // but that was removed; failing to match caused bare <li> elements to remain
-  // unwrapped and render inline in browsers.
-  processed = processed.replace(/((?:<li\b[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
-      // if any li in the group is marked ordered-dot, wrap as <ol> (numeric dot style)
-      if (match.indexOf('ordered-dot') !== -1) {
-  return `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-decimal">${match}</ol>`;
-      }
-      // if any li in the group is marked ordered-paren, wrap as <ol> but disable default markers
-      if (match.indexOf('ordered-paren') !== -1) {
-  return `<ol style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="">${match}</ol>`;
-      }
-  return `<ul style="margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${match}</ul>`;
     });
+    
+    // 最後のグループを処理
+    if (currentGroup.length > 0) {
+      html += processGroup(currentGroup);
+    }
+    
+    // 連続する <li> 要素を適切に <ul> または <ol> でラップ
+    function processGroup(group: string[]): string {
+      const content = group.join('\n');
+      
+      // リスト項目を含む場合、リストタグでラップ
+      if (/<li\b/.test(content)) {
+        return content.replace(/((?:<li\b[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
+          if (match.indexOf('ordered-dot') !== -1) {
+            return `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-decimal">${match}</ol>`;
+          }
+          if (match.indexOf('ordered-paren') !== -1) {
+            return `<ol style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="">${match}</ol>`;
+          }
+          return `<ul style="margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${match}</ul>`;
+        });
+      }
+      
+      return content;
+    }
 
-        return {
+    return {
       id: index,
       content: raw,
-      // ensure newlines inside text nodes are rendered as line breaks when present
-  // add a small left padding and box-sizing so list markers are not clipped
-  // when the slide is rendered inside scaled/overflow-hidden containers (thumbnails)
-  // NOTE: we purposely avoid `white-space: pre-line` so that only explicit
-  // <br/> tags control inline breaks. Using pre-line caused raw newline
-  // characters to render as extra breaks and produced the visual empty line
-  // between list items; removing it keeps presentation driven by generated HTML.
-  html: `<div class="slide-content h-full" style="padding-left:0rem; box-sizing:border-box; position: relative;">${processed}</div>`
+      html: `<div class="slide-content h-full" style="padding-left:0rem; box-sizing:border-box; position: relative;">${html}</div>`
     };
   });
 };
@@ -233,9 +236,9 @@ const htmlToMarkdown = (html: string) => {
       if ((el.getAttribute && el.getAttribute('data-melage-blank') != null) || (el.classList && el.classList.contains('slide-blank'))) {
         return '\n\n';
       }
-      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('') + '\n\n';
-      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('') + '\n\n';
-      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('') + '\n\n';
+      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('') + '\n';
+      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('') + '\n';
+      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('') + '\n';
       if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
       if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
       if (tag === 'img') {
@@ -317,25 +320,28 @@ const htmlToMarkdown = (html: string) => {
             return '-' + text;
           }
           return '- ' + text;
-        }).join('\n') + '\n\n';
+        }).join('\n') + '\n';
       }
       if (tag === 'ol') {
-        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n') + '\n\n';
+        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n') + '\n';
       }
 
       if (tag === 'p' || tag === 'div' || tag === 'section') {
         const inner = Array.from(el.childNodes).map(convertNode).join('');
-        return inner + '\n\n';
+        // ブロックが空（または<br>のみ等）なら、明示的に空行として扱う
+        if (inner.trim() === '') return '\n';
+        return inner + '\n';
       }
 
       // default: recurse
       return Array.from(el.childNodes).map(convertNode).join('');
     };
 
-  const parts = Array.from(doc.childNodes).map(convertNode).map(s => s);
+  const parts = Array.from(doc.childNodes).map(convertNode).filter(s => s !== '');
   let md = parts.join('\n');
-  // cleanup multiple blank lines (limit sequences to two)
-  md = md.replace(/\n{3,}/g, '\n\n');
+  
+  // cleanup: ユーザーの空行意図を保持するため、連続改行は圧縮しない
+  
   // Do not trim here; preserve leading/trailing blank lines to keep round-trip spacing stable
   return md;
   } catch (e) {
@@ -628,10 +634,13 @@ const UnifiedSemanticEditor = ({
   const [tempValue, setTempValue] = useState('');
   const [hoveredRow, setHoveredRow] = useState(null);
   const tableRef = useRef(null);
+  const [draggingRow, setDraggingRow] = useState<{ globalIndex: number; originalSlideIndex: number; localIndex: number } | null>(null);
+  const [dragOverRow, setDragOverRow] = useState<number | null>(null);
   
   const [columnWidths, setColumnWidths] = useState({
     select: 40,
     slide: 60,
+    slide2: 60,
     startLine: 80,
     endLine: 80,
     subject: 120,
@@ -641,6 +650,56 @@ const UnifiedSemanticEditor = ({
     visibility: 100,
     delete: 60
   });
+
+  const beginRowDrag = useCallback((row: any) => (e: React.DragEvent) => {
+    try { e.stopPropagation(); } catch {}
+    setDraggingRow({ globalIndex: row.globalIndex, originalSlideIndex: row.originalSlideIndex, localIndex: row.localIndex });
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(row.globalIndex));
+      e.dataTransfer.setData('application/x-melage-semantic-row', JSON.stringify({
+        globalIndex: row.globalIndex,
+        originalSlideIndex: row.originalSlideIndex,
+        localIndex: row.localIndex
+      }));
+    } catch {}
+  }, []);
+
+  const endRowDrag = useCallback(() => {
+    setDraggingRow(null);
+    setDragOverRow(null);
+  }, []);
+
+  const handleRowDragOver = useCallback((targetRow: any) => (e: React.DragEvent) => {
+    if (!draggingRow) return;
+    if (draggingRow.originalSlideIndex !== targetRow.originalSlideIndex) return; // 同一スライド内のみ
+    e.preventDefault(); // drop許可
+    setDragOverRow(targetRow.globalIndex);
+  }, [draggingRow]);
+
+  const handleRowDrop = useCallback((targetRow: any) => (e: React.DragEvent) => {
+    if (!draggingRow) return;
+    e.preventDefault();
+    setDragOverRow(null);
+
+    if (draggingRow.originalSlideIndex !== targetRow.originalSlideIndex) {
+      setDraggingRow(null);
+      return;
+    }
+
+    const slideIdx = targetRow.originalSlideIndex;
+    const arr = Array.isArray(semanticData[slideIdx]) ? [...semanticData[slideIdx]] : [];
+    const from = draggingRow.localIndex;
+    const to = targetRow.localIndex;
+    if (from === to) { setDraggingRow(null); return; }
+
+    // 要素をスライド内で並び替え
+    const item = arr.splice(from, 1)[0];
+    const adjustedTo = from < to ? to - 1 : to; // 取り出し後のインデックス補正
+    arr.splice(adjustedTo, 0, item);
+    onSemanticChange(slideIdx, arr);
+    setDraggingRow(null);
+  }, [draggingRow, semanticData, onSemanticChange]);
 
   // 行番号からスライド番号を計算する関数
   const getSlideIndexFromLineNumber = useCallback((lineNumber: any, markdown: any) => {
@@ -1004,6 +1063,9 @@ const UnifiedSemanticEditor = ({
               <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide}px` }}>
                 スライド
               </th>
+              <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide2}px` }}>
+                スライド2
+              </th>
               {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition', 'visibility'].map(key => (
                 <th key={key} className="border border-gray-300 p-2 text-center relative" style={{ width: `${columnWidths[key]}px` }}>
                   {key === 'startLine' ? '開始行' :
@@ -1027,13 +1089,15 @@ const UnifiedSemanticEditor = ({
               const isSelected = selectedSemanticRow === row.globalIndex || selectedSemanticRows.includes(row.globalIndex);
               const isHovered = hoveredRow === row.globalIndex;
               const rowBgColor = getRowBgColor(row, row.globalIndex, isSelected, isHovered);
-
               return (
                 <tr 
-                  key={row.globalIndex} 
+                  key={row.globalIndex}
                   className={`${styles.semantic.rowBase} ${rowBgColor}`}
                   onMouseEnter={() => setHoveredRow(row.globalIndex)}
                   onMouseLeave={() => setHoveredRow(null)}
+                  onDragOver={handleRowDragOver(row)}
+                  onDrop={handleRowDrop(row)}
+                  style={{ outline: dragOverRow === row.globalIndex ? '2px dashed #93c5fd' : undefined }}
                 >
                   <td className="border border-gray-300 p-2 text-center">
                     <input
@@ -1084,6 +1148,19 @@ const UnifiedSemanticEditor = ({
                   </td>
                   <td className="border border-gray-300 p-0">
                     {renderCell(row.globalIndex, 'slide', row.slideIndex + 1, row)}
+                  </td>
+                  <td className="border border-gray-300 p-0 text-center">
+                    <button
+                      type="button"
+                      title="行をドラッグ"
+                      className="w-full h-full flex items-center justify-center cursor-grab active:cursor-grabbing text-gray-600 hover:text-gray-900"
+                      draggable
+                      onDragStart={beginRowDrag(row)}
+                      onDragEnd={endRowDrag}
+                      onMouseDown={(e) => { e.stopPropagation(); }}
+                    >
+                      <Move size={16} />
+                    </button>
                   </td>
                   {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition', 'visibility'].map(field => (
                     <td key={field} className="border border-gray-300 p-0">
@@ -2428,6 +2505,12 @@ function MelageEditor() {
   const [activeTab, setActiveTab] = useState<'markdown'|'ontology'>('markdown');
   // Slide scale state to track container size for responsive scaling
   const [slideScale, setSlideScale] = useState<number>(1);
+  // テキスト開始位置(px)とルーラーのドラッグ状態
+  const [textStartPx, setTextStartPx] = useState<number>(0);
+  const [isDraggingRuler, setIsDraggingRuler] = useState<boolean>(false);
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const indentTargetRef = useRef<HTMLElement | null>(null);
+  const [rulerLeftOffset, setRulerLeftOffset] = useState<number>(0);
   const slideContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Initialize / keep slides in sync with markdown. Avoid clobbering while user edits the slide
@@ -2465,6 +2548,53 @@ function MelageEditor() {
       clearTimeout(timer);
     };
   }, [leftPanelWidth]);
+
+  // ルーラードラッグ処理: マウス移動でtextStartPxを更新
+  useEffect(() => {
+    if (!isDraggingRuler) return;
+    const onMove = (e: MouseEvent) => {
+      const ref = rulerRef.current;
+      const editable = slideEditableRef.current as HTMLElement | null;
+      if (!ref || !editable) return;
+      const editRect = editable.getBoundingClientRect();
+      // テキスト領域左端基準のマウス位置
+      const rawX = e.clientX - editRect.left;
+      const maxWidth = editRect.width;
+      // スケールを逆変換
+      const contentX = Math.max(0, Math.min(rawX, maxWidth)) / (slideScale || 1);
+      setTextStartPx(contentX);
+      // 対象ブロックにインライン適用
+      if (indentTargetRef.current) {
+        indentTargetRef.current.style.paddingInlineStart = `${Math.round(contentX)}px`;
+      }
+    };
+    const onUp = () => setIsDraggingRuler(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isDraggingRuler, slideScale]);
+
+  // ルーラーとテキスト領域の左オフセットを計測して、ハンドルの描画位置を補正
+  useEffect(() => {
+    const updateOffset = () => {
+      const ref = rulerRef.current;
+      const editable = slideEditableRef.current as HTMLElement | null;
+      if (!ref || !editable) return;
+      const r = ref.getBoundingClientRect();
+      const e = editable.getBoundingClientRect();
+      setRulerLeftOffset(e.left - r.left);
+    };
+    updateOffset();
+    window.addEventListener('resize', updateOffset);
+    const t = setTimeout(updateOffset, 0);
+    return () => {
+      window.removeEventListener('resize', updateOffset);
+      clearTimeout(t);
+    };
+  }, [slideScale]);
 
   // ontology / markdown context menu state
   const [ontologyData, setOntologyData] = useState<any>(null);
@@ -4741,18 +4871,42 @@ function MelageEditor() {
     const rawTarget = event.target as HTMLElement | null;
     if (!rawTarget) return;
 
-    // 近傍の意味ある要素を探す（li, h1-3, p 等）
-    // Only consider specific block elements. Do NOT fallback to the slide root element
-    // because that causes the whole slide to become highlighted.
+    // 1) 図形(.shape)上のホバーを優先
+    const shapeEl = (rawTarget.closest && (rawTarget.closest('.shape') as HTMLElement)) || null;
+    if (shapeEl) {
+      // 以前ハイライトした要素があればクリア
+      if (lastHoveredEl.current && lastHoveredEl.current !== shapeEl) {
+        try {
+          lastHoveredEl.current.style.backgroundColor = '';
+          (lastHoveredEl.current.style as any).outline = '';
+          lastHoveredEl.current.style.boxShadow = '';
+        } catch (e) {}
+      }
+      // 図形をハイライト（アウトライン + わずかな背景）
+      try {
+        (shapeEl.style as any).outline = '2px solid rgba(255, 215, 0, 0.7)';
+        shapeEl.style.backgroundColor = 'rgba(255, 255, 0, 0.06)';
+        shapeEl.style.boxShadow = '0 0 0 2px rgba(255, 215, 0, 0.2) inset';
+      } catch (e) {}
+      lastHoveredEl.current = shapeEl;
+      // 図形の場合はMarkdown側の行ハイライトは行わない
+      setHighlightedLines([]);
+      return;
+    }
+
+    // 2) テキストブロック(li, h1-3, p)のハイライト
     const el = (rawTarget.closest && (rawTarget.closest('li,h1,h2,h3,p') as HTMLElement)) || null;
     if (!el) return;
 
-    // 以前ハイライトした要素があればクリア
     if (lastHoveredEl.current && lastHoveredEl.current !== el) {
-      try { lastHoveredEl.current.style.backgroundColor = ''; } catch (e) {}
+      try {
+        lastHoveredEl.current.style.backgroundColor = '';
+        (lastHoveredEl.current.style as any).outline = '';
+        lastHoveredEl.current.style.boxShadow = '';
+      } catch (e) {}
     }
 
-  try { el.style.backgroundColor = 'rgba(255, 255, 0, 0.08)'; } catch (e) {}
+    try { el.style.backgroundColor = 'rgba(255, 255, 0, 0.08)'; } catch (e) {}
     lastHoveredEl.current = el;
 
     const slideContent = slides[currentSlideIndex]?.content || '';
@@ -4760,14 +4914,11 @@ function MelageEditor() {
     const elementText = (el.textContent || '').trim();
 
     if (elementText) {
-      // まず厳密位置を探す
       const pos = findTextPosition(lines, elementText);
       if (pos !== -1) {
         setHighlightedLines([pos]);
         return;
       }
-
-      // フォールバック: 部分一致で複数行をハイライト
       const snippet = elementText.substring(0, 20);
       const matchingLines = lines.reduce((acc: number[], line: string, index: number) => {
         if (line.includes(snippet)) return [...acc, index];
@@ -4780,7 +4931,11 @@ function MelageEditor() {
   const handleSlideMouseOut = useCallback((event) => {
     // クリアは lastHoveredEl を使って確実に行う
     if (lastHoveredEl.current) {
-      try { lastHoveredEl.current.style.backgroundColor = ''; } catch (e) {}
+      try {
+        lastHoveredEl.current.style.backgroundColor = '';
+        (lastHoveredEl.current.style as any).outline = '';
+        lastHoveredEl.current.style.boxShadow = '';
+      } catch (e) {}
       lastHoveredEl.current = null;
     }
     setHighlightedLines([]);
@@ -4929,6 +5084,107 @@ function MelageEditor() {
     setCurrentSlideIndex(insertIndex);
     setDraggedSlide(null);
   }, [draggedSlide, markdown]);
+
+  // ドラッグ中ハイライト管理（スライド内ドロップターゲット用）
+  const dragHoverElRef = useRef<HTMLElement | null>(null);
+  const clearDragHover = useCallback(() => {
+    const el = dragHoverElRef.current;
+    if (!el) return;
+    try {
+      el.style.backgroundColor = '';
+      (el.style as any).outline = '';
+      el.style.boxShadow = '';
+    } catch {}
+    dragHoverElRef.current = null;
+  }, []);
+
+  const handleSlideDragOver = useCallback((e: React.DragEvent) => {
+    try {
+      const dt = e.dataTransfer;
+      const hasSemantic = Array.from(dt.types || []).includes('application/x-melage-semantic-row');
+      if (!hasSemantic) return;
+      e.preventDefault();
+
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const editable = slideEditableRef.current as HTMLElement | null;
+      // 優先: 図形
+      const shapeEl = (target.closest && (target.closest('.shape') as HTMLElement)) || null;
+      const textEl = (!shapeEl && editable) ? ((target.closest && (target.closest('li,h1,h2,h3,p,blockquote,pre') as HTMLElement)) || null) : null;
+
+      // 既存ハイライトをクリア/更新
+      if (dragHoverElRef.current && dragHoverElRef.current !== (shapeEl || textEl)) {
+        clearDragHover();
+      }
+
+      const el = shapeEl || textEl;
+      if (el && dragHoverElRef.current !== el) {
+        dragHoverElRef.current = el;
+        try {
+          if (shapeEl) {
+            (el.style as any).outline = '2px solid rgba(255, 215, 0, 0.7)';
+            el.style.backgroundColor = 'rgba(255, 255, 0, 0.06)';
+            el.style.boxShadow = '0 0 0 2px rgba(255, 215, 0, 0.2) inset';
+          } else {
+            el.style.backgroundColor = 'rgba(255, 255, 0, 0.12)';
+          }
+        } catch {}
+      }
+    } catch {}
+  }, [clearDragHover]);
+
+  const handleSlideDrop = useCallback((e: React.DragEvent) => {
+    try {
+      const dt = e.dataTransfer;
+      const payload = dt.getData('application/x-melage-semantic-row');
+      if (!payload) return;
+      e.preventDefault();
+
+      const info = JSON.parse(payload || '{}');
+      const { originalSlideIndex, localIndex } = info || {};
+      clearDragHover();
+
+      // 異なるスライドの行は対象外（必要ならここで移動の仕様を実装）
+      if (typeof originalSlideIndex !== 'number' || originalSlideIndex !== currentSlideIndex) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const editable = slideEditableRef.current as HTMLElement | null;
+      const shapeEl = (target.closest && (target.closest('.shape') as HTMLElement)) || null;
+
+      // スライドの行配列を取得
+      const currentSlideRows = Array.isArray(semanticData[originalSlideIndex]) ? [...semanticData[originalSlideIndex]] : [];
+      if (localIndex < 0 || localIndex >= currentSlideRows.length) return;
+      const updatedRow = { ...(currentSlideRows[localIndex] || {}) } as any;
+
+      if (shapeEl) {
+        const sid = shapeEl.getAttribute('data-shape-id');
+        if (sid) {
+          updatedRow.targetShapeId = sid;
+          // 任意: テキスト位置は維持
+        }
+      } else if (editable) {
+        const textEl = (target.closest && (target.closest('li,h1,h2,h3,p,blockquote,pre') as HTMLElement)) || null;
+        if (textEl) {
+          const slideContent = slides[currentSlideIndex]?.content || '';
+          const lines = slideContent.split('\n');
+          const elementText = (textEl.textContent || '').trim();
+          const pos = findTextPosition(lines, elementText);
+          if (pos !== -1) {
+            const startAbs = calculateSlideStartLine(currentSlideIndex, markdown) + pos + 1;
+            updatedRow.startLine = startAbs;
+            updatedRow.endLine = startAbs; // 単一行として紐付け（必要なら拡張可）
+            updatedRow.textContent = elementText;
+          }
+        }
+      }
+
+      currentSlideRows[localIndex] = updatedRow;
+      handleSemanticChange(originalSlideIndex, currentSlideRows);
+    } catch {}
+  }, [semanticData, currentSlideIndex, slides, markdown, handleSemanticChange, clearDragHover]);
 
   const handleContextMenu = useCallback((e, index) => {
     e.preventDefault();
@@ -5129,6 +5385,7 @@ function MelageEditor() {
                   className="border border-gray-200 rounded-lg bg-white shadow-inner overflow-hidden"
                   style={{ aspectRatio: '16 / 9', width: '90%' }}
                 >
+                
                 <div 
                   className="w-full h-full p-4 overflow-auto"
                   style={{
@@ -5136,17 +5393,165 @@ function MelageEditor() {
                     transformOrigin: 'top left',
                     width: `${100 / slideScale}%`,
                     height: `${100 / slideScale}%`,
-                    overflow: 'hidden'
+                    overflow: 'hidden',
+                    position: 'relative'
                   }}
                   onMouseOver={handleSlideMouseOver}
                   onMouseOut={handleSlideMouseOut}
+                  onDragOver={handleSlideDragOver}
+                  onDrop={handleSlideDrop}
                 >
+                  {/* テキスト開始位置ルーラー（オーバーレイ） */}
+                  <div
+                    ref={rulerRef}
+                    className="absolute select-none"
+                    style={{
+                      top: 0,
+                      left: 0,
+                      height: 24,
+                      width: '100%',
+                      backgroundImage: `repeating-linear-gradient(90deg, #e5e7eb, #e5e7eb 1px, transparent 1px, transparent 10px)`,
+                      borderBottom: '1px solid #e5e7eb',
+                      zIndex: 200
+                    }}
+                    onMouseDown={(e) => {
+                      // ルーラーバー自体のドラッグ開始（ハンドル以外でも開始可）
+                      e.preventDefault();
+                      // 現在のキャレットのブロック要素をターゲットに設定
+                      try {
+                        const sel = window.getSelection();
+                        const anchor = sel?.anchorNode || null;
+                        const editable = slideEditableRef.current as HTMLElement | null;
+                        let targetEl: HTMLElement | null = null;
+                        if (anchor && editable) {
+                          let node: Node | null = anchor;
+                          while (node && node !== editable) {
+                            if (node instanceof HTMLElement) {
+                              if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
+                                targetEl = node;
+                                break;
+                              }
+                            }
+                            node = node.parentNode;
+                          }
+                        }
+                        indentTargetRef.current = targetEl;
+                        // 初期位置を現在のpaddingから取得
+                        if (targetEl) {
+                          const cs = getComputedStyle(targetEl);
+                          const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
+                          setTextStartPx(pad);
+                        }
+                      } catch {}
+                      setIsDraggingRuler(true);
+                    }}
+                  >
+                    {/* ドラッグハンドル */}
+                    <div
+                      role="slider"
+                      aria-label="text-indent"
+                      aria-valuemin={0}
+                      aria-valuemax={1000}
+                      aria-valuenow={Math.round(textStartPx)}
+                      className="absolute top-0 h-full cursor-col-resize"
+                      style={{
+                        left: `${(rulerLeftOffset) + (textStartPx * (slideScale || 1))}px`,
+                        width: 8,
+                        backgroundColor: '#60a5fa'
+                      }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        // 現在のキャレットのブロック要素をターゲットに設定
+                        try {
+                          const sel = window.getSelection();
+                          const anchor = sel?.anchorNode || null;
+                          const editable = slideEditableRef.current as HTMLElement | null;
+                          let targetEl: HTMLElement | null = null;
+                          if (anchor && editable) {
+                            let node: Node | null = anchor;
+                            while (node && node !== editable) {
+                              if (node instanceof HTMLElement) {
+                                if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
+                                  targetEl = node;
+                                  break;
+                                }
+                              }
+                              node = node.parentNode;
+                            }
+                          }
+                          indentTargetRef.current = targetEl;
+                          if (targetEl) {
+                            const cs = getComputedStyle(targetEl);
+                            const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
+                            setTextStartPx(pad);
+                          }
+                        } catch {}
+                        setIsDraggingRuler(true);
+                      }}
+                      title={`左余白: ${Math.round(textStartPx)}px`}
+                    />
+                  </div>
                   {/* ここをcontentEditableにしてスライドの内容を直接編集できるようにします。
                       編集後は markdown を更新してスライドを再生成します。 */}
                   <div
                     className="w-full h-full text-sm leading-6 outline-none"
                     contentEditable
                     suppressContentEditableWarning
+                    onMouseDown={() => {
+                      // クリックでカーソル行にハンドル位置を同期
+                      try {
+                        const sel = window.getSelection();
+                        const anchor = sel?.anchorNode || null;
+                        const editable = slideEditableRef.current as HTMLElement | null;
+                        let targetEl: HTMLElement | null = null;
+                        if (anchor && editable) {
+                          let node: Node | null = anchor;
+                          while (node && node !== editable) {
+                            if (node instanceof HTMLElement) {
+                              if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
+                                targetEl = node;
+                                break;
+                              }
+                            }
+                            node = node.parentNode;
+                          }
+                        }
+                        indentTargetRef.current = targetEl;
+                        if (targetEl) {
+                          const cs = getComputedStyle(targetEl);
+                          const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
+                          setTextStartPx(pad);
+                        }
+                      } catch {}
+                    }}
+                    onKeyUp={() => {
+                      // キー移動でカーソル行が変わった場合に同期
+                      try {
+                        const sel = window.getSelection();
+                        const anchor = sel?.anchorNode || null;
+                        const editable = slideEditableRef.current as HTMLElement | null;
+                        let targetEl: HTMLElement | null = null;
+                        if (anchor && editable) {
+                          let node: Node | null = anchor;
+                          while (node && node !== editable) {
+                            if (node instanceof HTMLElement) {
+                              if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE)$/i.test(node.tagName)) {
+                                targetEl = node;
+                                break;
+                              }
+                            }
+                            node = node.parentNode;
+                          }
+                        }
+                        indentTargetRef.current = targetEl;
+                        if (targetEl) {
+                          const cs = getComputedStyle(targetEl);
+                          const pad = parseFloat(cs.paddingInlineStart || '0') || 0;
+                          setTextStartPx(pad);
+                        }
+                      } catch {}
+                    }}
                      onBeforeInput={(e: any) => {
                        // 入力がテキスト追加の場合のみチェック
                        if (e.inputType && e.inputType.startsWith('insert')) {
