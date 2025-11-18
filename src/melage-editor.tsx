@@ -98,7 +98,7 @@ const parseMarkdown = (markdown: any) => {
         return processed.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m: string, alt: string, url: string) => {
           const safeUrl = url || '';
           const safeAlt = (alt || '').replace(/"/g, '&quot;');
-          return `<img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;" />`;
+          return `<img src="${safeUrl}" alt="${safeAlt}" style="width:40%; max-width:40%; height:auto; max-height:40vh;" />`;
         });
       }
       
@@ -322,23 +322,102 @@ const htmlToMarkdown = (html: string) => {
       }
 
       if (tag === 'ul') {
-        return Array.from(el.children).map(li => {
+        const items: string[] = [];
+        const trailing: string[] = [];
+        Array.from(el.children).forEach(li => {
           const node = li as HTMLElement;
-          const text = Array.from(li.childNodes).map(convertNode).join('').trim();
+          const itemParts: string[] = [];
+          const afterParts: string[] = [];
+          let inAfter = false;
+          Array.from(li.childNodes).forEach(child => {
+            const isBlockEl = child.nodeType === Node.ELEMENT_NODE && /^(div|p|section|h1|h2|h3|h4|h5|h6|ul|ol)$/i.test((child as Element).tagName || '');
+            if (inAfter || (isBlockEl && itemParts.length > 0)) {
+              inAfter = true;
+              afterParts.push(convertNode(child));
+            } else {
+              itemParts.push(convertNode(child));
+            }
+          });
+          const text = itemParts.join('').trim();
           if (node.getAttribute && node.getAttribute('data-melage-nospace') != null) {
-            return '-' + text;
+            items.push('-' + text);
+          } else {
+            items.push('- ' + text);
           }
-          return '- ' + text;
-        }).join('\n');
+          const afterStr = afterParts.join('').trim();
+          if (afterStr) trailing.push(afterStr);
+        });
+        const listMd = items.join('\n');
+        const trailingMd = trailing.join('\n');
+        return trailingMd ? `${listMd}\n${trailingMd}` : listMd;
       }
       if (tag === 'ol') {
-        return Array.from(el.children).map((li, idx) => `${idx+1}. ${Array.from(li.childNodes).map(convertNode).join('').trim()}`).join('\n');
+        const items: string[] = [];
+        const trailing: string[] = [];
+        Array.from(el.children).forEach((li, idx) => {
+          const node = li as HTMLElement;
+          const itemParts: string[] = [];
+          const afterParts: string[] = [];
+          let inAfter = false;
+          Array.from(li.childNodes).forEach(child => {
+            const isBlockEl = child.nodeType === Node.ELEMENT_NODE && /^(div|p|section|h1|h2|h3|h4|h5|h6|ul|ol)$/i.test((child as Element).tagName || '');
+            if (inAfter || (isBlockEl && itemParts.length > 0)) {
+              inAfter = true;
+              afterParts.push(convertNode(child));
+            } else {
+              itemParts.push(convertNode(child));
+            }
+          });
+          const text = itemParts.join('').trim();
+          items.push(`${idx+1}. ${text}`);
+          const afterStr = afterParts.join('').trim();
+          if (afterStr) trailing.push(afterStr);
+        });
+        const listMd = items.join('\n');
+        const trailingMd = trailing.join('\n');
+        return trailingMd ? `${listMd}\n${trailingMd}` : listMd;
       }
 
-      if (tag === 'p' || tag === 'div' || tag === 'section') {
+      if (tag === 'p') {
         const inner = Array.from(el.childNodes).map(convertNode).join('');
-        if (inner.trim() === '') return ''; // empty block -> blank line by join
+        if (inner.trim() === '') return '';
         return inner;
+      }
+      if (tag === 'div' || tag === 'section') {
+        const segments: string[] = [];
+        let inlineBuf: string[] = [];
+        const flushInline = () => {
+          const txt = inlineBuf.join('');
+          if (txt.trim() !== '') segments.push(txt.trim());
+          inlineBuf = [];
+        };
+        const isBlockTag = (tn: string) => /^(ul|ol|p|div|section|h1|h2|h3|h4|h5|h6)$/i.test(tn);
+
+        Array.from(el.childNodes).forEach(child => {
+          if (child.nodeType === Node.ELEMENT_NODE) {
+            const ctag = ((child as Element).tagName || '').toLowerCase();
+            if (isBlockTag(ctag)) {
+              flushInline();
+              const blockStr = convertNode(child);
+              if (blockStr === '') {
+                // treat as explicit blank line between blocks
+                segments.push('\n\n');
+              } else {
+                segments.push(blockStr);
+              }
+              return;
+            }
+          }
+          // inline or text
+          inlineBuf.push(convertNode(child));
+        });
+        flushInline();
+        if (segments.length === 0) return '';
+        // join blocks with single newline; preserve any '\n\n' markers inserted above
+        let joined = segments.join('\n');
+        // collapse triple+ newlines to double
+        joined = joined.replace(/\n{3,}/g, '\n\n');
+        return joined;
       }
 
       // default: recurse
@@ -385,31 +464,14 @@ const htmlToMarkdown = (html: string) => {
     }
   }
   console.log('DEBUG normalized:', normalized);
-  // Build final markdown parts, ensuring lists are separated from adjacent blocks.
+  // Build final markdown parts without auto-inserting blanks around lists.
   const mdParts: string[] = [];
-  const isListBlock = (s: string) => /(^|\n)(\s*([-*]\s|\d+\.\s))/m.test(s);
-
   for (let i = 0; i < normalized.length; i++) {
     const cur = normalized[i];
     if (cur === '') {
-      // preserve single blank marker
       if (mdParts.length === 0 || mdParts[mdParts.length - 1] !== '') mdParts.push('');
-      continue;
-    }
-
-    const curIsList = isListBlock(cur);
-    const prevIsList = mdParts.length > 0 && isListBlock(mdParts[mdParts.length - 1]);
-
-    // If previous part exists and neither side is blank and one is a list, ensure blank line separator
-    if (mdParts.length > 0 && mdParts[mdParts.length - 1] !== '' && curIsList) {
-      mdParts.push('');
-    }
-
-    mdParts.push(cur);
-
-    // If current is a list, ensure a blank line after it (separate from following paragraph)
-    if (curIsList) {
-      if (i < normalized.length - 1 && normalized[i + 1] !== '') mdParts.push('');
+    } else {
+      mdParts.push(cur);
     }
   }
   console.log('DEBUG mdParts:', mdParts);
@@ -1014,11 +1076,42 @@ const UnifiedSemanticEditor = ({
           />
         );
       }
-      // どのフィールドでもinputは同じ高さ
+      // どのフィールドでもinputは同じ高さ（ただし 主語/述語/目的語 は複数行対応のtextarea）
       const handleBlur = () => finishEditing();
       const handleKeyDown = (e) => {
-        if (e.key === 'Enter') finishEditing();
+        // textarea 以外では Enter で編集完了
+        if (e.key === 'Enter' && field !== 'subject' && field !== 'predicate' && field !== 'object') {
+          e.preventDefault();
+          finishEditing();
+        }
       };
+
+      if (field === 'subject' || field === 'predicate' || field === 'object') {
+        return (
+          <textarea
+            value={tempValue}
+            onChange={(e) => setTempValue(e.target.value)}
+            onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
+            autoFocus
+            className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm whitespace-pre-wrap break-words"
+            style={{ fontSize: '12px', minWidth: 0, width: '100%', boxSizing: 'border-box', resize: 'none', overflow: 'hidden' }}
+            rows={1}
+            ref={(el) => {
+              if (!el) return;
+              // 初期表示時に高さを内容に合わせる
+              el.style.height = 'auto';
+              el.style.height = `${el.scrollHeight}px`;
+            }}
+            onInput={(e: any) => {
+              const el = e.currentTarget as HTMLTextAreaElement;
+              el.style.height = 'auto';
+              el.style.height = `${el.scrollHeight}px`;
+            }}
+          />
+        );
+      }
+
       return (
         <input
           type="text"
@@ -1048,7 +1141,19 @@ const UnifiedSemanticEditor = ({
       case 'predicate':
       case 'object':
         return (
-          <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
+          <div
+            className={commonClasses}
+            style={{
+              ...commonStyle,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+            title={value || ''}
+            onClick={() => startEditing(globalIndex, field)}
+          >
+            {value}
+          </div>
         );
       case 'slide':
         return (
@@ -3060,18 +3165,19 @@ function MelageEditor() {
       const lines = slideContent.split('\n');
       if (lines.length === 0) return;
 
-      const slideStart = calculateSlideStartLine(currentSlideIndex, markdown); // 1-based
+      const slideStart = calculateSlideStartLine(currentSlideIndex, markdown); // 0-based global start line
 
       // start with relative highlightedLines (already relative to current slide)
       const relativeSet = new Set<number>((highlightedLines || []).map((n: number) => Number(n)).filter((n: any) => !isNaN(n)));
 
       // add semanticHighlightedLines that fall into this slide
+      // semanticHighlightedLines contains 0-based absolute line indices
       (semanticHighlightedLines || []).forEach((absIdx: number) => {
         const idx = Number(absIdx);
         if (isNaN(idx)) return;
-        const zeroBasedSlideStart = slideStart; // calculateSlideStartLine already returns zero-based start
-        if (idx >= zeroBasedSlideStart && idx < zeroBasedSlideStart + lines.length) {
-          relativeSet.add(idx - zeroBasedSlideStart);
+        // convert to relative index within current slide
+        if (idx >= slideStart && idx < slideStart + lines.length) {
+          relativeSet.add(idx - slideStart);
         }
       });
 
@@ -3709,11 +3815,11 @@ function MelageEditor() {
         }
         if (!range) {
           // append at end
-          el.insertAdjacentHTML('beforeend', `<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+          el.insertAdjacentHTML('beforeend', `<img src="${dataUrl}" alt="${file.name}" style="width:40%; max-width:40%; height:auto; max-height:40vh;" />`);
         } else {
           try {
             range.deleteContents();
-            const frag = range.createContextualFragment(`<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+            const frag = range.createContextualFragment(`<img src="${dataUrl}" alt="${file.name}" style="width:40%; max-width:40%; height:auto; max-height:40vh;" />`);
             const lastInserted = frag.lastChild;
             range.insertNode(frag);
             // move caret after the inserted node (use lastInserted reference)
@@ -3728,7 +3834,7 @@ function MelageEditor() {
             sel.addRange(newRange);
           } catch (err) {
             // fallback: append
-            el.insertAdjacentHTML('beforeend', `<img src="${dataUrl}" alt="${file.name}" style="max-width:100%;" />`);
+            el.insertAdjacentHTML('beforeend', `<img src="${dataUrl}" alt="${file.name}" style="width:40%; max-width:40%; height:auto; max-height:40vh;" />`);
           }
         }
 
@@ -3756,6 +3862,135 @@ function MelageEditor() {
     // cleanup input after selection (onchange will handle)
     setTimeout(() => { try { input.remove(); } catch (e) {} }, 1000);
   }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, handleInsert]);
+
+  // セマンティクス行をスライド上にドロップして開始行/終了行を設定する
+  const handleSemanticRowDropOnSlide = useCallback((e: React.DragEvent) => {
+    try { e.preventDefault(); } catch {}
+    const raw = e.dataTransfer.getData('application/x-melage-semantic-row') || e.dataTransfer.getData('text/plain');
+    if (!raw) return;
+    let info: any = null;
+    try { info = JSON.parse(raw); } catch { /* text/plain fallback may be just an index */ info = { globalIndex: parseInt(raw) }; }
+    if (!info || typeof info.globalIndex !== 'number' || isNaN(info.globalIndex)) return;
+
+    const wrapper = slideEditableRef.current as HTMLElement | null;
+    if (!wrapper) return;
+    
+    // .slide-content 内のブロックのみを対象にする
+    const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+    const searchRoot = slideContent || wrapper;
+    
+    // 改行ブロックとして扱う要素を広げる
+    const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+    
+    try {
+      console.debug('[semantic-drop] slideScale=', slideScale, 'blocks.length=', blocks.length, 'clientY=', e.clientY);
+      blocks.forEach((b, i) => {
+        const r = b.getBoundingClientRect();
+        console.debug(`  block[${i}]: tag=${b.tagName} top=${r.top} bottom=${r.bottom} text="${b.textContent?.substring(0, 20)}"`);
+      });
+    } catch {}
+    
+    if (blocks.length === 0) {
+      // ブロックが無ければ先頭行として扱う
+      const slideStartGlobalEmpty = calculateSlideStartLine(currentSlideIndex, markdown);
+      const globalLineEmpty = slideStartGlobalEmpty + 1;
+      const rowsEmpty = Array.isArray(semanticData[currentSlideIndex]) ? [...semanticData[currentSlideIndex]] : [];
+      const rEmpty = rowsEmpty.find(r => r.globalIndex === info.globalIndex);
+      if (!rEmpty) return;
+      rEmpty.startLine = String(globalLineEmpty);
+      rEmpty.endLine = String(globalLineEmpty);
+      rEmpty.slideIndex = currentSlideIndex;
+      setSemanticData(prev => ({ ...prev, [currentSlideIndex]: rowsEmpty }));
+      try { console.debug('[semantic-drop] empty slide assigned globalLine=', globalLineEmpty); } catch {}
+      return;
+    }
+    const y = e.clientY;
+    let targetIdx = blocks.findIndex(b => {
+      const r = b.getBoundingClientRect();
+      return y >= r.top && y <= r.bottom;
+    });
+    if (targetIdx === -1) {
+      let best = 0; let bestDist = Infinity;
+      blocks.forEach((b,i) => { const r = b.getBoundingClientRect(); const mid = (r.top + r.bottom)/2; const d = Math.abs(y - mid); if (d < bestDist) { bestDist = d; best = i; } });
+      targetIdx = best;
+    }
+    
+    try {
+      console.debug('[semantic-drop] targetIdx=', targetIdx, 'foundBlock=', blocks[targetIdx]?.tagName, 'text=', blocks[targetIdx]?.textContent?.substring(0, 30));
+    } catch {}
+    
+    const lineWithinSlide = targetIdx + 1;
+    const slideStartGlobal = calculateSlideStartLine(currentSlideIndex, markdown);
+    const globalLine = slideStartGlobal + lineWithinSlide - 1;
+    
+    try {
+      console.debug('[semantic-drop] lineWithinSlide=', lineWithinSlide, 'slideStartGlobal=', slideStartGlobal, '=> globalLine=', globalLine);
+    } catch {}
+    // グローバルインデックスから元データ行を特定（全スライド走査）
+    let foundSlideIdx: number | null = null;
+    let foundLocalIdx: number | null = null;
+    for (const [sIdxStr, rows] of Object.entries(semanticData as any)) {
+      const sIdx = parseInt(sIdxStr);
+      if (!Array.isArray(rows)) continue;
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].globalIndex === info.globalIndex || rows[i].globalIndex == null) {
+          // globalIndex が未設定の場合は推定: 全体再構築後に付与されるため local fallback
+          if (rows[i].globalIndex === info.globalIndex) {
+            foundSlideIdx = sIdx; foundLocalIdx = i; break;
+          }
+        }
+      }
+      if (foundSlideIdx !== null) break;
+    }
+    // fallback: originalSlideIndex があれば使用
+    if (foundSlideIdx === null && typeof info.originalSlideIndex === 'number') {
+      const rows = semanticData[info.originalSlideIndex] || [];
+      foundSlideIdx = info.originalSlideIndex;
+      if (rows[info.localIndex]) foundLocalIdx = info.localIndex;
+    }
+    if (foundSlideIdx === null || foundLocalIdx === null) return;
+
+    const targetRows = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
+    const row = targetRows[foundLocalIdx];
+    if (!row) return;
+
+    // 行番号を数値で更新
+    const numericStart = globalLine;
+    const numericEnd = globalLine;
+    row.startLine = numericStart;
+    row.endLine = numericEnd;
+    row.slideIndex = currentSlideIndex;
+    // 新しいスライドへ移動する場合: 配列から削除して移動
+    if (foundSlideIdx !== currentSlideIndex) {
+      const newSource = targetRows.filter((_, idx) => idx !== foundLocalIdx);
+      const destRows = Array.isArray(semanticData[currentSlideIndex]) ? [...semanticData[currentSlideIndex]] : [];
+      destRows.push(row);
+      setSemanticData(prev => ({ ...prev, [foundSlideIdx]: newSource, [currentSlideIndex]: destRows }));
+    } else {
+      targetRows[foundLocalIdx] = row;
+      setSemanticData(prev => ({ ...prev, [currentSlideIndex]: targetRows }));
+    }
+
+    // textContent 更新（スライド内の該当行抽出）
+    try {
+      const slideContent = slides[currentSlideIndex]?.content || '';
+      const lines = slideContent.split('\n');
+      const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
+      const relIdx = numericStart - slideStartLine - 1;
+      if (relIdx >= 0 && relIdx < lines.length) {
+        row.textContent = lines[relIdx];
+        row.lastKnownPosition = numericStart;
+      }
+    } catch {}
+    try { console.debug('[semantic-drop] globalIndex=', info.globalIndex, '-> line=', globalLine, 'slideIndex=', currentSlideIndex); } catch {}
+    if (selectedSemanticRow === info.globalIndex && typeof setSemanticHighlightedLines === 'function') {
+      try { setSemanticHighlightedLines([globalLine - 1]); } catch {}
+    }
+  }, [markdown, currentSlideIndex, semanticData, selectedSemanticRow, setSemanticHighlightedLines, slides]);
+
+  const handleSemanticRowDragOverOnSlide = useCallback((e: React.DragEvent) => {
+    try { e.preventDefault(); } catch {}
+  }, []);
 
   // Global insertion hook for ShapePicker → inserts a simple SVG shape at caret in the slide preview
   useEffect(() => {
@@ -5559,6 +5794,8 @@ function MelageEditor() {
                     className="w-full h-full text-lg leading-7 outline-none"
                     contentEditable
                     suppressContentEditableWarning
+                    onDragOver={handleSemanticRowDragOverOnSlide}
+                    onDrop={handleSemanticRowDropOnSlide}
                     onMouseDown={() => {
                       // クリックでカーソル行にハンドル位置を同期
                       try {
