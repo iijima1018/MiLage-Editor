@@ -723,6 +723,7 @@ const UnifiedSemanticEditor = ({
   setSemanticHighlightedLines,
   metaCognitionAreaCount
 }: any) => {
+  console.debug('[UnifiedSemanticEditor] Component rendered');
 
   // 行削除関数
   const deleteRow = (globalIndex) => {
@@ -931,6 +932,7 @@ const UnifiedSemanticEditor = ({
     const row = allSemanticData[globalIndex];
     if (!row) return;
     
+    console.log('[UnifiedSemanticEditor] startEditing called, field:', field, 'globalIndex:', globalIndex);
     setEditingCell({ 
       globalIndex, 
       field, 
@@ -942,6 +944,7 @@ const UnifiedSemanticEditor = ({
   }, [allSemanticData]);
 
   const finishEditing = useCallback(() => {
+    console.log('[UnifiedSemanticEditor] finishEditing called, editingCell:', editingCell);
     if (!editingCell) return;
     
     const { slideIndex, localIndex, field, originalSlideIndex } = editingCell;
@@ -1077,7 +1080,28 @@ const UnifiedSemanticEditor = ({
         );
       }
       // どのフィールドでもinputは同じ高さ（ただし 主語/述語/目的語 は複数行対応のtextarea）
-      const handleBlur = () => finishEditing();
+      const handleBlur = (e: React.FocusEvent) => {
+        // relatedTarget で blur の原因となった要素を確認
+        const relatedTarget = e.relatedTarget as HTMLElement;
+        
+        // vis-network の要素をクリックした場合は編集を終了しない（ノードのラベルをコピー中）
+        if (relatedTarget && (
+          relatedTarget.classList.contains('vis-network') ||
+          relatedTarget.closest('.vis-network') ||
+          relatedTarget.closest('.network-visualization')
+        )) {
+          // ネットワーク要素をクリックしたので編集は継続
+          // フォーカスを元のinput/textareaに戻す
+          const currentTarget = e.currentTarget as HTMLElement;
+          setTimeout(() => {
+            currentTarget?.focus();
+          }, 0);
+          return;
+        }
+        
+        // それ以外の場合は編集を終了
+        finishEditing();
+      };
       const handleKeyDown = (e) => {
         // textarea 以外では Enter で編集完了
         if (e.key === 'Enter' && field !== 'subject' && field !== 'predicate' && field !== 'object') {
@@ -1358,7 +1382,10 @@ const UnifiedSemanticEditor = ({
               <td colSpan={10} className="border border-gray-300 p-2 text-center">
                 <button
                   type="button"
-                  onClick={() => addRow(currentSlideIndex)}
+                  onClick={(e) => {
+                    console.log('[UnifiedSemanticEditor] 行を追加 button clicked', e.target);
+                    addRow(currentSlideIndex);
+                  }}
                   className="flex items-center justify-center w-full py-1 text-blue-600 hover:text-blue-800 font-medium"
                   title="新しい行を追加"
                 >
@@ -1376,6 +1403,8 @@ const UnifiedSemanticEditor = ({
           semanticData={semanticData}
           currentSlideIndex={currentSlideIndex}
           selectedSemanticRow={selectedSemanticRow}
+          editingCell={editingCell}
+          setTempValue={setTempValue}
         />
       </div>
     </div>
@@ -1383,7 +1412,7 @@ const UnifiedSemanticEditor = ({
 };
 
 // ==================== ネットワークビジュアライゼーションコンポーネント ====================
-const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow }) => {
+const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, editingCell, setTempValue }) => {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
   const nodesDSRef = useRef<any>(null);
@@ -1391,8 +1420,20 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   const [networkError, setNetworkError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   
+  // editingCell と setTempValue の最新値を保持する ref
+  const editingCellRef = useRef(editingCell);
+  const setTempValueRef = useRef(setTempValue);
+  
+  // ref を常に最新の値で更新
   useEffect(() => {
-    if (!networkRef.current) return;
+    editingCellRef.current = editingCell;
+    setTempValueRef.current = setTempValue;
+  }, [editingCell, setTempValue]);
+  
+  useEffect(() => {
+    if (!networkRef.current) {
+      return;
+    }
     // vis.jsのスクリプトを動的に読み込む
     const loadVisJs = async () => {
       // 既にロード済みなら初期化だけ行う
@@ -1402,8 +1443,12 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         }
 
         return await new Promise<any>((resolve, reject) => {
-          // 試行するスクリプト候補（public に置いた場合、src にある場合、CDN の順）
-          const candidates = ['/vis-network.min.js', '/src/vis-network.min.js', 'https://unpkg.com/vis-network@9.1.2/dist/vis-network.min.js'];
+          // 試行するスクリプト候補（CDN を優先、次に public、src の順）
+          const candidates = [
+            'https://unpkg.com/vis-network@9.1.2/dist/vis-network.min.js',
+            '/vis-network.min.js',
+            '/src/vis-network.min.js'
+          ];
 
           let tried = 0;
           const tryLoad = (index: number) => {
@@ -1420,6 +1465,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 const cleanup = initializeNetwork();
                 resolve(cleanup);
               } catch (err) {
+                console.error('[NetworkVisualization] initializeNetwork error:', err);
                 reject(err);
               }
             };
@@ -1442,12 +1488,6 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
 
     const initializeNetwork = () => {
       try {
-        // DEBUG: show incoming semanticData for troubleshooting
-        try {
-          console.debug('[NetworkVisualization] initializing network with semanticData=', JSON.parse(JSON.stringify(semanticData)));
-        } catch (e) {
-          console.debug('[NetworkVisualization] initializing network (raw semanticData)=', semanticData);
-        }
   // ネットワークデータの準備
   const nodes = [];
   const edges = [];
@@ -1711,6 +1751,77 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           setIsLoading(false);
         });
         
+        // ノード/エッジクリック: 編集中のフィールドにラベルをコピー
+        network.on('click', function(params) {
+          console.log('[NetworkVisualization] !!!!! CLICK EVENT FIRED !!!!!', params);
+          try {
+            const currentEditingCell = editingCellRef.current;
+            const currentSetTempValue = setTempValueRef.current;
+            console.log('[NetworkVisualization] click event:', params, 'editingCell:', currentEditingCell);
+            
+            if (!currentEditingCell || !currentSetTempValue) {
+              console.log('[NetworkVisualization] No editingCell or setTempValue');
+              return;
+            }
+            
+            const field = currentEditingCell.field;
+            
+            // 述語フィールド編集中の場合
+            if (field === 'predicate') {
+              // まずエッジがクリックされたかチェック
+              if (params.edges && params.edges.length > 0) {
+                const edgeId = params.edges[0];
+                const edgesDS = edgesDSRef.current;
+                if (edgesDS) {
+                  const edge = edgesDS.get(edgeId);
+                  console.log('[NetworkVisualization] Edge data:', edge);
+                  if (edge && edge.label) {
+                    console.log('[NetworkVisualization] Setting tempValue to:', edge.label);
+                    currentSetTempValue(edge.label);
+                    return;
+                  }
+                }
+              }
+              // エッジがクリックされていない場合、ノードに接続されているエッジを取得
+              if (params.nodes && params.nodes.length > 0) {
+                const edgesDS = edgesDSRef.current;
+                if (edgesDS) {
+                  const allEdges = edgesDS.get();
+                  // クリックされたノードに接続されているエッジを探す
+                  const connectedEdge = allEdges.find((edge: any) => 
+                    edge.from === params.nodes[0] || edge.to === params.nodes[0]
+                  );
+                  console.log('[NetworkVisualization] Connected edge data:', connectedEdge);
+                  if (connectedEdge && connectedEdge.label) {
+                    console.log('[NetworkVisualization] Setting tempValue to:', connectedEdge.label);
+                    currentSetTempValue(connectedEdge.label);
+                    return;
+                  }
+                }
+              }
+            }
+            // 主語/目的語フィールド編集中の場合
+            else if (field === 'subject' || field === 'object') {
+              if (params.nodes && params.nodes.length > 0) {
+                const nodeId = params.nodes[0];
+                const nodesDS = nodesDSRef.current;
+                if (!nodesDS) {
+                  console.log('[NetworkVisualization] nodesDSRef.current is null');
+                  return;
+                }
+                const node = nodesDS.get(nodeId);
+                console.log('[NetworkVisualization] Node data:', node);
+                if (node && node.label) {
+                  console.log('[NetworkVisualization] Setting tempValue to:', node.label);
+                  currentSetTempValue(node.label);
+                }
+              }
+            }
+          } catch (e) {
+            console.error('[NetworkVisualization] click error:', e);
+          }
+        });
+        
         // ウィンドウリサイズ時の再描画
         const handleResize = () => {
           network.fit();
@@ -1740,7 +1851,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
     loadVisJs().then((cleanup) => {
       cleanupFn = cleanup;
     }).catch((err) => {
-      console.error('vis.js load/init error:', err);
+      console.error('[NetworkVisualization] vis.js load/init error:', err);
       setNetworkError(true);
       setIsLoading(false);
     });
