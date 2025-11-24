@@ -369,14 +369,6 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
         <button onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="設定">
           <Settings size={16} />
         </button>
-        {/* MetaCognitionPanel トグル（ツールバー右側） */}
-        <button
-          onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; /* keep editor selection */ document.dispatchEvent(new CustomEvent('melage-save-selection')); onToggleMetaPanel && onToggleMetaPanel(); }}
-          className="px-2 py-1 ml-2 text-sm bg-gray-100 hover:bg-gray-200 rounded"
-          title={isMetaPanelVisible ? 'メタ認知パネルを非表示' : 'メタ認知パネルを表示'}
-        >
-          {isMetaPanelVisible ? 'メタ認知非表示' : 'メタ認知表示'}
-        </button>
       </div>
     </div>
   );

@@ -592,6 +592,31 @@ const ContextMenu = ({ x, y, onClose, onAction, slideIndex }: any) => {
 };
 
 // ==================== マークダウンコンテキストメニューコンポーネント ====================
+// ==================== slide-content右クリックメニュー（対応付け用） ====================
+const SlideContentContextMenu = ({ x, y, onClose, onAssociate }: any) => (
+  <div 
+    className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50"
+    style={{ left: x, top: y }}
+    onClick={(e) => e.stopPropagation()}
+  >
+    <button
+      onClick={() => {
+        onAssociate();
+        onClose();
+      }}
+      className="w-full text-left px-4 py-2 hover:bg-gray-100 text-sm flex items-center"
+    >
+      意味行と対応付け
+    </button>
+    <button
+      onClick={onClose}
+      className="w-full text-left px-4 py-2 hover:bg-gray-100 text-sm text-gray-600"
+    >
+      キャンセル
+    </button>
+  </div>
+);
+
 const MarkdownContextMenu = ({ x, y, onClose, onCreateNew, onAttachExisting, selectedRange, hasSelectedSemantic }: any) => (
   <div 
     className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50"
@@ -728,7 +753,12 @@ const UnifiedSemanticEditor = ({
   onRowHover,
   setHighlightedMetaAreas,
   setSemanticHighlightedLines,
-  metaCognitionAreaCount
+  metaCognitionAreaCount,
+  highlightedSemanticRows, // 右クリック時の強調表示用
+  slideContentContextMenu, // 右クリック時のコンテキスト情報
+  setSlideContentContextMenu, // 右クリック状態をクリアするため
+  setHighlightedSemanticRows, // 強調表示をクリアするため
+  clearSavedSelection // saved-selection（青色選択範囲）をクリアするため
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -785,7 +815,6 @@ const UnifiedSemanticEditor = ({
     predicate: 120,
     object: 120,
     metacognition: 140,
-    visibility: 100,
     delete: 60
   });
 
@@ -1105,26 +1134,6 @@ const UnifiedSemanticEditor = ({
           </select>
         );
       }
-      if (field === 'visibility') {
-        const handleBlur = () => finishEditing();
-        const handleChange = (e) => {
-          setTempValue(e.target.value);
-        };
-        return (
-          <select
-            value={tempValue}
-            onChange={handleChange}
-            onBlur={handleBlur}
-            onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); handleBlur(); } }}
-            autoFocus
-            className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
-            style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
-          >
-            <option value="explicit">明示的</option>
-            <option value="implicit">暗黙的</option>
-          </select>
-        );
-      }
       if (field === 'slide') {
         const handleBlur = () => finishEditing();
         const handleKeyDown = (e) => {
@@ -1286,21 +1295,6 @@ const UnifiedSemanticEditor = ({
           </div>
         );
       }
-      case 'visibility':
-        // クリックで編集モードに入る（selectに切り替わる）
-        return (
-          <div
-            className={commonClasses}
-            style={commonStyle}
-            tabIndex={0}
-            onClick={() => startEditing(globalIndex, field)}
-            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') startEditing(globalIndex, field); }}
-            role="button"
-            aria-label="顕在性を編集"
-          >
-            {value === 'explicit' ? '明示的' : '暗黙的'}
-          </div>
-        );
       default:
         return (
           <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
@@ -1309,11 +1303,15 @@ const UnifiedSemanticEditor = ({
   }, [editingCell, tempValue, allSemanticData, selectedSemanticRow, semanticData]);
 
   const getRowBgColor = useCallback((row: any, globalIndex: any, isSelected: any, isHovered: any) => {
+    // 右クリック時の強調表示が最優先
+    if (highlightedSemanticRows && highlightedSemanticRows.includes(globalIndex)) {
+      return 'bg-yellow-100';
+    }
     if (isSelected) return styles.semantic.selected;
     if (isHovered) return styles.semantic.hovered;
     const visibility = row.visibility || 'implicit';
     return visibility === 'implicit' ? styles.semantic.implicit : styles.semantic.explicit;
-  }, []);
+  }, [highlightedSemanticRows]);
 
   return (
     <div className="h-full flex flex-col">
@@ -1334,7 +1332,7 @@ const UnifiedSemanticEditor = ({
               <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide2}px` }}>
                 スライド2
               </th>
-              {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition', 'visibility'].map(key => (
+              {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition'].map(key => (
                 <th key={key} className="border border-gray-300 p-2 text-center relative" style={{ width: `${columnWidths[key]}px` }}>
                   {key === 'startLine' ? '開始行' :
                    key === 'endLine' ? '終了行' :
@@ -1418,6 +1416,47 @@ const UnifiedSemanticEditor = ({
                           if (typeof setSemanticHighlightedLines === 'function' && indices.length > 0) {
                             setSemanticHighlightedLines((prev: number[] = []) => Array.from(new Set([...(prev || []), ...indices])));
                           }
+                          
+                          // 右クリックメニューが存在する場合、この行と右クリック位置を対応付け
+                          if (slideContentContextMenu) {
+                            const { originalSlideIndex, localIndex } = row;
+                            const currentSlideData = semanticData[originalSlideIndex] || [];
+                            const targetRow = currentSlideData[localIndex];
+                            if (targetRow) {
+                              if (!Array.isArray(targetRow.lineRanges)) {
+                                targetRow.lineRanges = [];
+                              }
+                              
+                              // 複数行対応：globalLineIndices配列がある場合はそれを使用
+                              if (Array.isArray(slideContentContextMenu.globalLineIndices) && slideContentContextMenu.globalLineIndices.length > 0) {
+                                // 複数行をまとめて1つの範囲として追加
+                                const minLine = Math.min(...slideContentContextMenu.globalLineIndices);
+                                const maxLine = Math.max(...slideContentContextMenu.globalLineIndices);
+                                targetRow.lineRanges.push({ start: minLine, end: maxLine });
+                              } else if (slideContentContextMenu.globalLineIdx !== undefined) {
+                                // 後方互換：単一行の場合
+                                targetRow.lineRanges.push({ start: slideContentContextMenu.globalLineIdx, end: slideContentContextMenu.globalLineIdx });
+                              }
+                              
+                              targetRow.visibility = 'explicit';
+                              const newSlideData = [...currentSlideData];
+                              newSlideData[localIndex] = targetRow;
+                              if (typeof onSemanticChange === 'function') {
+                                onSemanticChange(originalSlideIndex, newSlideData);
+                              }
+                            }
+                            
+                            // 対応付け後、右クリック状態とsaved-selectionをクリア
+                            if (typeof setSlideContentContextMenu === 'function') {
+                              setSlideContentContextMenu(null);
+                            }
+                            if (typeof setHighlightedSemanticRows === 'function') {
+                              setHighlightedSemanticRows([]);
+                            }
+                            if (typeof clearSavedSelection === 'function') {
+                              clearSavedSelection();
+                            }
+                          }
                         }
                       }}
                       className="cursor-pointer"
@@ -1439,7 +1478,7 @@ const UnifiedSemanticEditor = ({
                       <Move size={16} />
                     </button>
                   </td>
-                  {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition', 'visibility'].map(field => (
+                  {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition'].map(field => (
                     <td key={field} className="border border-gray-300 p-0">
                       {renderCell(row.globalIndex, field, row[field], row)}
                     </td>
@@ -1459,7 +1498,7 @@ const UnifiedSemanticEditor = ({
             })}
             
             <tr className="bg-gray-50 hover:bg-gray-100">
-              <td colSpan={10} className="border border-gray-300 p-2 text-center">
+              <td colSpan={9} className="border border-gray-300 p-2 text-center">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -2780,10 +2819,238 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick }: { highlightedIndices: number[], onAreaClick?: (index: number) => void }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onShowGeneralStructure }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onShowGeneralStructure?: () => void }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const areas = [
-    '領域1', '領域2', '領域3', '領域4', '領域5', '領域6', '領域7'
+    {
+      title: '領域1',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">教材に出てきたものとは異なる「代案となる解決策」を自分で想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">代案を含めた「メリット・デメリット」を比較</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">3.</span>
+                  <span className="ml-1">1，2で考えたことも参考にしつつ「採用基準」を自分で考える</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「技術開発者の視点でどの方法を採用するか決めること」を追体験して理解を深めることに繋がるため</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '領域2',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">「関連するステークホルダー」の観点から，その「問題の解決方法」が「満たすべき制約」を自分で想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">「考えられる解決方法」を自分でいくつか想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">3.</span>
+                  <span className="ml-1">1，2で考えたことを参考にしつつ「解決すべき問題の難しさ」を自分で考える</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「どの方法を採用するかを意思決定する」ことを追体験して理解を深めることにつながるため</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '領域3',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">「自分なりの解決策」を想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">1で考えたことを参考にしつつ「採用理由」を自分で考える</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「どの方法を採用するかを意思決定する」ことを追体験して理解を深めることにつながるため</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '領域4',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">「関連するステークホルダー」の観点から，その「問題の解決方法」が「満たすべき制約」を自分で想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">「考えうる解決方法」を自分でいくつか想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">3.</span>
+                  <span className="ml-1">1，2で考えたことを参考にしつつ「解決方針」を自分で考える</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「どの方法を採用するかを意思決定する」ことを追体験して理解を深めることにつながるため</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '領域5',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「新しい技術的仕組み」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">それが「必要になる具体的場面」を想像</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">1で考えたことを参考にしつつ「必要性」を自分で想定</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「実現すべき新しい技術的仕組みの要求仕様を考える」ことを追体験して理解を深めることにつながるため</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '領域6',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「技術仕様の詳細」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">「最終目標を達成するための副目標」を想像</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">1で考えたことを参考にしつつ「役割と必要性」を自分で想定</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「どんな要素技術を実現すべきかを整理する」ことを追体験して理解を深めることにつながるため</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '領域7',
+      content: (
+        <div className="text-sm">
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">①</span>
+            <span className="ml-1">「解決が難しい問題」を読み取るべき</span>
+          </div>
+          <div className="mb-2 flex">
+            <span className="font-semibold flex-shrink-0">②</span>
+            <div className="ml-1">
+              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div className="ml-2 mt-1 space-y-1">
+                <div className="flex">
+                  <span className="flex-shrink-0">1.</span>
+                  <span className="ml-1">「難しさに直面する具体的場面」を自分で想定</span>
+                </div>
+                <div className="flex">
+                  <span className="flex-shrink-0">2.</span>
+                  <span className="ml-1">1で考えたことを参考にしつつ「解くべき問題そのものの理解とその問題解決の難しさ」を自分で想定</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="flex">
+            <span className="font-semibold flex-shrink-0">③</span>
+            <span className="ml-1">「問題が生じる状況における技術の運用方針を考える」ことを追体験して理解を深めることにつながるため</span>
+          </div>
+        </div>
+      )
+    }
   ];
   useEffect(() => {
     setSelectedIndices(highlightedIndices.filter(idx => idx >= 0 && idx < areas.length));
@@ -2794,15 +3061,26 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick }: { highlightedIn
   };
   return (
     <div className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col">
-      <h2 className="text-lg font-semibold mb-4 text-blue-800">メタ認知知識 (Meta-cognitive Knowledge)</h2>
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="text-lg font-semibold text-blue-800">メタ認知知識 (Meta-cognitive Knowledge)</h2>
+        {onShowGeneralStructure && (
+          <button
+            className="px-3 py-1 text-sm font-medium bg-blue-500 text-white hover:bg-blue-600 transition-colors rounded"
+            onClick={onShowGeneralStructure}
+          >
+            一般構造を表示
+          </button>
+        )}
+      </div>
       <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto">
-        {areas.map((label, idx) => (
+        {areas.map((area, idx) => (
           <div
             key={idx}
             className={`border rounded p-3 cursor-pointer transition-colors ${selectedIndices.includes(idx) ? 'bg-blue-200 border-blue-500' : 'bg-gray-50'}`}
             onClick={() => handleClick(idx)}
           >
-            {label}
+            <div className="font-semibold mb-2">{area.title}</div>
+            {area.content && <div className="mt-2">{area.content}</div>}
           </div>
         ))}
       </div>
@@ -2866,7 +3144,12 @@ function MelageEditor() {
   // make meta panel a bit taller by default
   const [metaPanelHeight, setMetaPanelHeight] = useState<number>(160);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
-  const [activeTab, setActiveTab] = useState<'markdown'|'ontology'>('markdown');
+  const [activeTab, setActiveTab] = useState<'markdown'|'ontology'|'metacognition'>('markdown');
+  // 一般構造表示用
+  const [showGeneralStructure, setShowGeneralStructure] = useState<boolean>(false);
+  const [generalStructurePos, setGeneralStructurePos] = useState<{x: number, y: number}>({x: 0, y: 0});
+  const [isDraggingGeneral, setIsDraggingGeneral] = useState<boolean>(false);
+  const [dragOffset, setDragOffset] = useState<{x: number, y: number}>({x: 0, y: 0});
   // Slide scale state to track container size for responsive scaling
   const [slideScale, setSlideScale] = useState<number>(1);
   // テキスト開始位置(px)とルーラーのドラッグ状態
@@ -3009,6 +3292,10 @@ function MelageEditor() {
   const [ontologyData, setOntologyData] = useState<any>(null);
   const [ontologyError, setOntologyError] = useState<string | null>(null);
   const [markdownContextMenu, setMarkdownContextMenu] = useState<any>(null);
+  // slide-content右クリックメニュー（対応付け用）
+  const [slideContentContextMenu, setSlideContentContextMenu] = useState<any>(null);
+  // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
+  const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
   const [selectedRange, setSelectedRange] = useState<any>(null);
   const DIVIDER_HEIGHT = 8;
   const handleVerticalResize = useCallback((delta: number) => {
@@ -3072,33 +3359,14 @@ function MelageEditor() {
     const searchRoot = slideContent || wrapper;
     const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
     
-    // First, aggressively clear ALL backgrounds from ALL blocks (unless they have active highlights)
-    blocks.forEach((block, idx) => {
-      const hasSemantic = block.hasAttribute('data-semantic-highlight');
-      const hasSaved = block.hasAttribute('data-saved-selection');
-      
-      if (!hasSemantic && !hasSaved) {
-        // Remove all possible background color sources
-        block.classList.remove('bg-yellow-200', 'semantic-highlight');
-        block.removeAttribute('data-semantic-highlight');
-        block.removeAttribute('data-saved-selection');
-        block.style.removeProperty('background-color');
-        block.style.removeProperty('background');
-        if (block.style.backgroundColor) {
-          block.style.backgroundColor = '';
-        }
-        if (block.style.background) {
-          block.style.background = '';
-        }
-      }
-    });
-    
-    // Remove all existing semantic highlights (but preserve saved-selection)
+    // CRITICAL: Always clear ALL semantic highlights first, then reapply based on semanticHighlightedLines
+    // This ensures removed selections properly clear their highlights
     let clearedCount = 0;
     blocks.forEach((block, idx) => {
       const hadHighlight = block.hasAttribute('data-semantic-highlight');
       const hasSavedSelection = block.hasAttribute('data-saved-selection');
       
+      // Remove semantic highlight attributes and classes
       block.classList.remove('bg-yellow-200', 'semantic-highlight');
       block.removeAttribute('data-semantic-highlight');
       
@@ -5644,6 +5912,130 @@ function MelageEditor() {
     }, 0);
   }, [markdown]);
 
+  // saved-selectionをクリアする関数
+  const clearSavedSelection = useCallback(() => {
+    savedSelectionRangeRef.current = null;
+    try {
+      const wrapper = slideEditableRef.current as HTMLElement | null;
+      if (wrapper) {
+        const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+        const searchRoot = slideContent || wrapper;
+        const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+        blocks.forEach(b => {
+          if (b.hasAttribute('data-saved-selection')) {
+            b.removeAttribute('data-saved-selection');
+            // restore semantic highlight if present, otherwise clear
+            if (b.getAttribute('data-semantic-highlight') === 'true') {
+              b.style.setProperty('background-color', '#fef08a', 'important');
+            } else {
+              b.style.removeProperty('background-color');
+            }
+          }
+        });
+      }
+    } catch (e) {
+      console.error('[clearSavedSelection] Error:', e);
+    }
+  }, []);
+
+  // slide-content右クリックハンドラー（複数行選択対応）
+  const handleSlideContentContextMenu = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const wrapper = slideEditableRef.current as HTMLElement | null;
+    if (!wrapper) return;
+
+    const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+    const searchRoot = slideContent || wrapper;
+    const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+
+    let startBlockIdx = -1;
+    let endBlockIdx = -1;
+    let globalLineIndices: number[] = [];
+
+    // 保存された選択範囲があればそれを使用
+    if (savedSelectionRangeRef.current) {
+      startBlockIdx = savedSelectionRangeRef.current.startBlockIdx;
+      endBlockIdx = savedSelectionRangeRef.current.endBlockIdx;
+    } else if (lastHoveredEl.current) {
+      // 単一行（ホバー中の要素）
+      const blockIdx = blocks.indexOf(lastHoveredEl.current);
+      if (blockIdx === -1) return;
+      startBlockIdx = blockIdx;
+      endBlockIdx = blockIdx;
+    } else {
+      return;
+    }
+
+    // 各ブロックに対応するMarkdown行を取得
+    const slideContentText = slides[currentSlideIndex]?.content || '';
+    const lines = slideContentText.split('\n');
+    const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
+
+    for (let blockIdx = startBlockIdx; blockIdx <= endBlockIdx; blockIdx++) {
+      const block = blocks[blockIdx];
+      if (!block) continue;
+
+      const elementText = (block.textContent || '').trim();
+      if (!elementText || elementText.length === 0) continue;
+
+      // テキストに対応するMarkdown行を探す
+      const pos = findTextPosition(lines, elementText);
+      let targetLineInSlide = -1;
+      if (pos !== -1) {
+        targetLineInSlide = pos;
+      } else {
+        // 部分一致で探す
+        const snippet = elementText.substring(0, 20);
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].includes(snippet)) {
+            targetLineInSlide = i;
+            break;
+          }
+        }
+      }
+
+      if (targetLineInSlide !== -1) {
+        // globalLineIdxは1-basedにする（semantic rowsのlineRangesは1-based）
+        const globalLineIdx = slideStartLine + targetLineInSlide + 1;
+        globalLineIndices.push(globalLineIdx);
+      }
+    }
+
+    if (globalLineIndices.length === 0) return;
+
+    // これらの行を含むsemantic rowsを検索（globalIndexベース）
+    const matchingRows: number[] = [];
+    let globalRowCounter = 0;
+    Object.keys(semanticData).forEach((key) => {
+      const slideIdx = parseInt(key, 10);
+      const slideData = semanticData[slideIdx] || [];
+      slideData.forEach((row: any) => {
+        if (row && row.lineRanges) {
+          for (const range of row.lineRanges) {
+            // いずれかの選択行が範囲内に含まれているか
+            if (globalLineIndices.some(lineIdx => lineIdx >= range.start && lineIdx <= range.end)) {
+              matchingRows.push(globalRowCounter);
+              break;
+            }
+          }
+        }
+        globalRowCounter++;
+      });
+    });
+
+    // 対応行を強調（メニューは表示しない）
+    setSlideContentContextMenu({
+      x: event.clientX,
+      y: event.clientY,
+      startBlockIdx,
+      endBlockIdx,
+      globalLineIndices // 複数行の場合は配列
+    });
+    setHighlightedSemanticRows(matchingRows);
+  };
+
   const handleSlideMouseOver = (event) => {
     const rawTarget = event.target as HTMLElement | null;
     if (!rawTarget) return;
@@ -6314,6 +6706,7 @@ function MelageEditor() {
                   }}
                   onMouseOver={handleSlideMouseOver}
                   onMouseOut={handleSlideMouseOut}
+                  onContextMenu={handleSlideContentContextMenu}
                   onDragOver={handleSlideDragOver}
                   onDrop={handleSlideDrop}
                 >
@@ -6565,7 +6958,7 @@ function MelageEditor() {
                 }`}
                 onClick={() => setActiveTab('markdown')}
               >
-                マークダウンエディタ
+                                マークダウンエディタ
               </button>
               <button
                 className={`px-4 py-2 text-sm font-medium transition-colors ${
@@ -6576,6 +6969,16 @@ function MelageEditor() {
                 onClick={() => setActiveTab('ontology')}
               >
                 オントロジービューワー
+              </button>
+              <button
+                className={`px-4 py-2 text-sm font-medium transition-colors ${
+                  activeTab === 'metacognition'
+                    ? 'bg-white border-t border-l border-r border-gray-300 -mb-px'
+                    : 'bg-gray-100 border-b border-gray-300 hover:bg-gray-200'
+                }`}
+                onClick={() => setActiveTab('metacognition')}
+              >
+                メタ認知知識
               </button>
               <div className="flex-1 border-b border-gray-300"></div>
             </div>
@@ -6593,7 +6996,7 @@ function MelageEditor() {
                   ]}
                   onContextMenu={handleMarkdownContextMenu}
                 />
-              ) : (
+              ) : activeTab === 'ontology' ? (
                 <div className="h-full">
                   {!ontologyData ? (
                     <OntologyXMLLoader 
@@ -6618,6 +7021,14 @@ function MelageEditor() {
                     </div>
                   )}
                 </div>
+              ) : (
+                <div className="h-full overflow-auto">
+                  <MetaCognitionPanel 
+                    highlightedIndices={highlightedMetaAreas} 
+                    onAreaClick={handleMetaAreaClick}
+                    onShowGeneralStructure={() => setShowGeneralStructure(true)}
+                  />
+                </div>
               )}
             </div>
           </div>
@@ -6626,15 +7037,6 @@ function MelageEditor() {
         <Divider orientation="vertical" onResize={handleHorizontalResize} />
         <div className="flex-1 flex flex-col min-w-0 bg-white p-0" style={{overflow: 'hidden'}}>
           <div className="meta-semantic-container flex flex-col" style={{ height: '100%', width: '100%' }}>
-            {isMetaPanelVisible && (
-              <>
-                <div style={{ flex: `0 0 ${metaPanelHeight}px`, minHeight: 0, overflow: 'auto' }}>
-                  <MetaCognitionPanel highlightedIndices={highlightedMetaAreas} onAreaClick={handleMetaAreaClick} />
-                </div>
-                <Divider orientation="horizontal" onResize={handleVerticalResize} style={{height: DIVIDER_HEIGHT, minHeight: DIVIDER_HEIGHT, maxHeight: DIVIDER_HEIGHT}} />
-              </>
-            )}
-
             <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'auto' }}>
               {/* MetaCognitionPanelの領域数を取得して渡す */}
               <UnifiedSemanticEditor
@@ -6651,6 +7053,11 @@ function MelageEditor() {
                 setHighlightedMetaAreas={setHighlightedMetaAreas}
                 setSemanticHighlightedLines={setSemanticHighlightedLines}
                 metaCognitionAreaCount={7} // MetaCognitionPanelのareas配列長と合わせる
+                highlightedSemanticRows={highlightedSemanticRows}
+                slideContentContextMenu={slideContentContextMenu}
+                setSlideContentContextMenu={setSlideContentContextMenu}
+                setHighlightedSemanticRows={setHighlightedSemanticRows}
+                clearSavedSelection={clearSavedSelection}
               />
             </div>
           </div>
@@ -6690,6 +7097,133 @@ function MelageEditor() {
         />
       )}
       
+      {/* slide-content右クリック時はメニュー表示せず、強調表示のみ */}
+      {/* slideContentContextMenu && (
+        <SlideContentContextMenu
+          x={slideContentContextMenu.x}
+          y={slideContentContextMenu.y}
+          onClose={() => {
+            setSlideContentContextMenu(null);
+            setHighlightedSemanticRows([]);
+          }}
+          onAssociate={() => {
+            // 「選択」チェックが付いている行に対応付けを追加
+            if (!slideContentContextMenu) return;
+            const { globalLineIdx } = slideContentContextMenu;
+            
+            // selectedSemanticRowsにチェックが付いている行を取得
+            if (!selectedSemanticRows || selectedSemanticRows.length === 0) {
+              alert('「選択」にチェックを入れた行がありません');
+              return;
+            }
+
+            // 各選択された行のlineRangesに新しい範囲を追加
+            const updatedSemanticData = { ...semanticData };
+            selectedSemanticRows.forEach((rowIdx: number) => {
+              // rowIdxから元のslideIndexとlocalIndexを取得
+              let targetSlideIndex = -1;
+              let targetLocalIndex = -1;
+              let rowCounter = 0;
+              Object.keys(semanticData).forEach((key) => {
+                const slideIdx = parseInt(key, 10);
+                const slideData = semanticData[slideIdx] || [];
+                slideData.forEach((row: any, localIdx: number) => {
+                  if (rowCounter === rowIdx) {
+                    targetSlideIndex = slideIdx;
+                    targetLocalIndex = localIdx;
+                  }
+                  rowCounter++;
+                });
+              });
+
+              if (targetSlideIndex === -1 || targetLocalIndex === -1) return;
+
+              const row = updatedSemanticData[targetSlideIndex][targetLocalIndex];
+              if (!row) return;
+
+              // lineRangesに新しい範囲を追加（1行のみ）
+              if (!Array.isArray(row.lineRanges)) {
+                row.lineRanges = [];
+              }
+              row.lineRanges.push({ start: globalLineIdx, end: globalLineIdx });
+              
+              // visibilityをexplicitに変更
+              row.visibility = 'explicit';
+
+              updatedSemanticData[targetSlideIndex][targetLocalIndex] = row;
+            });
+
+            // 更新を反映
+            Object.keys(updatedSemanticData).forEach((key) => {
+              const slideIdx = parseInt(key, 10);
+              handleSemanticChange(slideIdx, updatedSemanticData[slideIdx]);
+            });
+
+            // メニューを閉じる
+            setSlideContentContextMenu(null);
+            setHighlightedSemanticRows([]);
+          }}
+        />
+      ) */}
+
+      {/* 一般構造表示パネル */}
+      {showGeneralStructure && (
+        <div 
+          className="fixed bg-blue-50 border-2 border-blue-400 rounded-lg shadow-2xl p-6 z-50"
+          style={{
+            top: generalStructurePos.y || '50%',
+            left: generalStructurePos.x || '50%',
+            transform: generalStructurePos.x ? 'none' : 'translate(-50%, -50%)',
+            maxWidth: '500px',
+            cursor: isDraggingGeneral ? 'grabbing' : 'grab'
+          }}
+          onMouseDown={(e) => {
+            if ((e.target as HTMLElement).tagName !== 'BUTTON') {
+              setIsDraggingGeneral(true);
+              const rect = e.currentTarget.getBoundingClientRect();
+              setDragOffset({
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+              });
+            }
+          }}
+          onMouseMove={(e) => {
+            if (isDraggingGeneral) {
+              setGeneralStructurePos({
+                x: e.clientX - dragOffset.x,
+                y: e.clientY - dragOffset.y
+              });
+            }
+          }}
+          onMouseUp={() => setIsDraggingGeneral(false)}
+          onMouseLeave={() => setIsDraggingGeneral(false)}
+        >
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-bold text-blue-800">一般構造</h2>
+            <button
+              onClick={() => setShowGeneralStructure(false)}
+              className="text-blue-600 hover:text-blue-800 text-2xl font-bold leading-none"
+            >
+              ×
+            </button>
+          </div>
+          <div className="space-y-3 text-gray-800 text-sm">
+            <div className="flex bg-white p-2 rounded">
+              <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">①</span>
+              <span>（目的）：何を読み取るべきか</span>
+            </div>
+            <div className="flex bg-white p-2 rounded">
+              <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">②</span>
+              <span>（手段）：何を考えることで①を達成することにつながるか</span>
+            </div>
+            <div className="flex bg-white p-2 rounded">
+              <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">③</span>
+              <span>（目的に対する手段の合理性）：①を読み取るために②を考えることが有効な理由は何か</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       <StatusBar 
         slideCount={slides.length}
         currentSlide={currentSlideIndex + 1}
