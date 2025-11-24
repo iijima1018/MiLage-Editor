@@ -215,7 +215,7 @@ const parseMarkdown = (markdown: any) => {
 
 // Convert HTML (from contentEditable) back into Markdown-ish text.
 const htmlToMarkdown = (html: string) => {
-  console.log('DEBUG input HTML:', html);
+  // console.log('DEBUG input HTML:', html);
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html').body.firstElementChild as HTMLElement;
@@ -437,7 +437,7 @@ const htmlToMarkdown = (html: string) => {
       return true;
     })
     .map(convertNode);
-  console.log('DEBUG parts:', parts);
+  // console.log('DEBUG parts:', parts);
   // Filter out pure whitespace parts that come from HTML formatting (not from slide-blank)
   // Keep only: non-empty parts OR empty strings that represent actual blank lines
   const filtered = parts.filter((p, idx) => {
@@ -463,7 +463,7 @@ const htmlToMarkdown = (html: string) => {
       normalized.push(cur);
     }
   }
-  console.log('DEBUG normalized:', normalized);
+  // console.log('DEBUG normalized:', normalized);
   // Build final markdown parts without auto-inserting blanks around lists.
   const mdParts: string[] = [];
   for (let i = 0; i < normalized.length; i++) {
@@ -474,7 +474,7 @@ const htmlToMarkdown = (html: string) => {
       mdParts.push(cur);
     }
   }
-  console.log('DEBUG mdParts:', mdParts);
+  // console.log('DEBUG mdParts:', mdParts);
 
   const md = mdParts.join('\n');
   // Do not trim here; preserve leading/trailing blank lines to keep round-trip spacing stable
@@ -707,6 +707,13 @@ const ColumnResizer = ({ columnKey, columnWidths, onResize }: any) => {
   );
 };
 
+// ==================== 型定義 ====================
+interface LineRange { start: number; end: number }
+interface SemanticRow {
+  lineRanges: LineRange[];
+  [key: string]: any;
+}
+
 // ==================== 統合セマンティクスエディタコンポーネント ====================
 const UnifiedSemanticEditor = ({ 
   slides, 
@@ -746,16 +753,16 @@ const UnifiedSemanticEditor = ({
     }
     // もし setSemanticHighlightedLines が渡されていれば、この行に対応するハイライト行を削除する
     try {
-      if (typeof setSemanticHighlightedLines === 'function') {
-        const startLineNum = row.startLine ? parseInt(row.startLine) : null;
-        const endLineNum = row.endLine ? parseInt(row.endLine) : startLineNum;
-        if (startLineNum !== null && !isNaN(startLineNum) && endLineNum !== null && !isNaN(endLineNum)) {
-          const indicesToRemove: number[] = [];
-          for (let ln = Math.min(startLineNum, endLineNum); ln <= Math.max(startLineNum, endLineNum); ln++) {
-            indicesToRemove.push(ln - 1);
+      if (typeof setSemanticHighlightedLines === 'function' && Array.isArray(row.lineRanges)) {
+        let indicesToRemove: number[] = [];
+        row.lineRanges.forEach(rg => {
+          if (typeof rg.start === 'number' && typeof rg.end === 'number') {
+            for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+              indicesToRemove.push(ln - 1);
+            }
           }
-          setSemanticHighlightedLines((prev: number[]) => (prev || []).filter(i => !indicesToRemove.includes(i)));
-        }
+        });
+        setSemanticHighlightedLines((prev: number[]) => (prev || []).filter(i => !indicesToRemove.includes(i)));
       }
     } catch (e) {
       // ignore
@@ -893,14 +900,18 @@ const UnifiedSemanticEditor = ({
     const slideContent = slides[slideIndex]?.content || '';
     const lines = slideContent.split('\n');
     const slideStartLine = calculateSlideStartLine(slideIndex, markdown);
-    const relativeStartLine = row.startLine - slideStartLine - 1;
-    const relativeEndLine = row.endLine - slideStartLine - 1;
-    
-    if (relativeStartLine >= 0 && relativeEndLine < lines.length) {
-      const textContent = lines.slice(relativeStartLine, relativeEndLine + 1).join('\n');
-      return { ...row, textContent, lastKnownPosition: row.startLine };
+    let textContent = '';
+    if (Array.isArray(row.lineRanges)) {
+      textContent = row.lineRanges.map(rg => {
+        const relStart = rg.start - slideStartLine - 1;
+        const relEnd = rg.end - slideStartLine - 1;
+        if (relStart >= 0 && relEnd < lines.length) {
+          return lines.slice(relStart, relEnd + 1).join('\n');
+        }
+        return '';
+      }).filter(Boolean).join('\n---\n'); // 範囲ごとに区切りを入れる例
     }
-    return row;
+    return { ...row, textContent, lastKnownPosition: Array.isArray(row.lineRanges) && row.lineRanges[0] ? row.lineRanges[0].start : undefined };
   }, [slides, markdown]);
 
   // selectedSemanticRows が変化したら、対応する markdown の行インデックス集合を再計算して渡す
@@ -915,11 +926,14 @@ const UnifiedSemanticEditor = ({
       selectedSemanticRows.forEach((globalIdx: number) => {
         const r = allSemanticData[globalIdx];
         if (!r) return;
-        const s = r.startLine ? parseInt(r.startLine) : null;
-        const e = r.endLine ? parseInt(r.endLine) : s;
-        if (s === null || isNaN(s) || e === null || isNaN(e)) return;
-        for (let ln = Math.min(s, e); ln <= Math.max(s, e); ln++) {
-          indicesSet.add(ln - 1);
+        if (Array.isArray(r.lineRanges)) {
+          r.lineRanges.forEach(rg => {
+            if (typeof rg.start === 'number' && typeof rg.end === 'number') {
+              for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+                indicesSet.add(ln - 1);
+              }
+            }
+          });
         }
       });
       setSemanticHighlightedLines(Array.from(indicesSet));
@@ -932,7 +946,7 @@ const UnifiedSemanticEditor = ({
     const row = allSemanticData[globalIndex];
     if (!row) return;
     
-    console.log('[UnifiedSemanticEditor] startEditing called, field:', field, 'globalIndex:', globalIndex);
+    // console.log('[UnifiedSemanticEditor] startEditing called, field:', field, 'globalIndex:', globalIndex);
     setEditingCell({ 
       globalIndex, 
       field, 
@@ -944,7 +958,7 @@ const UnifiedSemanticEditor = ({
   }, [allSemanticData]);
 
   const finishEditing = useCallback(() => {
-    console.log('[UnifiedSemanticEditor] finishEditing called, editingCell:', editingCell);
+    // console.log('[UnifiedSemanticEditor] finishEditing called, editingCell:', editingCell);
     if (!editingCell) return;
     
     const { slideIndex, localIndex, field, originalSlideIndex } = editingCell;
@@ -954,9 +968,12 @@ const UnifiedSemanticEditor = ({
       ...currentSlideData[localIndex],
       [field]: tempValue
     };
-
+    // startLine/endLine編集時はlineRanges[0]を書き換える（暫定）
     if (field === 'startLine' || field === 'endLine') {
-      updatedRow[field] = parseInt(tempValue) || updatedRow[field];
+      let lr = Array.isArray(updatedRow.lineRanges) && updatedRow.lineRanges.length > 0 ? updatedRow.lineRanges[0] : { start: 0, end: 0 };
+      if (field === 'startLine') lr.start = parseInt(tempValue) || lr.start;
+      if (field === 'endLine') lr.end = parseInt(tempValue) || lr.end;
+      updatedRow.lineRanges = [lr];
     }
 
     const newSlideData = [...currentSlideData];
@@ -985,14 +1002,15 @@ const UnifiedSemanticEditor = ({
         predicate: '',
         object: '',
         metacognition: '',
-        visibility: 'explicit',
+        // Default to implicit (暗黙的). Will be set to 'explicit' when associated via drag-drop.
+        visibility: 'implicit',
         startLine: slideStartLine + 1,
         endLine: slideStartLine + 1,
         textContent: '',
         lastKnownPosition: slideStartLine + 1
       };
       const currentSlideData = semanticData[slideIndex] || [];
-      console.log('currentSlideData:', currentSlideData);
+      // console.log('currentSlideData:', currentSlideData);
       onSemanticChange(slideIndex, [...currentSlideData, newRow]);
     } catch (e) {
       const err = e as any;
@@ -1005,9 +1023,56 @@ const UnifiedSemanticEditor = ({
   const renderCell = useCallback((globalIndex: any, field: any, value: any, row: any) => {
     const isEditing = editingCell?.globalIndex === globalIndex && editingCell?.field === field;
     if (isEditing) {
-      // 全ての編集セルで高さ・line-heightを完全統一
       const unifiedHeight = '24px';
       const unifiedLineHeight = '16px';
+      if (field === 'startLine' || field === 'endLine') {
+        // lineRangesリスト編集UI
+        const lrList = Array.isArray(row.lineRanges) ? row.lineRanges : [];
+        const handleRangeChange = (idx: number, key: 'start'|'end', val: string) => {
+          const newRanges = lrList.map((r, i) => i === idx ? { ...r, [key]: parseInt(val) || 0 } : r);
+          const updatedRow = { ...row, lineRanges: newRanges };
+          if (typeof onSemanticChange === 'function') {
+            onSemanticChange(row.originalSlideIndex, [updatedRow], row.localIndex);
+          }
+        };
+        const handleAddRange = () => {
+          const newRanges = [...lrList, { start: 1, end: 1 }];
+          const updatedRow = { ...row, lineRanges: newRanges };
+          if (typeof onSemanticChange === 'function') {
+            onSemanticChange(row.originalSlideIndex, [updatedRow], row.localIndex);
+          }
+        };
+        const handleRemoveRange = (idx: number) => {
+          const newRanges = lrList.filter((_, i) => i !== idx);
+          const updatedRow = { ...row, lineRanges: newRanges };
+          if (typeof onSemanticChange === 'function') {
+            onSemanticChange(row.originalSlideIndex, [updatedRow], row.localIndex);
+          }
+        };
+        return (
+          <div style={{ minWidth: 120 }}>
+            {lrList.map((rg, idx) => (
+              <div key={idx} style={{ display: 'flex', alignItems: 'center', marginBottom: 2 }}>
+                <input
+                  type="number"
+                  value={rg.start}
+                  onChange={e => handleRangeChange(idx, 'start', e.target.value)}
+                  style={{ width: 50, marginRight: 4 }}
+                />
+                〜
+                <input
+                  type="number"
+                  value={rg.end}
+                  onChange={e => handleRangeChange(idx, 'end', e.target.value)}
+                  style={{ width: 50, marginLeft: 4, marginRight: 4 }}
+                />
+                <button onClick={() => handleRemoveRange(idx)} style={{ color: 'red', marginLeft: 2 }}>×</button>
+              </div>
+            ))}
+            <button onClick={handleAddRange} style={{ fontSize: 12, marginTop: 2 }}>＋範囲追加</button>
+          </div>
+        );
+      }
       if (field === 'metacognition') {
         const areaCount = metaCognitionAreaCount;
         const handleBlur = () => {
@@ -1050,7 +1115,7 @@ const UnifiedSemanticEditor = ({
             value={tempValue}
             onChange={handleChange}
             onBlur={handleBlur}
-              onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); handleBlur(); } }}
+            onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); handleBlur(); } }}
             autoFocus
             className="border border-gray-300 rounded px-1 py-0.5 bg-white text-sm"
             style={{ fontSize: '12px', minWidth: 0, height: unifiedHeight, lineHeight: unifiedLineHeight, width: '100%', boxSizing: 'border-box' }}
@@ -1060,7 +1125,6 @@ const UnifiedSemanticEditor = ({
           </select>
         );
       }
-      // スライド番号もinputで編集できるように
       if (field === 'slide') {
         const handleBlur = () => finishEditing();
         const handleKeyDown = (e) => {
@@ -1079,31 +1143,22 @@ const UnifiedSemanticEditor = ({
           />
         );
       }
-      // どのフィールドでもinputは同じ高さ（ただし 主語/述語/目的語 は複数行対応のtextarea）
       const handleBlur = (e: React.FocusEvent) => {
-        // relatedTarget で blur の原因となった要素を確認
         const relatedTarget = e.relatedTarget as HTMLElement;
-        
-        // vis-network の要素をクリックした場合は編集を終了しない（ノードのラベルをコピー中）
         if (relatedTarget && (
           relatedTarget.classList.contains('vis-network') ||
           relatedTarget.closest('.vis-network') ||
           relatedTarget.closest('.network-visualization')
         )) {
-          // ネットワーク要素をクリックしたので編集は継続
-          // フォーカスを元のinput/textareaに戻す
           const currentTarget = e.currentTarget as HTMLElement;
           setTimeout(() => {
             currentTarget?.focus();
           }, 0);
           return;
         }
-        
-        // それ以外の場合は編集を終了
         finishEditing();
       };
       const handleKeyDown = (e) => {
-        // textarea 以外では Enter で編集完了
         if (e.key === 'Enter' && field !== 'subject' && field !== 'predicate' && field !== 'object') {
           e.preventDefault();
           finishEditing();
@@ -1123,7 +1178,6 @@ const UnifiedSemanticEditor = ({
             rows={1}
             ref={(el) => {
               if (!el) return;
-              // 初期表示時に高さを内容に合わせる
               el.style.height = 'auto';
               el.style.height = `${el.scrollHeight}px`;
             }}
@@ -1158,9 +1212,26 @@ const UnifiedSemanticEditor = ({
     switch (field) {
       case 'startLine':
       case 'endLine':
-        return (
-          <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
-        );
+        // lineRangesリストを「10〜12, 20〜22」形式で表示（幅超過時は省略）
+        if (Array.isArray(row.lineRanges)) {
+          const displayText = row.lineRanges.map(rg => `${rg.start}〜${rg.end}`).join(', ');
+          return (
+            <div
+              className={commonClasses}
+              style={{
+                ...commonStyle,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+              title={displayText}
+              onClick={() => startEditing(globalIndex, field)}
+            >
+              {displayText}
+            </div>
+          );
+        }
+        return <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)} />;
       case 'subject':
       case 'predicate':
       case 'object':
@@ -1240,7 +1311,7 @@ const UnifiedSemanticEditor = ({
   const getRowBgColor = useCallback((row: any, globalIndex: any, isSelected: any, isHovered: any) => {
     if (isSelected) return styles.semantic.selected;
     if (isHovered) return styles.semantic.hovered;
-    const visibility = row.visibility || 'explicit';
+    const visibility = row.visibility || 'implicit';
     return visibility === 'implicit' ? styles.semantic.implicit : styles.semantic.explicit;
   }, []);
 
@@ -1302,15 +1373,24 @@ const UnifiedSemanticEditor = ({
                       checked={isSelected}
                       onClick={(e) => { e.stopPropagation(); }}
                       onChange={() => {
-                        // compute absolute line indices (zero-based) for this row if possible
-                        const startLineNum = row.startLine ? parseInt(row.startLine) : null;
-                        const endLineNum = row.endLine ? parseInt(row.endLine) : startLineNum;
+                        // compute absolute line indices (zero-based) for this row from lineRanges
                         const indices: number[] = [];
-                        if (startLineNum !== null && !isNaN(startLineNum) && endLineNum !== null && !isNaN(endLineNum)) {
-                          for (let ln = Math.min(startLineNum, endLineNum); ln <= Math.max(startLineNum, endLineNum); ln++) {
-                            indices.push(ln - 1); // convert 1-based -> 0-based
-                          }
+                        if (Array.isArray(row.lineRanges)) {
+                          try {
+                            console.log('[checkbox] row.lineRanges=', row.lineRanges);
+                          } catch {}
+                          row.lineRanges.forEach(rg => {
+                            if (typeof rg.start === 'number' && typeof rg.end === 'number') {
+                              for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+                                indices.push(ln - 1); // convert 1-based -> 0-based
+                              }
+                            }
+                          });
                         }
+                        
+                        try {
+                          console.log('[checkbox] computed indices (0-based)=', indices);
+                        } catch {}
 
                         if (isSelected) {
                           // currently selected -> unselect
@@ -1383,7 +1463,7 @@ const UnifiedSemanticEditor = ({
                 <button
                   type="button"
                   onClick={(e) => {
-                    console.log('[UnifiedSemanticEditor] 行を追加 button clicked', e.target);
+                    // console.log('[UnifiedSemanticEditor] 行を追加 button clicked', e.target);
                     addRow(currentSlideIndex);
                   }}
                   className="flex items-center justify-center w-full py-1 text-blue-600 hover:text-blue-800 font-medium"
@@ -2796,6 +2876,9 @@ function MelageEditor() {
   const indentTargetRef = useRef<HTMLElement | null>(null);
   const [rulerLeftOffset, setRulerLeftOffset] = useState<number>(0);
   const slideContainerRef = useRef<HTMLDivElement | null>(null);
+  
+  // slide-content上の選択範囲を保存（semantic rowのドラッグ時に使用）
+  const savedSelectionRangeRef = useRef<{ startBlockIdx: number; endBlockIdx: number } | null>(null);
 
   // Initialize / keep slides in sync with markdown. Avoid clobbering while user edits the slide
   // directly because the editable div effect below checks document.activeElement.
@@ -2807,6 +2890,48 @@ function MelageEditor() {
       // ignore parse errors
     }
   }, [markdown]);
+
+  // Clean up any stale highlight attributes on mount and slide changes
+  useEffect(() => {
+    const wrapper = slideEditableRef.current as HTMLElement | null;
+    if (!wrapper) return;
+    
+    const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+    const searchRoot = slideContent || wrapper;
+    const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+    
+    console.log(`[cleanup] Found ${blocks.length} blocks on slide ${currentSlideIndex}`);
+    
+    // Clear any stale attributes/styles that shouldn't persist
+    blocks.forEach((block, idx) => {
+      // Don't clear if this block has active semantic or saved-selection highlights
+      const hasSemantic = block.hasAttribute('data-semantic-highlight');
+      const hasSaved = block.hasAttribute('data-saved-selection');
+      const currentBg = block.style.backgroundColor;
+      const computedBg = window.getComputedStyle(block).backgroundColor;
+      
+      if (idx === 0) {
+        console.log(`[cleanup] Block[0] DETAILED: semantic=${hasSemantic}, saved=${hasSaved}, inline-bg="${currentBg}", computed-bg="${computedBg}", classes="${block.className}"`);
+        console.log(`[cleanup] Block[0] element:`, block);
+        console.log(`[cleanup] Block[0] all inline styles:`, block.getAttribute('style'));
+        
+        // Check all CSS properties
+        const computed = window.getComputedStyle(block);
+        console.log(`[cleanup] Block[0] computed background:`, computed.background);
+        console.log(`[cleanup] Block[0] computed backgroundColor:`, computed.backgroundColor);
+      }
+      
+      if (!hasSemantic && !hasSaved) {
+        block.removeAttribute('data-semantic-highlight');
+        block.removeAttribute('data-saved-selection');
+        if (currentBg && currentBg !== '') {
+          console.log(`[cleanup] Clearing background from block[${idx}]`);
+          block.style.removeProperty('background-color');
+          block.style.backgroundColor = '';
+        }
+      }
+    });
+  }, [currentSlideIndex]);
 
   // Update slide scale based on container size
   useEffect(() => {
@@ -2937,6 +3062,155 @@ function MelageEditor() {
       } catch (err) {}
     };
   }, []);
+
+  // Apply semantic highlighting to slide-content blocks
+  useEffect(() => {
+    const wrapper = slideEditableRef.current as HTMLElement | null;
+    if (!wrapper) return;
+    
+    const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+    const searchRoot = slideContent || wrapper;
+    const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+    
+    // First, aggressively clear ALL backgrounds from ALL blocks (unless they have active highlights)
+    blocks.forEach((block, idx) => {
+      const hasSemantic = block.hasAttribute('data-semantic-highlight');
+      const hasSaved = block.hasAttribute('data-saved-selection');
+      
+      if (!hasSemantic && !hasSaved) {
+        // Remove all possible background color sources
+        block.classList.remove('bg-yellow-200', 'semantic-highlight');
+        block.removeAttribute('data-semantic-highlight');
+        block.removeAttribute('data-saved-selection');
+        block.style.removeProperty('background-color');
+        block.style.removeProperty('background');
+        if (block.style.backgroundColor) {
+          block.style.backgroundColor = '';
+        }
+        if (block.style.background) {
+          block.style.background = '';
+        }
+      }
+    });
+    
+    // Remove all existing semantic highlights (but preserve saved-selection)
+    let clearedCount = 0;
+    blocks.forEach((block, idx) => {
+      const hadHighlight = block.hasAttribute('data-semantic-highlight');
+      const hasSavedSelection = block.hasAttribute('data-saved-selection');
+      
+      block.classList.remove('bg-yellow-200', 'semantic-highlight');
+      block.removeAttribute('data-semantic-highlight');
+      
+      // Only clear background if it's not a saved selection
+      if (!hasSavedSelection) {
+        block.style.removeProperty('background-color');
+        if (block.style.backgroundColor) {
+          block.style.backgroundColor = '';
+        }
+      }
+      
+      if (hadHighlight) {
+        clearedCount++;
+        try {
+          console.log(`[slide-content highlight] Cleared block[${idx}]: ${block.tagName} "${block.textContent?.substring(0, 20)}"`);
+        } catch {}
+      }
+    });
+    
+    try {
+      console.log(`[slide-content highlight] Cleared ${clearedCount} blocks, total blocks=${blocks.length}`);
+    } catch {}
+    
+    if (!semanticHighlightedLines || semanticHighlightedLines.length === 0) return;
+    
+    // Calculate which blocks to highlight based on global line numbers
+    const slideStartGlobal = calculateSlideStartLine(currentSlideIndex, markdown);
+    
+    try {
+      console.log('[slide-content highlight] slideStartGlobal=', slideStartGlobal, 'semanticHighlightedLines=', semanticHighlightedLines, 'blocks.length=', blocks.length);
+      console.log('[slide-content highlight] All blocks:', blocks.map((b, i) => `[${i}]="${b.textContent?.substring(0, 15)}"`).join(', '));
+      
+      // マークダウンの対応する行を表示
+      const slideMarkdowns = markdown.split('---');
+      const currentSlideMarkdown = slideMarkdowns[currentSlideIndex] || '';
+      const markdownLines = currentSlideMarkdown.split('\n');
+      console.log('[slide-content highlight] Markdown lines:', markdownLines.map((line, i) => `[${i}]="${line.substring(0, 15)}"`).join(', '));
+    } catch {}
+    
+    semanticHighlightedLines.forEach(globalLineIdx => {
+      // globalLineIdx is 0-based global line number
+      const globalLine = globalLineIdx + 1; // Convert to 1-based
+      
+      // Calculate block index within current slide
+      const blockIdx = globalLine - slideStartGlobal - 1;
+      
+      try {
+        console.log(`[slide-content highlight] globalLineIdx=${globalLineIdx} -> globalLine=${globalLine} -> blockIdx=${blockIdx} (block exists: ${blockIdx >= 0 && blockIdx < blocks.length})`);
+      } catch {}
+      
+      if (blockIdx >= 0 && blockIdx < blocks.length) {
+        blocks[blockIdx].classList.add('semantic-highlight');
+        // より強力にスタイルを適用（!importantでも上書きされる場合の対策）
+        blocks[blockIdx].style.setProperty('background-color', '#fef08a', 'important');
+        blocks[blockIdx].setAttribute('data-semantic-highlight', 'true');
+        try {
+          console.log(`  -> Highlighted block[${blockIdx}]: ${blocks[blockIdx].tagName} "${blocks[blockIdx].textContent?.substring(0, 30)}"`);
+        } catch {}
+      } else {
+        try {
+          console.warn(`  -> Block index out of range: blockIdx=${blockIdx}, blocks.length=${blocks.length}`);
+        } catch {}
+      }
+    });
+  }, [semanticHighlightedLines, currentSlideIndex, markdown, slideEditableRef]);
+
+  // Re-apply saved-selection visuals when slide changes (so they persist across rerenders)
+  useEffect(() => {
+    try {
+      const sel = savedSelectionRangeRef.current;
+      const wrapper = slideEditableRef.current as HTMLElement | null;
+      if (!wrapper) return;
+      
+      const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+      const searchRoot = slideContent || wrapper;
+      const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+      
+      if (!sel) {
+        // Clear all saved-selection attributes if there's no saved selection
+        blocks.forEach((b, idx) => {
+          if (b.hasAttribute('data-saved-selection')) {
+            console.log(`[saved-selection cleanup] Removing from block[${idx}]`);
+            b.removeAttribute('data-saved-selection');
+            // Restore semantic highlight if present, otherwise clear
+            if (b.getAttribute('data-semantic-highlight') === 'true') {
+              b.style.setProperty('background-color', '#fef08a', 'important');
+            } else {
+              b.style.removeProperty('background-color');
+            }
+          }
+        });
+        return;
+      }
+      
+      console.log(`[saved-selection] Applying to blocks ${sel.startBlockIdx}-${sel.endBlockIdx}`);
+      blocks.forEach((b, i) => {
+        if (i >= sel.startBlockIdx && i <= sel.endBlockIdx) {
+          b.setAttribute('data-saved-selection', 'true');
+          b.style.setProperty('background-color', 'rgba(59,130,246,0.18)', 'important');
+        } else {
+          if (b.hasAttribute('data-saved-selection')) {
+            b.removeAttribute('data-saved-selection');
+            if (b.getAttribute('data-semantic-highlight') === 'true') {
+              b.style.setProperty('background-color', '#fef08a', 'important');
+            } else {
+              b.style.removeProperty('background-color');
+            }
+          }
+        }
+      });
+    } catch (e) {}
+  }, [currentSlideIndex, slides]);
 
   // Apply selected color to current selection inside slideEditable
   const applyColorToSelection = useCallback((color: string) => {
@@ -3281,16 +3555,16 @@ function MelageEditor() {
       // start with relative highlightedLines (already relative to current slide)
       const relativeSet = new Set<number>((highlightedLines || []).map((n: number) => Number(n)).filter((n: any) => !isNaN(n)));
 
-      // add semanticHighlightedLines that fall into this slide
-      // semanticHighlightedLines contains 0-based absolute line indices
-      (semanticHighlightedLines || []).forEach((absIdx: number) => {
-        const idx = Number(absIdx);
-        if (isNaN(idx)) return;
-        // convert to relative index within current slide
-        if (idx >= slideStart && idx < slideStart + lines.length) {
-          relativeSet.add(idx - slideStart);
-        }
-      });
+      // DON'T add semanticHighlightedLines here - they are handled by a separate useEffect
+      // that applies stronger highlighting with data-semantic-highlight attribute
+      // (semanticHighlightedLines || []).forEach((absIdx: number) => {
+      //   const idx = Number(absIdx);
+      //   if (isNaN(idx)) return;
+      //   // convert to relative index within current slide
+      //   if (idx >= slideStart && idx < slideStart + lines.length) {
+      //     relativeSet.add(idx - slideStart);
+      //   }
+      // });
 
       if (relativeSet.size === 0) return;
 
@@ -3353,7 +3627,8 @@ function MelageEditor() {
         prevHighlightedNodesRef.current = [];
       } catch (e) {}
     };
-  }, [highlightedLines, semanticHighlightedLines, currentSlideIndex, slides, markdown]);
+  }, [highlightedLines, currentSlideIndex, slides, markdown]);
+  // Note: semanticHighlightedLines removed from dependencies - handled by separate useEffect
 
   const updateSemanticDataOnMarkdownChange = useCallback((newMarkdown) => {
     const newSlides = parseMarkdown(newMarkdown);
@@ -3993,13 +4268,13 @@ function MelageEditor() {
     // 改行ブロックとして扱う要素を広げる
     const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
     
-    try {
-      console.debug('[semantic-drop] slideScale=', slideScale, 'blocks.length=', blocks.length, 'clientY=', e.clientY);
-      blocks.forEach((b, i) => {
-        const r = b.getBoundingClientRect();
-        console.debug(`  block[${i}]: tag=${b.tagName} top=${r.top} bottom=${r.bottom} text="${b.textContent?.substring(0, 20)}"`);
-      });
-    } catch {}
+    // try {
+    //   console.debug('[semantic-drop] slideScale=', slideScale, 'blocks.length=', blocks.length, 'clientY=', e.clientY);
+    //   blocks.forEach((b, i) => {
+    //     const r = b.getBoundingClientRect();
+    //     console.debug(`  block[${i}]: tag=${b.tagName} top=${r.top} bottom=${r.bottom} text="${b.textContent?.substring(0, 20)}"`);
+    //   });
+    // } catch {}
     
     if (blocks.length === 0) {
       // ブロックが無ければ先頭行として扱う
@@ -4008,34 +4283,90 @@ function MelageEditor() {
       const rowsEmpty = Array.isArray(semanticData[currentSlideIndex]) ? [...semanticData[currentSlideIndex]] : [];
       const rEmpty = rowsEmpty.find(r => r.globalIndex === info.globalIndex);
       if (!rEmpty) return;
-      rEmpty.startLine = String(globalLineEmpty);
-      rEmpty.endLine = String(globalLineEmpty);
+      rEmpty.lineRanges = [{ start: globalLineEmpty, end: globalLineEmpty }];
       rEmpty.slideIndex = currentSlideIndex;
       setSemanticData(prev => ({ ...prev, [currentSlideIndex]: rowsEmpty }));
-      try { console.debug('[semantic-drop] empty slide assigned globalLine=', globalLineEmpty); } catch {}
+      // try { console.debug('[semantic-drop] empty slide assigned globalLine=', globalLineEmpty); } catch {}
       return;
     }
-    const y = e.clientY;
-    let targetIdx = blocks.findIndex(b => {
-      const r = b.getBoundingClientRect();
-      return y >= r.top && y <= r.bottom;
-    });
-    if (targetIdx === -1) {
-      let best = 0; let bestDist = Infinity;
-      blocks.forEach((b,i) => { const r = b.getBoundingClientRect(); const mid = (r.top + r.bottom)/2; const d = Math.abs(y - mid); if (d < bestDist) { bestDist = d; best = i; } });
-      targetIdx = best;
+
+    // slide-content上で複数行選択されているかチェック（保存された選択範囲を優先）
+    let startBlockIdx = -1;
+    let endBlockIdx = -1;
+    
+    // まず保存された選択範囲を確認
+    if (savedSelectionRangeRef.current) {
+      startBlockIdx = savedSelectionRangeRef.current.startBlockIdx;
+      endBlockIdx = savedSelectionRangeRef.current.endBlockIdx;
+      // try {
+      //   console.debug('[semantic-drop] Using saved selection: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
+      // } catch {}
+    } else {
+      // 保存された選択範囲がない場合は現在の選択範囲を確認
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const startNode = range.startContainer;
+        const endNode = range.endContainer;
+        
+        // 開始・終了ノードが含まれるブロック要素を探す
+        const findBlockIndex = (node: Node): number => {
+          let current: Node | null = node;
+          while (current && current !== searchRoot) {
+            if (current instanceof HTMLElement) {
+              const idx = blocks.indexOf(current);
+              if (idx !== -1) return idx;
+            }
+            current = current.parentNode;
+          }
+          return -1;
+        };
+        
+        startBlockIdx = findBlockIndex(startNode);
+        endBlockIdx = findBlockIndex(endNode);
+        
+        if (startBlockIdx !== -1 && endBlockIdx !== -1) {
+          // 範囲が逆の場合は入れ替え
+          if (startBlockIdx > endBlockIdx) {
+            [startBlockIdx, endBlockIdx] = [endBlockIdx, startBlockIdx];
+          }
+          // try {
+          //   console.debug('[semantic-drop] Current selection detected: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
+          // } catch {}
+        } else {
+          // 選択範囲が見つからない場合はドロップ位置のみ使用
+          startBlockIdx = -1;
+          endBlockIdx = -1;
+        }
+      }
     }
     
-    try {
-      console.debug('[semantic-drop] targetIdx=', targetIdx, 'foundBlock=', blocks[targetIdx]?.tagName, 'text=', blocks[targetIdx]?.textContent?.substring(0, 30));
-    } catch {}
+    // 選択範囲がない場合はドロップ位置の1行のみ
+    if (startBlockIdx === -1 || endBlockIdx === -1) {
+      const y = e.clientY;
+      let targetIdx = blocks.findIndex(b => {
+        const r = b.getBoundingClientRect();
+        return y >= r.top && y <= r.bottom;
+      });
+      if (targetIdx === -1) {
+        let best = 0; let bestDist = Infinity;
+        blocks.forEach((b,i) => { const r = b.getBoundingClientRect(); const mid = (r.top + r.bottom)/2; const d = Math.abs(y - mid); if (d < bestDist) { bestDist = d; best = i; } });
+        targetIdx = best;
+      }
+      startBlockIdx = targetIdx;
+      endBlockIdx = targetIdx;
+    }
     
-    const lineWithinSlide = targetIdx + 1;
+    // try {
+    //   console.debug('[semantic-drop] final range: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
+    // } catch {}
+    
     const slideStartGlobal = calculateSlideStartLine(currentSlideIndex, markdown);
-    const globalLine = slideStartGlobal + lineWithinSlide - 1;
+    const globalStartLine = slideStartGlobal + startBlockIdx + 1;
+    const globalEndLine = slideStartGlobal + endBlockIdx + 1;
     
     try {
-      console.debug('[semantic-drop] lineWithinSlide=', lineWithinSlide, 'slideStartGlobal=', slideStartGlobal, '=> globalLine=', globalLine);
+      console.log('[semantic-drop] slideStartGlobal=', slideStartGlobal, 'startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx, '=> globalStartLine=', globalStartLine, 'globalEndLine=', globalEndLine);
     } catch {}
     // グローバルインデックスから元データ行を特定（全スライド走査）
     let foundSlideIdx: number | null = null;
@@ -4065,11 +4396,12 @@ function MelageEditor() {
     const row = targetRows[foundLocalIdx];
     if (!row) return;
 
-    // 行番号を数値で更新
-    const numericStart = globalLine;
-    const numericEnd = globalLine;
-    row.startLine = numericStart;
-    row.endLine = numericEnd;
+    // 行番号範囲をlineRanges配列に追加（選択範囲全体を1つの範囲として追加）
+    row.lineRanges = Array.isArray(row.lineRanges)
+      ? [...row.lineRanges, { start: globalStartLine, end: globalEndLine }]
+      : [{ start: globalStartLine, end: globalEndLine }];
+    // When a row is associated to slide content via drag-drop, mark visibility as explicit
+    try { row.visibility = 'explicit'; } catch (e) {}
     row.slideIndex = currentSlideIndex;
     // 新しいスライドへ移動する場合: 配列から削除して移動
     if (foundSlideIdx !== currentSlideIndex) {
@@ -4087,16 +4419,47 @@ function MelageEditor() {
       const slideContent = slides[currentSlideIndex]?.content || '';
       const lines = slideContent.split('\n');
       const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
-      const relIdx = numericStart - slideStartLine - 1;
-      if (relIdx >= 0 && relIdx < lines.length) {
-        row.textContent = lines[relIdx];
-        row.lastKnownPosition = numericStart;
+      const relStartIdx = globalStartLine - slideStartLine - 1;
+      const relEndIdx = globalEndLine - slideStartLine - 1;
+      if (relStartIdx >= 0 && relEndIdx < lines.length) {
+        row.textContent = lines.slice(relStartIdx, relEndIdx + 1).join('\n');
+        row.lastKnownPosition = globalStartLine;
       }
     } catch {}
-    try { console.debug('[semantic-drop] globalIndex=', info.globalIndex, '-> line=', globalLine, 'slideIndex=', currentSlideIndex); } catch {}
+    try { console.log('[semantic-drop] globalIndex=', info.globalIndex, '-> globalStartLine=', globalStartLine, 'globalEndLine=', globalEndLine, 'slideIndex=', currentSlideIndex); } catch {}
     if (selectedSemanticRow === info.globalIndex && typeof setSemanticHighlightedLines === 'function') {
-      try { setSemanticHighlightedLines([globalLine - 1]); } catch {}
+      try {
+        const highlightLines = [];
+        for (let i = globalStartLine; i <= globalEndLine; i++) {
+          highlightLines.push(i - 1);
+        }
+        setSemanticHighlightedLines(highlightLines);
+      } catch {}
     }
+    
+    // ドロップ完了後、保存された選択範囲をクリア（視覚表示も消す）
+    try {
+      const wrapper = slideEditableRef.current as HTMLElement | null;
+      if (wrapper) {
+        const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+        const searchRoot = slideContent || wrapper;
+        const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+        blocks.forEach(b => {
+          if (b.hasAttribute('data-saved-selection')) {
+            b.removeAttribute('data-saved-selection');
+            if (b.getAttribute('data-semantic-highlight') === 'true') {
+              b.style.setProperty('background-color', '#fef08a', 'important');
+            } else {
+              b.style.removeProperty('background-color');
+            }
+          }
+        });
+      }
+    } catch (e) {}
+    savedSelectionRangeRef.current = null;
+    // try {
+    //   console.debug('[semantic-drop] Cleared saved selection');
+    // } catch {}
   }, [markdown, currentSlideIndex, semanticData, selectedSemanticRow, setSemanticHighlightedLines, slides]);
 
   const handleSemanticRowDragOverOnSlide = useCallback((e: React.DragEvent) => {
@@ -5281,7 +5644,7 @@ function MelageEditor() {
     }, 0);
   }, [markdown]);
 
-  const handleSlideMouseOver = useCallback((event) => {
+  const handleSlideMouseOver = (event) => {
     const rawTarget = event.target as HTMLElement | null;
     if (!rawTarget) return;
 
@@ -5291,7 +5654,10 @@ function MelageEditor() {
       // 以前ハイライトした要素があればクリア
       if (lastHoveredEl.current && lastHoveredEl.current !== shapeEl) {
         try {
-          lastHoveredEl.current.style.backgroundColor = '';
+          if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
+              !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+            lastHoveredEl.current.style.backgroundColor = '';
+          }
           (lastHoveredEl.current.style as any).outline = '';
           lastHoveredEl.current.style.boxShadow = '';
         } catch (e) {}
@@ -5310,14 +5676,55 @@ function MelageEditor() {
 
     // 2) テキストブロック(li, h1-3, p)のハイライト
     const el = (rawTarget.closest && (rawTarget.closest('li,h1,h2,h3,p') as HTMLElement)) || null;
-    if (!el) return;
+    
+    // CRITICAL FIX: Only highlight if the rawTarget itself is the block element or a direct child
+    // This prevents highlighting block[0] when hovering over slide-content container margins/padding
+    if (!el || (el !== rawTarget && !el.contains(rawTarget))) {
+      // ブロック要素がない、またはマウスが実際にブロック内にない場合はハイライトしない
+      if (lastHoveredEl.current) {
+        try {
+          if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
+              !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+            lastHoveredEl.current.style.backgroundColor = '';
+          }
+          (lastHoveredEl.current.style as any).outline = '';
+          lastHoveredEl.current.style.boxShadow = '';
+        } catch (e) {}
+        lastHoveredEl.current = null;
+      }
+      setHighlightedLines([]);
+      return;
+    }
 
+    // Clear previous highlight if switching to a different element
     if (lastHoveredEl.current && lastHoveredEl.current !== el) {
       try {
-        lastHoveredEl.current.style.backgroundColor = '';
+        // 以前のハイライトをクリア（保存選択やsemantic highlightは残す）
+        if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
+            !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+          lastHoveredEl.current.style.backgroundColor = '';
+        }
         (lastHoveredEl.current.style as any).outline = '';
         lastHoveredEl.current.style.boxShadow = '';
       } catch (e) {}
+    }
+
+    // Find block index for debugging
+    const wrapper = slideEditableRef.current as HTMLElement | null;
+    let blockIdx = -1;
+    if (wrapper) {
+      const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+      const searchRoot = slideContent || wrapper;
+      const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+      blockIdx = blocks.indexOf(el);
+    }
+
+    // 保存選択やsemantic highlightがある場合はマウスオーバーハイライトをスキップ
+    if (el.hasAttribute('data-saved-selection') || el.hasAttribute('data-semantic-highlight')) {
+      lastHoveredEl.current = el;
+      // Markdown側のハイライトも行わない
+      setHighlightedLines([]);
+      return;
     }
 
     try { el.style.backgroundColor = 'rgba(255, 255, 0, 0.08)'; } catch (e) {}
@@ -5327,7 +5734,7 @@ function MelageEditor() {
     const lines = slideContent.split('\n');
     const elementText = (el.textContent || '').trim();
 
-    if (elementText) {
+    if (elementText && elementText.length > 0) {
       const pos = findTextPosition(lines, elementText);
       if (pos !== -1) {
         setHighlightedLines([pos]);
@@ -5338,22 +5745,32 @@ function MelageEditor() {
         if (line.includes(snippet)) return [...acc, index];
         return acc;
       }, []);
-      if (matchingLines.length > 0) setHighlightedLines(matchingLines);
+      if (matchingLines.length > 0) {
+        setHighlightedLines(matchingLines);
+      } else {
+        setHighlightedLines([]);
+      }
+    } else {
+      setHighlightedLines([]);
     }
-  }, [slides, currentSlideIndex]);
+  };
 
-  const handleSlideMouseOut = useCallback((event) => {
+  const handleSlideMouseOut = (event) => {
     // クリアは lastHoveredEl を使って確実に行う
     if (lastHoveredEl.current) {
       try {
-        lastHoveredEl.current.style.backgroundColor = '';
+        // 保存選択やsemantic highlightは残す
+        if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
+            !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+          lastHoveredEl.current.style.backgroundColor = '';
+        }
         (lastHoveredEl.current.style as any).outline = '';
         lastHoveredEl.current.style.boxShadow = '';
       } catch (e) {}
       lastHoveredEl.current = null;
     }
     setHighlightedLines([]);
-  }, []);
+  };
 
   const getCurrentSlideStartLine = useCallback(() => {
     return calculateSlideStartLine(currentSlideIndex, markdown);
@@ -5707,7 +6124,8 @@ function MelageEditor() {
       subject: '',
       predicate: '',
       object: '',
-      visibility: 'explicit',
+      // Default to implicit (暗黙的). Will become 'explicit' when associated via drag-drop.
+      visibility: 'implicit',
       startLine: selectedRange.startLine,
       endLine: selectedRange.endLine,
       textContent: selectedRange.text,
@@ -5907,6 +6325,94 @@ function MelageEditor() {
                     suppressContentEditableWarning
                     onDragOver={handleSemanticRowDragOverOnSlide}
                     onDrop={handleSemanticRowDropOnSlide}
+                    onMouseUp={() => {
+                      // 選択範囲を保存（semantic rowのドラッグ時に使用）
+                      try {
+                        const sel = window.getSelection();
+                        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+                          const wrapper = slideEditableRef.current as HTMLElement | null;
+                          if (!wrapper) return;
+                          const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+                          const searchRoot = slideContent || wrapper;
+                          const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+                          
+                          const range = sel.getRangeAt(0);
+                          const startNode = range.startContainer;
+                          const endNode = range.endContainer;
+                          
+                          const findBlockIndex = (node: Node): number => {
+                            let current: Node | null = node;
+                            while (current && current !== searchRoot) {
+                              if (current instanceof HTMLElement) {
+                                const idx = blocks.indexOf(current);
+                                if (idx !== -1) return idx;
+                              }
+                              current = current.parentNode;
+                            }
+                            return -1;
+                          };
+                          
+                          let startBlockIdx = findBlockIndex(startNode);
+                          let endBlockIdx = findBlockIndex(endNode);
+                          
+                          if (startBlockIdx !== -1 && endBlockIdx !== -1) {
+                            if (startBlockIdx > endBlockIdx) {
+                              [startBlockIdx, endBlockIdx] = [endBlockIdx, startBlockIdx];
+                            }
+                            savedSelectionRangeRef.current = { startBlockIdx, endBlockIdx };
+                            // Apply a visual saved-selection mark so the blue selection remains visible
+                            try {
+                              const wrapper = slideEditableRef.current as HTMLElement | null;
+                              if (wrapper) {
+                                const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+                                const searchRoot = slideContent || wrapper;
+                                const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+                                blocks.forEach((b, i) => {
+                                  if (i >= startBlockIdx && i <= endBlockIdx) {
+                                    b.setAttribute('data-saved-selection', 'true');
+                                    b.style.setProperty('background-color', 'rgba(59,130,246,0.18)', 'important');
+                                  } else {
+                                    if (b.hasAttribute('data-saved-selection')) {
+                                      b.removeAttribute('data-saved-selection');
+                                      // restore semantic highlight if present, otherwise clear
+                                      if (b.getAttribute('data-semantic-highlight') === 'true') {
+                                        b.style.setProperty('background-color', '#fef08a', 'important');
+                                      } else {
+                                        b.style.removeProperty('background-color');
+                                      }
+                                    }
+                                  }
+                                });
+                              }
+                            } catch (e) {}
+                            // console.debug('[slide-content] Selection saved:', savedSelectionRangeRef.current);
+                          }
+                        } else {
+                          // clear saved selection visuals
+                          try {
+                            const wrapper = slideEditableRef.current as HTMLElement | null;
+                            if (wrapper) {
+                              const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
+                              const searchRoot = slideContent || wrapper;
+                              const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+                              blocks.forEach(b => {
+                                if (b.hasAttribute('data-saved-selection')) {
+                                  b.removeAttribute('data-saved-selection');
+                                  if (b.getAttribute('data-semantic-highlight') === 'true') {
+                                    b.style.setProperty('background-color', '#fef08a', 'important');
+                                  } else {
+                                    b.style.removeProperty('background-color');
+                                  }
+                                }
+                              });
+                            }
+                          } catch (e) {}
+                          savedSelectionRangeRef.current = null;
+                        }
+                      } catch (e) {
+                        console.error('[slide-content] Error saving selection:', e);
+                      }
+                    }}
                     onMouseDown={() => {
                       // クリックでカーソル行にハンドル位置を同期
                       try {
