@@ -808,7 +808,6 @@ const UnifiedSemanticEditor = ({
   const [columnWidths, setColumnWidths] = useState({
     select: 40,
     slide: 60,
-    slide2: 60,
     startLine: 80,
     endLine: 80,
     subject: 120,
@@ -1329,9 +1328,6 @@ const UnifiedSemanticEditor = ({
               <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide}px` }}>
                 スライド
               </th>
-              <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide2}px` }}>
-                スライド2
-              </th>
               {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition'].map(key => (
                 <th key={key} className="border border-gray-300 p-2 text-center relative" style={{ width: `${columnWidths[key]}px` }}>
                   {key === 'startLine' ? '開始行' :
@@ -1465,19 +1461,6 @@ const UnifiedSemanticEditor = ({
                   <td className="border border-gray-300 p-0">
                     {renderCell(row.globalIndex, 'slide', row.slideIndex + 1, row)}
                   </td>
-                  <td className="border border-gray-300 p-0 text-center">
-                    <button
-                      type="button"
-                      title="行をドラッグ"
-                      className="w-full h-full flex items-center justify-center cursor-grab active:cursor-grabbing text-gray-600 hover:text-gray-900"
-                      draggable
-                      onDragStart={beginRowDrag(row)}
-                      onDragEnd={endRowDrag}
-                      onMouseDown={(e) => { e.stopPropagation(); }}
-                    >
-                      <Move size={16} />
-                    </button>
-                  </td>
                   {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition'].map(field => (
                     <td key={field} className="border border-gray-300 p-0">
                       {renderCell(row.globalIndex, field, row[field], row)}
@@ -1498,7 +1481,7 @@ const UnifiedSemanticEditor = ({
             })}
             
             <tr className="bg-gray-50 hover:bg-gray-100">
-              <td colSpan={9} className="border border-gray-300 p-2 text-center">
+              <td colSpan={8} className="border border-gray-300 p-2 text-center">
                 <button
                   type="button"
                   onClick={(e) => {
