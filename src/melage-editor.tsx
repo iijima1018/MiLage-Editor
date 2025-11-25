@@ -81,15 +81,26 @@ const parseMarkdown = (markdown: any) => {
       }
       
       // 順序なしリスト
-      if (/^\*\s?(.+)$/.test(processed)) {
-        return processed.replace(/^\*\s?(.+)$/, '<li>$1</li>');
+      if (/^\*\s(.+)$/.test(processed)) {
+        return processed.replace(/^\*\s(.+)$/, '<li class="asterisk-item" style="list-style-type:circle">$1</li>');
+      }
+      if (/^\+\s(.+)$/.test(processed)) {
+        return processed.replace(/^\+\s(.+)$/, '<li class="plus-item" style="list-style-type:square">$1</li>');
+      }
+      if (/^-\s\[\s?\]\s(.+)$/.test(processed)) {
+        // Checkbox unchecked
+        return processed.replace(/^-\s\[\s?\]\s(.+)$/, '<li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>$1</span></li>');
+      }
+      if (/^-\s\[x\]\s(.+)$/i.test(processed)) {
+        // Checkbox checked
+        return processed.replace(/^-\s\[x\]\s(.+)$/i, '<li class="checkbox-item"><input type="checkbox" checked disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>$1</span></li>');
       }
       if (/^-(\s?)(.+)$/.test(processed)) {
         return processed.replace(/^-(\s?)(.+)$/, (_m: string, maybeSpace: string, txt: string) => {
           if (maybeSpace === '') {
-            return `<li data-melage-nospace="1">${txt}</li>`;
+            return `<li data-melage-nospace="1" style="list-style-type:&quot;-&quot;">${txt}</li>`;
           }
-          return `<li>${txt}</li>`;
+          return `<li style="list-style-type:disc">${txt}</li>`;
         });
       }
       
@@ -198,7 +209,23 @@ const parseMarkdown = (markdown: any) => {
           if (match.indexOf('ordered-paren') !== -1) {
             return `<ol style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="">${match}</ol>`;
           }
-          return `<ul style="margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${match}</ul>`;
+          // Check for checkbox items
+          if (match.indexOf('checkbox-item') !== -1) {
+            return `<ul style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-checkbox">${match}</ul>`;
+          }
+          // Check for asterisk items (circle bullets)
+          if (match.indexOf('asterisk-item') !== -1) {
+            return `<ul style="list-style-type:circle;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-asterisk">${match}</ul>`;
+          }
+          // Check for plus items (square bullets)
+          if (match.indexOf('plus-item') !== -1) {
+            return `<ul style="list-style-type:square;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-plus">${match}</ul>`;
+          }
+          // Check if any li has data-melage-nospace (dash-style list)
+          if (match.indexOf('data-melage-nospace') !== -1) {
+            return `<ul style="list-style-type:"-";margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-dash">${match}</ul>`;
+          }
+          return `<ul style="list-style-type:disc;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${match}</ul>`;
         });
       }
       
@@ -324,25 +351,59 @@ const htmlToMarkdown = (html: string) => {
       if (tag === 'ul') {
         const items: string[] = [];
         const trailing: string[] = [];
+        // Check UL-level style and class to determine list marker type
+        const ulStyleAttr = el.getAttribute('style') || '';
+        const ulClassAttr = el.getAttribute('class') || '';
+        const isDashList = ulStyleAttr.includes('list-style-type:"-"') || ulStyleAttr.includes('list-style-type: "-"') || ulClassAttr.includes('list-dash');
+        const isAsteriskList = ulClassAttr.includes('list-asterisk') || ulStyleAttr.includes('list-style-type: circle') || ulStyleAttr.includes('list-style-type:circle');
+        const isPlusList = ulClassAttr.includes('list-plus') || ulStyleAttr.includes('list-style-type: square') || ulStyleAttr.includes('list-style-type:square');
+        const isCheckboxList = ulClassAttr.includes('list-checkbox');
+        
         Array.from(el.children).forEach(li => {
           const node = li as HTMLElement;
           const itemParts: string[] = [];
           const afterParts: string[] = [];
           let inAfter = false;
+          
+          // Check if this is a checkbox item
+          const isCheckboxItem = node.classList && node.classList.contains('checkbox-item');
+          const checkbox = node.querySelector('input[type="checkbox"]');
+          
           Array.from(li.childNodes).forEach(child => {
             const isBlockEl = child.nodeType === Node.ELEMENT_NODE && /^(div|p|section|h1|h2|h3|h4|h5|h6|ul|ol)$/i.test((child as Element).tagName || '');
             if (inAfter || (isBlockEl && itemParts.length > 0)) {
               inAfter = true;
               afterParts.push(convertNode(child));
             } else {
-              itemParts.push(convertNode(child));
+              // Skip checkbox input element itself, we'll add the markdown syntax
+              if (child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName.toLowerCase() === 'input') {
+                // skip
+              } else {
+                itemParts.push(convertNode(child));
+              }
             }
           });
           const text = itemParts.join('').trim();
-          if (node.getAttribute && node.getAttribute('data-melage-nospace') != null) {
-            items.push('-' + text);
+          
+          // Determine marker based on list type
+          if (isCheckboxList || isCheckboxItem || checkbox) {
+            const checked = checkbox && (checkbox as HTMLInputElement).checked;
+            items.push(checked ? '- [x] ' + text : '- [ ] ' + text);
+          } else if (isAsteriskList) {
+            items.push('* ' + text);
+          } else if (isPlusList) {
+            items.push('+ ' + text);
           } else {
-            items.push('- ' + text);
+            // Use UL-level style or fall back to LI-level attributes for dash detection
+            const liStyleAttr = node.getAttribute('style') || '';
+            const hasLiDashStyle = liStyleAttr.includes('list-style-type:"-"') || liStyleAttr.includes('list-style-type: "-"');
+            const hasDataAttr = node.getAttribute && node.getAttribute('data-melage-nospace') != null;
+            
+            if (isDashList || hasDataAttr || hasLiDashStyle) {
+              items.push('-' + text);
+            } else {
+              items.push('- ' + text);
+            }
           }
           const afterStr = afterParts.join('').trim();
           if (afterStr) trailing.push(afterStr);
@@ -758,6 +819,8 @@ const UnifiedSemanticEditor = ({
   slideContentContextMenu, // 右クリック時のコンテキスト情報
   setSlideContentContextMenu, // 右クリック状態をクリアするため
   setHighlightedSemanticRows, // 強調表示をクリアするため
+  metaCognitionContextMenu, // MetaCognitionPanelの右クリック情報
+  setMetaCognitionContextMenu, // MetaCognitionPanelの右クリック状態をクリア
   clearSavedSelection // saved-selection（青色選択範囲）をクリアするため
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
@@ -1507,6 +1570,76 @@ const UnifiedSemanticEditor = ({
           selectedSemanticRow={selectedSemanticRow}
           editingCell={editingCell}
           setTempValue={setTempValue}
+          onSemanticChange={onSemanticChange}
+          slideContentContextMenu={slideContentContextMenu}
+          setSlideContentContextMenu={setSlideContentContextMenu}
+          setHighlightedSemanticRows={setHighlightedSemanticRows}
+          setSemanticHighlightedLines={setSemanticHighlightedLines}
+          setSelectedSemanticRows={setSelectedSemanticRows}
+          metaCognitionContextMenu={metaCognitionContextMenu}
+          setMetaCognitionContextMenu={setMetaCognitionContextMenu}
+          setHighlightedMetaAreas={setHighlightedMetaAreas}
+          clearSavedSelection={clearSavedSelection}
+          onNodeLabelChange={(oldLabel, newLabel) => {
+            try {
+              if (!oldLabel || oldLabel === newLabel) return;
+              // Update all semantic rows that reference this node id (subject/object)
+              const slidesToUpdate: Record<string, any[]> = {};
+              Object.entries(semanticData).forEach(([sIdx, sArr]) => {
+                const arr = Array.isArray(sArr) ? sArr : [];
+                let changed = false;
+                const newArr = arr.map((row: any) => {
+                  let updated = row;
+                  if (row && row.subject === oldLabel) { updated = { ...updated, subject: newLabel }; changed = true; }
+                  if (row && row.object === oldLabel) { updated = { ...updated, object: newLabel }; changed = true; }
+                  // update textContent/derived fields if needed
+                  if (changed) {
+                    try {
+                      return updateTextContentForRow(updated, Number(sIdx));
+                    } catch (e) {
+                      return updated;
+                    }
+                  }
+                  return row;
+                });
+                if (changed) slidesToUpdate[sIdx] = newArr;
+              });
+              Object.entries(slidesToUpdate).forEach(([sIdx, newArr]) => {
+                if (typeof onSemanticChange === 'function') {
+                  onSemanticChange(Number(sIdx), newArr);
+                }
+              });
+            } catch (e) {
+              console.error('[UnifiedSemanticEditor] onNodeLabelChange error:', e);
+            }
+          }}
+          onEdgeLabelChange={(edgeId, newLabel) => {
+            try {
+              if (edgeId == null) return;
+              const slidesToUpdate: Record<string, any[]> = {};
+              Object.entries(semanticData).forEach(([sIdx, sArr]) => {
+                const arr = Array.isArray(sArr) ? sArr : [];
+                let changed = false;
+                const newArr = arr.map((row: any) => {
+                  if (!row) return row;
+                  if (row.id === edgeId) {
+                    changed = true;
+                    const updated = { ...row, predicate: newLabel };
+                    try { return updateTextContentForRow(updated, Number(sIdx)); } catch (e) { return updated; }
+                  }
+                  return row;
+                });
+                if (changed) slidesToUpdate[sIdx] = newArr;
+              });
+              Object.entries(slidesToUpdate).forEach(([sIdx, newArr]) => {
+                if (typeof onSemanticChange === 'function') {
+                  onSemanticChange(Number(sIdx), newArr);
+                }
+              });
+            } catch (e) {
+              console.error('[UnifiedSemanticEditor] onEdgeLabelChange error:', e);
+            }
+          }}
         />
       </div>
     </div>
@@ -1514,23 +1647,74 @@ const UnifiedSemanticEditor = ({
 };
 
 // ==================== ネットワークビジュアライゼーションコンポーネント ====================
-const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, editingCell, setTempValue }) => {
+const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, editingCell, setTempValue, onNodeLabelChange, onEdgeLabelChange, onSemanticChange, slideContentContextMenu, setSlideContentContextMenu, setHighlightedSemanticRows, setSemanticHighlightedLines, setSelectedSemanticRows, metaCognitionContextMenu, setMetaCognitionContextMenu, setHighlightedMetaAreas, clearSavedSelection }) => {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
   const nodesDSRef = useRef<any>(null);
   const edgesDSRef = useRef<any>(null);
   const [networkError, setNetworkError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editingNodeValue, setEditingNodeValue] = useState<string>('');
+  const [editingNodeStyle, setEditingNodeStyle] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [editingEdgeId, setEditingEdgeId] = useState<any>(null);
+  const [editingEdgeValue, setEditingEdgeValue] = useState<string>('');
+  const [editingEdgeStyle, setEditingEdgeStyle] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  
+  // エッジ追加モード用の状態
+  const [isAddingEdge, setIsAddingEdge] = useState<boolean>(false);
+  const [addEdgeFromNode, setAddEdgeFromNode] = useState<string | null>(null);
+  const [addEdgeToNode, setAddEdgeToNode] = useState<string | null>(null);
+  const [addEdgeMousePos, setAddEdgeMousePos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const addEdgeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   
   // editingCell と setTempValue の最新値を保持する ref
   const editingCellRef = useRef(editingCell);
   const setTempValueRef = useRef(setTempValue);
   
+  // 状態更新関数への参照を保持
+  const setEditingNodeIdRef = useRef(setEditingNodeId);
+  const setEditingNodeValueRef = useRef(setEditingNodeValue);
+  const setEditingNodeStyleRef = useRef(setEditingNodeStyle);
+  const setEditingEdgeIdRef = useRef(setEditingEdgeId);
+  const setEditingEdgeValueRef = useRef(setEditingEdgeValue);
+  const setEditingEdgeStyleRef = useRef(setEditingEdgeStyle);
+  
+  // エッジ追加モード用のref
+  const isAddingEdgeRef = useRef(isAddingEdge);
+  const addEdgeFromNodeRef = useRef(addEdgeFromNode);
+  const completeAddEdgeRef = useRef<any>(null);
+  const slideContentContextMenuRef = useRef<any>(null);
+  const metaCognitionContextMenuRef = useRef<any>(null);
+  
   // ref を常に最新の値で更新
   useEffect(() => {
     editingCellRef.current = editingCell;
     setTempValueRef.current = setTempValue;
-  }, [editingCell, setTempValue]);
+    setEditingNodeIdRef.current = setEditingNodeId;
+    setEditingNodeValueRef.current = setEditingNodeValue;
+    setEditingNodeStyleRef.current = setEditingNodeStyle;
+    setEditingEdgeIdRef.current = setEditingEdgeId;
+    setEditingEdgeValueRef.current = setEditingEdgeValue;
+    setEditingEdgeStyleRef.current = setEditingEdgeStyle;
+    isAddingEdgeRef.current = isAddingEdge;
+    addEdgeFromNodeRef.current = addEdgeFromNode;
+    slideContentContextMenuRef.current = (typeof (window as any).__melage_slideContentContextMenu_ref !== 'undefined') ? (window as any).__melage_slideContentContextMenu_ref : slideContentContextMenuRef.current;
+  }, [editingCell, setTempValue, isAddingEdge, addEdgeFromNode]);
+
+  // keep latest slideContentContextMenu in a ref for network event handlers
+  useEffect(() => {
+    try {
+      slideContentContextMenuRef.current = slideContentContextMenu;
+    } catch (e) {}
+  }, [slideContentContextMenu]);
+  
+  // keep latest metaCognitionContextMenu in a ref for network event handlers
+  useEffect(() => {
+    try {
+      metaCognitionContextMenuRef.current = metaCognitionContextMenu;
+    } catch (e) {}
+  }, [metaCognitionContextMenu]);
   
   useEffect(() => {
     if (!networkRef.current) {
@@ -1594,7 +1778,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   const nodes = [];
   const edges = [];
   const nodeMap = new Map();
-  let edgeId = 0;
+  let edgeId = 0; // fallback id counter if row.id is not present
         
         // Determine which semantic row (global index) is selected and collect its subject/object ids
         const selectedNodeIds = new Set();
@@ -1707,8 +1891,9 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             // エッジ（述語）- 主語から目的語への有向エッジ
             const isImplicit = row.visibility === 'implicit';
             const isMetaUnused = !row.metacognition || String(row.metacognition).trim() === '';
+            const thisEdgeId = row.id != null ? row.id : `edge_${edgeId++}`;
             const edgeConfig = {
-              id: edgeId++,
+              id: thisEdgeId,
               from: row.subject,
               to: row.object,
               label: predicateLabel,
@@ -1736,7 +1921,11 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
               smooth: {
                 enabled: true,
                 type: 'dynamic'
-              }
+              },
+              // エッジのクリック判定を広げるために太さを設定
+              width: 2,
+              hoverWidth: 4,
+              selectionWidth: 4
             };
             
             // 自己ループの場合の特別な設定
@@ -1790,7 +1979,6 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             }
           },
           edges: {
-            width: 2,
             font: {
               size: 12,
               align: 'middle',
@@ -1802,7 +1990,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             }
           },
           physics: {
-            enabled: true,
+            enabled: false,
             barnesHut: {
               gravitationalConstant: -3000,
               centralGravity: 0.1,
@@ -1830,13 +2018,27 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             navigationButtons: false,
             keyboard: false,
             zoomView: true,
-            dragView: true
+            dragView: true,
+            selectConnectedEdges: false,
+            zoomSpeed: 0.5 // ズーム速度を遅く
           }
         };
         
   // ネットワークを作成
   const network = new window.vis.Network(networkRef.current, data, options);
   networkInstanceRef.current = network;
+        
+        // ズーム範囲を制限（ズームアウトしすぎを防ぐ）
+        network.on('zoom', function(params) {
+          const scale = network.getScale();
+          if (scale < 0.1) {
+            // ズームアウトしすぎた場合、0.1に制限
+            network.moveTo({ scale: 0.1 });
+          } else if (scale > 3) {
+            // ズームインしすぎた場合、3に制限
+            network.moveTo({ scale: 3 });
+          }
+        });
         
         // イベントハンドラ
         network.on('stabilizationProgress', function(params) {
@@ -1853,16 +2055,192 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           setIsLoading(false);
         });
         
-        // ノード/エッジクリック: 編集中のフィールドにラベルをコピー
+        // ノードが0個の場合はstabilizationが実行されないため、即座にローディングを解除
+        if (nodes.length === 0) {
+          setIsLoading(false);
+        }
+        
+        // ノード/エッジクリック: 編集中のフィールドにラベルをコピー、またはエッジ追加モード処理
         network.on('click', function(params) {
-          console.log('[NetworkVisualization] !!!!! CLICK EVENT FIRED !!!!!', params);
           try {
+            // エッジがクリックされた場合、接続されているノードをハイライトし、対応する行を選択
+            if (params.edges && params.edges.length > 0 && !isAddingEdgeRef.current) {
+              const edgeId = params.edges[0];
+              const edgesDS = edgesDSRef.current;
+              const nodesDS = nodesDSRef.current;
+              
+              if (edgesDS && nodesDS) {
+                const edge = edgesDS.get(edgeId);
+                
+                if (edge) {
+                  // まず全てのノードの色をデフォルト（緑）にリセット
+                  const allNodes = nodesDS.get();
+                  allNodes.forEach((node: any) => {
+                    nodesDS.update({
+                      id: node.id,
+                      color: {
+                        background: '#86efac',
+                        border: '#1f2937',
+                        highlight: { background: '#22c55e', border: '#111827' }
+                      }
+                    });
+                  });
+                  
+                  // クリックされたエッジに接続されているノードを黄色くハイライト
+                  nodesDS.update({
+                    id: edge.from,
+                    color: {
+                      background: '#fde68a',
+                      border: '#92400e',
+                      highlight: { background: '#f59e0b', border: '#92400e' }
+                    }
+                  });
+                  
+                  nodesDS.update({
+                    id: edge.to,
+                    color: {
+                      background: '#fde68a',
+                      border: '#92400e',
+                      highlight: { background: '#f59e0b', border: '#92400e' }
+                    }
+                  });
+                  
+                  // 対応するセマンティック行を探して選択
+                  let matchingRows: number[] = [];
+                  let lineIndicesToHighlight: number[] = [];
+                  let globalRowCounter = 0;
+                  
+                  Object.keys(semanticData || {}).forEach((sKey) => {
+                    const slideIdx = parseInt(sKey, 10);
+                    const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+                    arr.forEach((row: any, idx: number) => {
+                      if (row) {
+                        // edgeIdで一致、または主語・目的語で一致
+                        if ((row.id != null && row.id === edgeId) || 
+                            (row.subject === edge.from && row.object === edge.to)) {
+                          matchingRows.push(globalRowCounter);
+                          // lineRangesから行番号を取得
+                          if (Array.isArray(row.lineRanges)) {
+                            row.lineRanges.forEach((range: any) => {
+                              if (range && typeof range.start === 'number' && typeof range.end === 'number') {
+                                for (let i = range.start; i <= range.end; i++) {
+                                  lineIndicesToHighlight.push(i);
+                                }
+                              }
+                            });
+                          }
+                        }
+                      }
+                      globalRowCounter++;
+                    });
+                  });
+                  
+                  if (matchingRows.length > 0 && typeof setHighlightedSemanticRows === 'function') {
+                    setHighlightedSemanticRows(matchingRows);
+                  }
+                  
+                  // 「選択」チェックボックスをオンにする
+                  if (matchingRows.length > 0 && typeof setSelectedSemanticRows === 'function') {
+                    setSelectedSemanticRows(matchingRows);
+                  }
+                  
+                  // slide-content内の行を黄色くハイライト
+                  if (lineIndicesToHighlight.length > 0 && typeof setSemanticHighlightedLines === 'function') {
+                    setSemanticHighlightedLines(lineIndicesToHighlight);
+                  }
+                  
+                  // 編集モード中でなければここでリターン
+                  if (!editingCellRef.current) {
+                    return;
+                  }
+                }
+              }
+            }
+            
+            // ノードがクリックされた場合、エッジハイライトをクリア
+            if (params.nodes && params.nodes.length > 0 && !isAddingEdgeRef.current) {
+              const nodesDS = nodesDSRef.current;
+              if (nodesDS) {
+                // 全てのノードの色をデフォルト（緑）にリセット
+                const allNodes = nodesDS.get();
+                allNodes.forEach((node: any) => {
+                  nodesDS.update({
+                    id: node.id,
+                    color: {
+                      background: '#86efac',
+                      border: '#1f2937',
+                      highlight: { background: '#22c55e', border: '#111827' }
+                    }
+                  });
+                });
+              }
+              
+              if (typeof setHighlightedSemanticRows === 'function') {
+                setHighlightedSemanticRows([]);
+              }
+              if (typeof setSemanticHighlightedLines === 'function') {
+                setSemanticHighlightedLines([]);
+              }
+              if (typeof setSelectedSemanticRows === 'function') {
+                setSelectedSemanticRows([]);
+              }
+            }
+            
+            // 空白部分（エッジでもノードでもない場所）がクリックされた場合、全てクリア
+            if (!params.edges?.length && !params.nodes?.length && !isAddingEdgeRef.current) {
+              const nodesDS = nodesDSRef.current;
+              if (nodesDS) {
+                // 全てのノードの色をデフォルト（緑）にリセット
+                const allNodes = nodesDS.get();
+                allNodes.forEach((node: any) => {
+                  nodesDS.update({
+                    id: node.id,
+                    color: {
+                      background: '#86efac',
+                      border: '#1f2937',
+                      highlight: { background: '#22c55e', border: '#111827' }
+                    }
+                  });
+                });
+              }
+              
+              if (typeof setHighlightedSemanticRows === 'function') {
+                setHighlightedSemanticRows([]);
+              }
+              if (typeof setSemanticHighlightedLines === 'function') {
+                setSemanticHighlightedLines([]);
+              }
+              if (typeof setSelectedSemanticRows === 'function') {
+                setSelectedSemanticRows([]);
+              }
+            }
+            
+            // エッジ追加モード中の処理
+            if (isAddingEdgeRef.current) {
+              if (params.nodes && params.nodes.length > 0) {
+                const nodeId = params.nodes[0];
+                const currentFromNode = addEdgeFromNodeRef.current;
+                if (!currentFromNode) {
+                  // 始点ノードを設定
+                  setAddEdgeFromNode(nodeId);
+                  // クリック位置をマウス位置として初期化
+                  if (params.pointer && params.pointer.DOM) {
+                    setAddEdgeMousePos({ x: params.pointer.DOM.x, y: params.pointer.DOM.y });
+                  }
+                } else if (currentFromNode !== nodeId) {
+                  // 終点ノードを設定してエッジを作成
+                  if (completeAddEdgeRef.current) {
+                    completeAddEdgeRef.current(currentFromNode, nodeId);
+                  }
+                }
+              }
+              return;
+            }
+            
             const currentEditingCell = editingCellRef.current;
             const currentSetTempValue = setTempValueRef.current;
-            console.log('[NetworkVisualization] click event:', params, 'editingCell:', currentEditingCell);
             
             if (!currentEditingCell || !currentSetTempValue) {
-              console.log('[NetworkVisualization] No editingCell or setTempValue');
               return;
             }
             
@@ -1876,9 +2254,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 const edgesDS = edgesDSRef.current;
                 if (edgesDS) {
                   const edge = edgesDS.get(edgeId);
-                  console.log('[NetworkVisualization] Edge data:', edge);
                   if (edge && edge.label) {
-                    console.log('[NetworkVisualization] Setting tempValue to:', edge.label);
                     currentSetTempValue(edge.label);
                     return;
                   }
@@ -1893,9 +2269,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                   const connectedEdge = allEdges.find((edge: any) => 
                     edge.from === params.nodes[0] || edge.to === params.nodes[0]
                   );
-                  console.log('[NetworkVisualization] Connected edge data:', connectedEdge);
                   if (connectedEdge && connectedEdge.label) {
-                    console.log('[NetworkVisualization] Setting tempValue to:', connectedEdge.label);
                     currentSetTempValue(connectedEdge.label);
                     return;
                   }
@@ -1908,21 +2282,368 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 const nodeId = params.nodes[0];
                 const nodesDS = nodesDSRef.current;
                 if (!nodesDS) {
-                  console.log('[NetworkVisualization] nodesDSRef.current is null');
                   return;
                 }
                 const node = nodesDS.get(nodeId);
-                console.log('[NetworkVisualization] Node data:', node);
                 if (node && node.label) {
-                  console.log('[NetworkVisualization] Setting tempValue to:', node.label);
                   currentSetTempValue(node.label);
                 }
               }
             }
           } catch (e) {
-            console.error('[NetworkVisualization] click error:', e);
+            // エラーを無視
           }
         });
+
+        // ダブルクリック: ノードまたはエッジのラベル編集を開始
+        network.on('doubleClick', function(params) {
+          // エッジ追加モード中はダブルクリック編集を無効化
+          if (isAddingEdgeRef.current) return;
+          
+          try {
+            // ノードが優先：ノードがクリックされた場合は、ノードラベルを編集
+            if (params.nodes && params.nodes.length > 0) {
+              const nodeId = params.nodes[0];
+              const nodesDS = nodesDSRef.current;
+              if (!nodesDS) return;
+              const node = nodesDS.get(nodeId);
+              const label = (node && node.label) ? node.label : String(nodeId);
+
+              // get node position and convert to DOM coordinates
+              let left = 0, top = 0;
+              try {
+                const positions = network.getPositions([nodeId]);
+                const pos = positions[nodeId];
+                const dom = network.canvasToDOM(pos);
+                left = dom.x;
+                top = dom.y;
+              } catch (e) {
+                // fallback to pointer
+                left = params.pointer && params.pointer.DOM ? (params.pointer.DOM.x || 0) : 0;
+                top = params.pointer && params.pointer.DOM ? (params.pointer.DOM.y || 0) : 0;
+              }
+
+              setEditingNodeIdRef.current(nodeId);
+              setEditingNodeValueRef.current(label);
+              // adjust so input is centered-ish
+              setEditingNodeStyleRef.current({ left: left - 60, top: top - 12 });
+              return;
+            }
+
+            // エッジのみがクリックされた場合は、エッジラベルを編集
+            if (params.edges && params.edges.length > 0) {
+              const edgeId = params.edges[0];
+              const edgesDS = edgesDSRef.current;
+              if (edgesDS) {
+                const edge = edgesDS.get(edgeId);
+                const label = (edge && edge.label) ? edge.label : '';
+                const left = params.pointer && params.pointer.DOM ? (params.pointer.DOM.x || 0) : 0;
+                const top = params.pointer && params.pointer.DOM ? (params.pointer.DOM.y || 0) : 0;
+                setEditingEdgeIdRef.current(edgeId);
+                setEditingEdgeValueRef.current(label);
+                setEditingEdgeStyleRef.current({ left: left - 60, top: top - 12 });
+                return;
+              }
+            }
+          } catch (e) {
+            console.error('[NetworkVisualization] doubleClick error:', e);
+          }
+        });
+        
+        // 右クリック（コンテキストメニュー）処理：slide-contentのハイライト範囲とエッジを対応付け
+        // ヘルパー関数：点と線分の距離を計算
+        const distanceToLineSegment = (px: number, py: number, x1: number, y1: number, x2: number, y2: number): number => {
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const lengthSquared = dx * dx + dy * dy;
+          
+          if (lengthSquared === 0) {
+            // 線分が点の場合
+            return Math.sqrt((px - x1) * (px - x1) + (py - y1) * (py - y1));
+          }
+          
+          // 線分上の最近点のパラメータ t を計算（0 <= t <= 1）
+          let t = ((px - x1) * dx + (py - y1) * dy) / lengthSquared;
+          t = Math.max(0, Math.min(1, t));
+          
+          // 最近点の座標
+          const nearestX = x1 + t * dx;
+          const nearestY = y1 + t * dy;
+          
+          // 点と最近点の距離
+          return Math.sqrt((px - nearestX) * (px - nearestX) + (py - nearestY) * (py - nearestY));
+        };
+        
+        const handleNetworkContext = function(params: any) {
+          try {
+            // ブラウザのコンテキストメニューを抑制
+            if (params && params.event) {
+              params.event.preventDefault();
+              params.event.stopPropagation();
+            }
+            
+            const scc = slideContentContextMenuRef.current;
+            if (!scc) {
+              alert('エッジとslide-contentの対応付け手順:\n\n1. まず、slide-content領域（左側のスライド表示部分）で対応付けたい行を右クリックして黄色くハイライトさせます\n\n2. 黄色ハイライトが表示されたまま、ネットワークグラフ（下側）のエッジまたはノードを右クリックします\n\n現在、slide-contentで行が選択されていません（または既にクリアされています）。\n\n先にslide-content領域で行を右クリックして、黄色ハイライトを確認してから、ネットワークグラフを右クリックしてください。');
+              return;
+            }
+
+            const edgesDS = edgesDSRef.current;
+            const nodesDS = nodesDSRef.current;
+            if (!edgesDS || !nodesDS) {
+              return;
+            }
+
+            let edgeId: any = null;
+            
+            if (params && params.edges && params.edges.length > 0) {
+              edgeId = params.edges[0];
+            } else if (params && (params.edge || params.edgeId)) {
+              edgeId = params.edge || params.edgeId;
+            } else if (params && params.nodes && params.nodes.length > 0) {
+              const nodeId = params.nodes[0];
+              const allEdges = edgesDS.get();
+              const connectedEdges = allEdges.filter((e: any) => e.from === nodeId || e.to === nodeId);
+              
+              if (connectedEdges.length === 1) {
+                edgeId = connectedEdges[0].id;
+              } else if (connectedEdges.length > 1) {
+                alert(`このノードには${connectedEdges.length}つのエッジが接続されています。エッジの線を直接右クリックしてください。\n\n接続エッジ:\n${connectedEdges.map((e: any) => `・${e.label || '(ラベルなし)'} (${e.from} → ${e.to})`).join('\n')}`);
+                return;
+              }
+            } else if (params && params.pointer && params.pointer.canvas) {
+              const clickPos = params.pointer.canvas;
+              const network = networkInstanceRef.current;
+              if (!network) return;
+              
+              const allEdges = edgesDS.get();
+              if (allEdges.length === 0) {
+                return;
+              }
+              
+              // 各エッジについて、クリック位置との距離を計算
+              let nearestEdge: any = null;
+              let minDistance = Infinity;
+              const MAX_DISTANCE = 50; // 最大50ピクセル以内のエッジのみ選択
+              
+              allEdges.forEach((edge: any) => {
+                try {
+                  const fromPos = network.getPosition(edge.from);
+                  const toPos = network.getPosition(edge.to);
+                  
+                  if (!fromPos || !toPos) return;
+                  
+                  // 線分とクリック位置の距離を計算
+                  const distance = distanceToLineSegment(
+                    clickPos.x, clickPos.y,
+                    fromPos.x, fromPos.y,
+                    toPos.x, toPos.y
+                  );
+                  
+                  if (distance < minDistance && distance <= MAX_DISTANCE) {
+                    minDistance = distance;
+                    nearestEdge = edge;
+                  }
+                } catch (e) {
+                  console.warn('[NetworkVisualization] Error calculating edge distance:', e);
+                }
+              });
+              
+              if (nearestEdge) {
+                edgeId = nearestEdge.id;
+              }
+            }
+            
+            if (!edgeId) {
+              return;
+            }
+
+            const edge = edgesDS.get(edgeId);
+            if (!edge) {
+              return;
+            }
+
+            // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
+            let foundSlideIdx: number | null = null;
+            let foundLocalIdx: number | null = null;
+            Object.keys(semanticData || {}).forEach((sKey) => {
+              const slideIdx = parseInt(sKey, 10);
+              const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+              arr.forEach((row: any, idx: number) => {
+                if (foundSlideIdx !== null) return;
+                if (!row) return;
+                if (row.id != null && row.id === edgeId) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                } else if (row.subject === edge.from && row.object === edge.to) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                }
+              });
+            });
+
+            if (foundSlideIdx == null || foundLocalIdx == null) {
+              return;
+            }
+
+            const currentSlideData = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
+            const targetRow = { ...(currentSlideData[foundLocalIdx] || {}) };
+            if (!Array.isArray(targetRow.lineRanges)) targetRow.lineRanges = [];
+
+            // Add the highlighted global line range(s)
+            if (Array.isArray(scc.globalLineIndices) && scc.globalLineIndices.length > 0) {
+              const minLine = Math.min(...scc.globalLineIndices);
+              const maxLine = Math.max(...scc.globalLineIndices);
+              targetRow.lineRanges.push({ start: minLine, end: maxLine });
+            } else if (scc.globalLineIdx !== undefined) {
+              targetRow.lineRanges.push({ start: scc.globalLineIdx, end: scc.globalLineIdx });
+            }
+
+            targetRow.visibility = 'explicit';
+            currentSlideData[foundLocalIdx] = targetRow;
+            
+            if (typeof onSemanticChange === 'function') {
+              onSemanticChange(foundSlideIdx, currentSlideData);
+            }
+
+            // cleanup slide-content context UI and saved selection
+            try { if (typeof setSlideContentContextMenu === 'function') setSlideContentContextMenu(null); } catch (e) {}
+            try { if (typeof setHighlightedSemanticRows === 'function') setHighlightedSemanticRows([]); } catch (e) {}
+            try { if (typeof clearSavedSelection === 'function') clearSavedSelection(); } catch (e) {}
+            return; // Exit after handling slide-content association
+
+          } catch (err) {
+            console.error('[NetworkVisualization] handleNetworkContext error:', err);
+          }
+          
+          // MetaCognitionPanel area to edge metacognition assignment
+          try {
+            const mcc = metaCognitionContextMenuRef.current;
+            if (!mcc || mcc.areaIndex === undefined) {
+              return;
+            }
+
+            const edgesDS = edgesDSRef.current;
+            const nodesDS = nodesDSRef.current;
+            if (!edgesDS || !nodesDS) {
+              return;
+            }
+
+            let edgeId: any = null;
+            
+            if (params && params.edges && params.edges.length > 0) {
+              edgeId = params.edges[0];
+            } else if (params && (params.edge || params.edgeId)) {
+              edgeId = params.edge || params.edgeId;
+            } else if (params && params.nodes && params.nodes.length > 0) {
+              const nodeId = params.nodes[0];
+              const allEdges = edgesDS.get();
+              const connectedEdges = allEdges.filter((e: any) => e.from === nodeId || e.to === nodeId);
+              
+              if (connectedEdges.length === 1) {
+                edgeId = connectedEdges[0].id;
+              } else if (connectedEdges.length > 1) {
+                alert(`このノードには${connectedEdges.length}つのエッジが接続されています。エッジの線を直接右クリックしてください。\n\n接続エッジ:\n${connectedEdges.map((e: any) => `・${e.label || '(ラベルなし)'} (${e.from} → ${e.to})`).join('\n')}`);
+                return;
+              }
+            } else if (params && params.pointer && params.pointer.canvas) {
+              const clickPos = params.pointer.canvas;
+              const network = networkInstanceRef.current;
+              if (!network) return;
+              
+              const allEdges = edgesDS.get();
+              if (allEdges.length === 0) {
+                return;
+              }
+              
+              // 各エッジについて、クリック位置との距離を計算
+              let nearestEdge: any = null;
+              let minDistance = Infinity;
+              const MAX_DISTANCE = 50; // 最大50ピクセル以内のエッジのみ選択
+              
+              allEdges.forEach((edge: any) => {
+                try {
+                  const fromPos = network.getPosition(edge.from);
+                  const toPos = network.getPosition(edge.to);
+                  
+                  if (!fromPos || !toPos) return;
+                  
+                  // 線分とクリック位置の距離を計算
+                  const distance = distanceToLineSegment(
+                    clickPos.x, clickPos.y,
+                    fromPos.x, fromPos.y,
+                    toPos.x, toPos.y
+                  );
+                  
+                  if (distance < minDistance && distance <= MAX_DISTANCE) {
+                    minDistance = distance;
+                    nearestEdge = edge;
+                  }
+                } catch (e) {
+                  console.warn('[NetworkVisualization] Error calculating edge distance:', e);
+                }
+              });
+              
+              if (nearestEdge) {
+                edgeId = nearestEdge.id;
+              }
+            }
+            
+            if (!edgeId) {
+              return;
+            }
+
+            const edge = edgesDS.get(edgeId);
+            if (!edge) {
+              return;
+            }
+
+            // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
+            let foundSlideIdx: number | null = null;
+            let foundLocalIdx: number | null = null;
+            Object.keys(semanticData || {}).forEach((sKey) => {
+              const slideIdx = parseInt(sKey, 10);
+              const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+              arr.forEach((row: any, idx: number) => {
+                if (foundSlideIdx !== null) return;
+                if (!row) return;
+                if (row.id != null && row.id === edgeId) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                } else if (row.subject === edge.from && row.object === edge.to) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                }
+              });
+            });
+
+            if (foundSlideIdx == null || foundLocalIdx == null) {
+              return;
+            }
+
+            const currentSlideData = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
+            const targetRow = { ...(currentSlideData[foundLocalIdx] || {}) };
+
+            // Set metacognition field to area index + 1 (1-indexed)
+            targetRow.metacognition = String(mcc.areaIndex + 1);
+            targetRow.visibility = 'explicit';
+            currentSlideData[foundLocalIdx] = targetRow;
+            
+            if (typeof onSemanticChange === 'function') {
+              onSemanticChange(foundSlideIdx, currentSlideData);
+            }
+
+            // cleanup MetaCognitionPanel context UI
+            try { if (typeof setMetaCognitionContextMenu === 'function') setMetaCognitionContextMenu(null); } catch (e) {}
+            try { if (typeof setHighlightedMetaAreas === 'function') setHighlightedMetaAreas([]); } catch (e) {}
+
+          } catch (err) {
+            console.error('[NetworkVisualization] handleNetworkContext metacognition error:', err);
+          }
+        };
+
+        // Register context handlers
+        network.on('oncontext', handleNetworkContext);
         
         // ウィンドウリサイズ時の再描画
         const handleResize = () => {
@@ -2032,6 +2753,346 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       // ignore
     }
   }, [selectedSemanticRow, semanticData]);
+
+  const commitNodeEdit = useCallback(() => {
+    if (!editingNodeId) return;
+    const newLabel = (editingNodeValue || '').trim();
+    const oldId = editingNodeId;
+    try {
+      // update node label in-place for immediate feedback
+      const nodesDS = nodesDSRef.current;
+      if (nodesDS) {
+        try {
+          nodesDS.update({ id: oldId, label: newLabel });
+        } catch (e) {
+          // ignore
+        }
+      }
+      // notify parent to update semantic data (this will cause a full rebuild)
+      if (typeof onNodeLabelChange === 'function') {
+        onNodeLabelChange(oldId, newLabel);
+      }
+    } catch (e) {
+      console.error('[NetworkVisualization] commitNodeEdit error:', e);
+    }
+    setEditingNodeId(null);
+    setEditingNodeValue('');
+  }, [editingNodeId, editingNodeValue, onNodeLabelChange]);
+
+  const commitEdgeEdit = useCallback(() => {
+    if (editingEdgeId == null) return;
+    const newLabel = (editingEdgeValue || '').trim();
+    const thisEdgeId = editingEdgeId;
+    try {
+      const edgesDS = edgesDSRef.current;
+      if (edgesDS) {
+        try { edgesDS.update({ id: thisEdgeId, label: newLabel }); } catch (e) {}
+      }
+      if (typeof onNodeLabelChange === 'function') {
+        // backwards-compatible: if parent passed only onNodeLabelChange, it might update rows by id too
+      }
+      if (typeof onEdgeLabelChange === 'function') {
+        onEdgeLabelChange(thisEdgeId, newLabel);
+      }
+    } catch (e) {
+      console.error('[NetworkVisualization] commitEdgeEdit error:', e);
+    }
+    setEditingEdgeId(null);
+    setEditingEdgeValue('');
+  }, [editingEdgeId, editingEdgeValue, onEdgeLabelChange, onNodeLabelChange]);
+
+  const cancelEdgeEdit = useCallback(() => {
+    setEditingEdgeId(null);
+    setEditingEdgeValue('');
+  }, []);
+
+  const addNewNode = useCallback(() => {
+    const nodeLabel = prompt('新しいノードのラベルを入力してください:');
+    if (!nodeLabel || nodeLabel.trim() === '') return;
+    
+    try {
+      const nodesDS = nodesDSRef.current;
+      const network = networkInstanceRef.current;
+      if (!nodesDS || !network) return;
+      // 初回ノード追加時にローディング状態が残っている場合は解除する
+      if (isLoading) {
+        setIsLoading(false);
+      }
+      
+      // 重複チェック
+      const existingNodes = nodesDS.get();
+      const isDuplicate = existingNodes.some((n: any) => n.id === nodeLabel || n.label === nodeLabel);
+      if (isDuplicate) {
+        alert('同じラベルのノードが既に存在します');
+        return;
+      }
+      
+      // 既存ノードの位置を取得して中心を計算
+      let centerX = 0;
+      let centerY = 0;
+      
+      if (existingNodes.length > 0) {
+        try {
+          const nodeIds = existingNodes.map((n: any) => n.id);
+          const positions = network.getPositions(nodeIds);
+          let sumX = 0;
+          let sumY = 0;
+          let count = 0;
+          
+          Object.values(positions).forEach((pos: any) => {
+            if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
+              sumX += pos.x;
+              sumY += pos.y;
+              count++;
+            }
+          });
+          
+          if (count > 0) {
+            centerX = sumX / count;
+            centerY = sumY / count;
+          }
+        } catch (e) {
+          console.warn('[NetworkVisualization] Could not get node positions:', e);
+        }
+      }
+      
+      // 中心付近にランダムオフセットを加えて配置（範囲を狭く）
+      const offsetRange = 80;
+      const newNode = {
+        id: nodeLabel,
+        label: nodeLabel,
+        shape: 'ellipse',
+        color: {
+          background: '#86efac',
+          border: '#1f2937',
+          highlight: { background: '#22c55e', border: '#111827' }
+        },
+        font: { 
+          color: '#1f2937',
+          size: 14,
+          face: 'sans-serif'
+        },
+        widthConstraint: {
+          minimum: 60,
+          maximum: 200
+        },
+        x: centerX + (Math.random() * offsetRange - offsetRange / 2),
+        y: centerY + (Math.random() * offsetRange - offsetRange / 2)
+      };
+      
+      nodesDS.add(newNode);
+      
+      // 物理演算を一時的に有効化してレイアウト調整
+      if (network) {
+        network.setOptions({ physics: { enabled: true } });
+        setTimeout(() => {
+          network.setOptions({ physics: { enabled: false } });
+        }, 1000);
+      }
+    } catch (e) {
+      console.error('[NetworkVisualization] addNewNode error:', e);
+      alert('ノードの追加に失敗しました');
+    }
+  }, []);
+
+  const toggleAddEdgeMode = useCallback(() => {
+    const nodesDS = nodesDSRef.current;
+    if (!nodesDS) {
+      alert('ネットワークが初期化されていません');
+      return;
+    }
+
+    const allNodes = nodesDS.get();
+    if (allNodes.length < 2) {
+      alert('述語（エッジ）を追加するには、最低2つのノードが必要です');
+      return;
+    }
+
+    // モードを切り替え
+    setIsAddingEdge(prev => !prev);
+    setAddEdgeFromNode(null);
+    setAddEdgeToNode(null);
+  }, []);
+
+  const completeAddEdge = useCallback((fromNodeId: string, toNodeId: string) => {
+    const predicate = prompt('述語を入力してください:');
+    if (!predicate || predicate.trim() === '') {
+      setIsAddingEdge(false);
+      setAddEdgeFromNode(null);
+      setAddEdgeToNode(null);
+      return;
+    }
+
+    try {
+      const nodesDS = nodesDSRef.current;
+      if (!nodesDS) return;
+      
+      const fromNode = nodesDS.get(fromNodeId);
+      const toNode = nodesDS.get(toNodeId);
+      
+      if (!fromNode || !toNode) {
+        alert('ノードが見つかりません');
+        return;
+      }
+
+      // 新しいセマンティック行を作成
+      const newRow = {
+        id: Date.now() + Math.random(),
+        subject: fromNode.label,
+        predicate: predicate.trim(),
+        object: toNode.label,
+        metacognition: '',
+        visibility: 'explicit',
+        lineRanges: [],
+        textContent: '',
+        lastKnownPosition: 0
+      };
+
+      // セマンティックデータに追加
+      if (typeof onSemanticChange === 'function') {
+        const currentSlideData = semanticData[currentSlideIndex] || [];
+        onSemanticChange(currentSlideIndex, [...currentSlideData, newRow]);
+      }
+      
+      // モードをリセット
+      setIsAddingEdge(false);
+      setAddEdgeFromNode(null);
+      setAddEdgeToNode(null);
+    } catch (e) {
+      console.error('[NetworkVisualization] completeAddEdge error:', e);
+      alert('述語の追加に失敗しました');
+    }
+  }, [semanticData, currentSlideIndex, onSemanticChange]);
+  
+  // completeAddEdgeをrefに保存
+  useEffect(() => {
+    completeAddEdgeRef.current = completeAddEdge;
+  }, [completeAddEdge]);
+
+  const cancelNodeEdit = useCallback(() => {
+    setEditingNodeId(null);
+    setEditingNodeValue('');
+  }, []);
+
+  const reorganizeLayout = useCallback(() => {
+    const network = networkInstanceRef.current;
+    if (!network) {
+      alert('ネットワークが初期化されていません');
+      return;
+    }
+
+    try {
+      // まず即座にネットワーク全体をフィット（ズームアウトしすぎた状態から復帰）
+      network.fit({
+        animation: {
+          duration: 300,
+          easingFunction: 'easeInOutQuad'
+        }
+      });
+      
+      // 少し待ってから物理演算を有効化してレイアウトを再計算
+      setTimeout(() => {
+        network.setOptions({ 
+          physics: { 
+            enabled: true,
+            stabilization: {
+              enabled: true,
+              iterations: 200,
+              updateInterval: 50
+            }
+          } 
+        });
+
+        // 安定化が完了したら物理演算を無効化し、再度フィット
+        network.once('stabilizationIterationsDone', () => {
+          network.setOptions({ physics: { enabled: false } });
+          // ネットワーク全体が見えるようにフィット
+          network.fit({
+            animation: {
+              duration: 500,
+              easingFunction: 'easeInOutQuad'
+            }
+          });
+        });
+
+        // タイムアウト後に強制的に物理演算を停止し、フィット
+        setTimeout(() => {
+          network.setOptions({ physics: { enabled: false } });
+          // ネットワーク全体が見えるようにフィット
+          network.fit({
+            animation: {
+              duration: 500,
+              easingFunction: 'easeInOutQuad'
+            }
+          });
+        }, 3000);
+      }, 350); // フィットアニメーションが完了してから物理演算を開始
+    } catch (e) {
+      console.error('[NetworkVisualization] reorganizeLayout error:', e);
+      alert('レイアウト整理に失敗しました');
+    }
+  }, []);
+
+  // エッジ追加モード時の矢印描画
+  useEffect(() => {
+    if (!isAddingEdge || !addEdgeFromNode || !addEdgeCanvasRef.current || !networkInstanceRef.current) {
+      return;
+    }
+
+    const canvas = addEdgeCanvasRef.current;
+    const network = networkInstanceRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // キャンバスサイズを親要素に合わせる
+    const parent = canvas.parentElement;
+    if (parent) {
+      canvas.width = parent.clientWidth;
+      canvas.height = parent.clientHeight;
+    }
+
+    // 描画をクリア
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    try {
+      // 始点ノードの位置を取得
+      const positions = network.getPositions([addEdgeFromNode]);
+      const fromPos = positions[addEdgeFromNode];
+      if (!fromPos) return;
+
+      // キャンバス座標に変換
+      const fromDOM = network.canvasToDOM(fromPos);
+
+      // 矢印を描画
+      ctx.strokeStyle = '#3b82f6';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(fromDOM.x, fromDOM.y);
+      ctx.lineTo(addEdgeMousePos.x, addEdgeMousePos.y);
+      ctx.stroke();
+
+      // 矢印の先端を描画
+      const angle = Math.atan2(addEdgeMousePos.y - fromDOM.y, addEdgeMousePos.x - fromDOM.x);
+      const arrowLength = 15;
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#3b82f6';
+      ctx.beginPath();
+      ctx.moveTo(addEdgeMousePos.x, addEdgeMousePos.y);
+      ctx.lineTo(
+        addEdgeMousePos.x - arrowLength * Math.cos(angle - Math.PI / 6),
+        addEdgeMousePos.y - arrowLength * Math.sin(angle - Math.PI / 6)
+      );
+      ctx.lineTo(
+        addEdgeMousePos.x - arrowLength * Math.cos(angle + Math.PI / 6),
+        addEdgeMousePos.y - arrowLength * Math.sin(angle + Math.PI / 6)
+      );
+      ctx.closePath();
+      ctx.fill();
+    } catch (e) {
+      console.error('[NetworkVisualization] arrow draw error:', e);
+    }
+  }, [isAddingEdge, addEdgeFromNode, addEdgeMousePos]);
   
   if (networkError) {
     return (
@@ -2044,16 +3105,108 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   }
   
   return (
-    <div className="h-full p-3 bg-gray-50 rounded network-visualization" onPointerDown={(e) => { e.stopPropagation(); }} onMouseDown={(e) => { e.stopPropagation(); }} onClick={(e) => { e.stopPropagation(); }}>
-      <div className="w-full h-full bg-white border border-gray-300 rounded relative">
-        <div ref={networkRef} className="w-full h-full" />
+    <div 
+      className="h-full p-3 bg-gray-50 rounded network-visualization" 
+      onPointerDown={(e) => { e.stopPropagation(); }} 
+      onMouseDown={(e) => { e.stopPropagation(); }} 
+      onClick={(e) => { e.stopPropagation(); }}
+      onContextMenu={(e) => { e.preventDefault(); }}
+    >
+      <div 
+        className="w-full h-full bg-white border border-gray-300 rounded relative"
+        onMouseMove={(e) => {
+          if (isAddingEdge && addEdgeFromNode) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setAddEdgeMousePos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+          }
+        }}
+        onContextMenu={(e) => { e.preventDefault(); }}
+      >
+        <div ref={networkRef} className="w-full h-full" onContextMenu={(e) => { e.preventDefault(); }} />
+        {isAddingEdge && addEdgeFromNode && (
+          <canvas
+            ref={addEdgeCanvasRef}
+            className="absolute inset-0 pointer-events-none"
+            style={{ zIndex: 5 }}
+          />
+        )}
+        {editingNodeId && (
+          <div
+            className="absolute"
+            style={{ left: editingNodeStyle.left, top: editingNodeStyle.top, zIndex: 9999 }}
+            onMouseDown={(e) => { e.stopPropagation(); }}
+          >
+            <input
+              value={editingNodeValue}
+              onChange={(e) => setEditingNodeValue(e.target.value)}
+              onBlur={() => { commitNodeEdit(); }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); commitNodeEdit(); }
+                if (e.key === 'Escape') { e.preventDefault(); cancelNodeEdit(); }
+              }}
+              className="border border-gray-300 rounded px-2 py-1 text-sm bg-white"
+              style={{ minWidth: 120 }}
+              autoFocus
+            />
+          </div>
+        )}
+        {editingEdgeId != null && (
+          <div
+            className="absolute"
+            style={{ left: editingEdgeStyle.left, top: editingEdgeStyle.top, zIndex: 9999 }}
+            onMouseDown={(e) => { e.stopPropagation(); }}
+          >
+            <input
+              value={editingEdgeValue}
+              onChange={(e) => setEditingEdgeValue(e.target.value)}
+              onBlur={() => { commitEdgeEdit(); }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); commitEdgeEdit(); }
+                if (e.key === 'Escape') { e.preventDefault(); cancelEdgeEdit(); }
+              }}
+              className="border border-gray-300 rounded px-2 py-1 text-sm bg-white"
+              style={{ minWidth: 120 }}
+              autoFocus
+            />
+          </div>
+        )}
         {isLoading && (
-          <div className="absolute inset-0 bg-white bg-opacity-75 flex items-center justify-center">
+          <div className="absolute inset-0 bg-white bg-opacity-75 flex items-center justify-center pointer-events-none">
             <div className="text-gray-600">ネットワークを読み込み中...</div>
           </div>
         )}
-        <div className="absolute top-2 right-2 text-xs text-gray-500 bg-white px-2 py-1 rounded shadow">
-          マウスホイール: ズーム | ドラッグ: ノード移動
+        <div className="absolute top-2 left-2 z-10 flex gap-2">
+          <button
+            onClick={addNewNode}
+            className="bg-blue-500 hover:bg-blue-600 text-white text-xs px-3 py-1.5 rounded shadow flex items-center gap-1"
+            title="新しい主語・目的語ノードを追加"
+          >
+            <Plus size={14} />
+            主語・目的語追加
+          </button>
+          <button
+            onClick={toggleAddEdgeMode}
+            className={`text-white text-xs px-3 py-1.5 rounded shadow flex items-center gap-1 ${
+              isAddingEdge ? 'bg-red-500 hover:bg-red-600' : 'bg-green-500 hover:bg-green-600'
+            }`}
+            title="新しい述語（エッジ）を追加"
+          >
+            <Plus size={14} />
+            {isAddingEdge ? '追加モード解除' : '述語追加'}
+          </button>
+        </div>
+        <div className="absolute top-2 right-2 z-10 flex flex-col gap-2 items-end">
+          <button
+            onClick={reorganizeLayout}
+            className="bg-purple-500 hover:bg-purple-600 text-white text-xs px-3 py-1.5 rounded shadow flex items-center gap-1"
+            title="ノードの位置を整理"
+          >
+            <Settings size={14} />
+            位置を整理
+          </button>
+          <div className="text-xs text-gray-500 bg-white px-2 py-1 rounded shadow">
+            マウスホイール: ズーム | ドラッグ: ノード移動
+          </div>
         </div>
       </div>
     </div>
@@ -2802,7 +3955,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onShowGeneralStructure }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onShowGeneralStructure?: () => void }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const areas = [
     {
@@ -3038,10 +4191,18 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onShowGeneralStru
   useEffect(() => {
     setSelectedIndices(highlightedIndices.filter(idx => idx >= 0 && idx < areas.length));
   }, [highlightedIndices]);
+  
   const handleClick = (idx: number) => {
     setSelectedIndices([idx]);
     if (onAreaClick) onAreaClick(idx);
   };
+  
+  const handleContextMenu = (idx: number, e: React.MouseEvent) => {
+    e.preventDefault();
+    setSelectedIndices([idx]); // 右クリックでもハイライト
+    if (onAreaContextMenu) onAreaContextMenu(idx);
+  };
+  
   return (
     <div className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col">
       <div className="flex items-center justify-between mb-4">
@@ -3061,6 +4222,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onShowGeneralStru
             key={idx}
             className={`border rounded p-3 cursor-pointer transition-colors ${selectedIndices.includes(idx) ? 'bg-blue-200 border-blue-500' : 'bg-gray-50'}`}
             onClick={() => handleClick(idx)}
+            onContextMenu={(e) => handleContextMenu(idx, e)}
           >
             <div className="font-semibold mb-2">{area.title}</div>
             {area.content && <div className="mt-2">{area.content}</div>}
@@ -3277,6 +4439,7 @@ function MelageEditor() {
   const [markdownContextMenu, setMarkdownContextMenu] = useState<any>(null);
   // slide-content右クリックメニュー（対応付け用）
   const [slideContentContextMenu, setSlideContentContextMenu] = useState<any>(null);
+  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number } | null>(null);
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
   const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
   const [selectedRange, setSelectedRange] = useState<any>(null);
@@ -3441,6 +4604,82 @@ function MelageEditor() {
             }
           }
         });
+
+        // ネットワーク上での右クリック（コンテキスト）処理：
+        // (Moved to NetworkVisualization; remove from this slide-content saved-selection effect)
+        /* const handleNetworkContext = function(params: any) {
+          try {
+            const scc = (slideContentContextMenuRef && slideContentContextMenuRef.current) ? slideContentContextMenuRef.current : null;
+            if (!scc) return; // slide-content 側で対応付け操作がアクティブでない
+
+            // params may include edges similar to click/doubleClick events
+            const edgesDS = edgesDSRef.current;
+            if (!edgesDS) return;
+
+            let edgeId: any = null;
+            if (params && params.edges && params.edges.length > 0) edgeId = params.edges[0];
+            if (!edgeId && params && (params.edge || params.edgeId)) edgeId = params.edge || params.edgeId;
+            if (!edgeId) return;
+
+            const edge = edgesDS.get(edgeId);
+            if (!edge) return;
+
+            // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
+            let foundSlideIdx: number | null = null;
+            let foundLocalIdx: number | null = null;
+            Object.keys(semanticData || {}).forEach((sKey) => {
+              const slideIdx = parseInt(sKey, 10);
+              const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+              arr.forEach((row: any, idx: number) => {
+                if (foundSlideIdx !== null) return;
+                if (!row) return;
+                if (row.id != null && row.id === edgeId) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                } else if (row.subject === edge.from && row.object === edge.to) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                }
+              });
+            });
+
+            if (foundSlideIdx == null || foundLocalIdx == null) {
+              // No matching semantic row found; nothing to attach to
+              return;
+            }
+
+            const currentSlideData = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
+            const targetRow = { ...(currentSlideData[foundLocalIdx] || {}) };
+            if (!Array.isArray(targetRow.lineRanges)) targetRow.lineRanges = [];
+
+            // Add the highlighted global line range(s)
+            if (Array.isArray(scc.globalLineIndices) && scc.globalLineIndices.length > 0) {
+              const minLine = Math.min(...scc.globalLineIndices);
+              const maxLine = Math.max(...scc.globalLineIndices);
+              targetRow.lineRanges.push({ start: minLine, end: maxLine });
+            } else if (scc.globalLineIdx !== undefined) {
+              targetRow.lineRanges.push({ start: scc.globalLineIdx, end: scc.globalLineIdx });
+            }
+
+            targetRow.visibility = 'explicit';
+            currentSlideData[foundLocalIdx] = targetRow;
+            if (typeof onSemanticChange === 'function') {
+              onSemanticChange(foundSlideIdx, currentSlideData);
+            }
+
+            // cleanup slide-content context UI and saved selection
+            try { if (typeof setSlideContentContextMenu === 'function') setSlideContentContextMenu(null); } catch (e) {}
+            try { if (typeof setHighlightedSemanticRows === 'function') setHighlightedSemanticRows([]); } catch (e) {}
+            try { if (typeof clearSavedSelection === 'function') clearSavedSelection(); } catch (e) {}
+
+          } catch (err) {
+            console.error('[NetworkVisualization] handleNetworkContext error:', err);
+          }
+        };
+
+        // Register context handlers (cover possible event names)
+        try { network.on('oncontext', handleNetworkContext); } catch (e) {}
+        try { network.on('contextmenu', handleNetworkContext); } catch (e) {} */
         return;
       }
       
@@ -4084,10 +5323,10 @@ function MelageEditor() {
       // insert an ol but show literal "1)" markers inside each li when caret-collapsed
       if (!range || (range && range.collapsed)) {
         const num = orderedCounterRef.current || 1;
-        html = `<ol style=\"list-style-type:none; margin:0; padding-left:1.25rem\"><li>${num}) リスト項目</li></ol>`;
+        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>${num}) リスト項目</li></ol>`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       } else {
-        html = `<ol style=\"list-style-type:none; margin:0; padding-left:1.25rem\"><li>リスト項目</li></ol>`;
+        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>リスト項目</li></ol>`;
       }
     } else if (type === 'ordered') {
       // If selection is collapsed (caret-only) we want to continue numbering from orderedCounterRef
@@ -4098,17 +5337,17 @@ function MelageEditor() {
         startAttr = ` start=\"${num}\"`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       }
-  html = `<ol style="list-style-type:decimal;margin:0;padding-left:1.25rem"${startAttr}><li>リスト項目</li></ol>`;
+  html = `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}><li>リスト項目</li></ol>`;
     } else if (type === 'checkbox') {
-      html = '<ul style="list-style-type: none; margin:0; padding-left:1.25rem"><li><input type="checkbox" disabled /> <span>リスト項目</span></li></ul>';
+      html = '<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem"><li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>リスト項目</span></li></ul>';
     } else if (type === 'unordered-asterisk') {
-      html = '<ul style="list-style-type: circle; margin:0; padding-left:1.25rem"><li>リスト項目</li></ul>';
+      html = '<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
     } else if (type === 'unordered-plus') {
-      html = '<ul style="list-style-type: square; margin:0; padding-left:1.25rem"><li>リスト項目</li></ul>';
+      html = '<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
     } else if (type === 'unordered-dash') {
-      html = '<ul style="list-style-type: disc; margin:0; padding-left:1.25rem"><li>リスト項目</li></ul>';
+      html = '<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
     } else {
-      html = '<ul><li>リスト項目</li></ul>';
+      html = '<ul class="list-disc"><li>リスト項目</li></ul>';
     }
 
     if (!range) {
@@ -7009,6 +8248,10 @@ function MelageEditor() {
                   <MetaCognitionPanel 
                     highlightedIndices={highlightedMetaAreas} 
                     onAreaClick={handleMetaAreaClick}
+                    onAreaContextMenu={(index) => {
+                      setMetaCognitionContextMenu({ areaIndex: index });
+                      setHighlightedMetaAreas([index]); // 右クリックでハイライト
+                    }}
                     onShowGeneralStructure={() => setShowGeneralStructure(true)}
                   />
                 </div>
@@ -7040,6 +8283,8 @@ function MelageEditor() {
                 slideContentContextMenu={slideContentContextMenu}
                 setSlideContentContextMenu={setSlideContentContextMenu}
                 setHighlightedSemanticRows={setHighlightedSemanticRows}
+                metaCognitionContextMenu={metaCognitionContextMenu}
+                setMetaCognitionContextMenu={setMetaCognitionContextMenu}
                 clearSavedSelection={clearSavedSelection}
               />
             </div>
