@@ -530,6 +530,17 @@ const htmlToMarkdown = (html: string) => {
   for (let i = 0; i < normalized.length; i++) {
     const cur = normalized[i];
     if (cur === '') {
+      // If the next non-empty block is a list, skip emitting this empty line
+      // to avoid producing an extra blank line before lists.
+      let nextIdx = i + 1;
+      while (nextIdx < normalized.length && normalized[nextIdx] === '') nextIdx++;
+      const next = normalized[nextIdx];
+      const nextTrim = typeof next === 'string' ? next.trim() : '';
+      const looksLikeList = /^(-\s|-[^\s]|[*+]\s|\d+[\.|\)]\s?)/.test(nextTrim);
+      if (looksLikeList) {
+        continue;
+      }
+
       if (mdParts.length === 0 || mdParts[mdParts.length - 1] !== '') mdParts.push('');
     } else {
       mdParts.push(cur);
@@ -1626,6 +1637,7 @@ const UnifiedSemanticEditor = ({
           semanticData={semanticData}
           currentSlideIndex={currentSlideIndex}
           selectedSemanticRow={selectedSemanticRow}
+<<<<<<< Updated upstream
           editingCell={editingCell}
           setTempValue={setTempValue}
           onSemanticChange={onSemanticChange}
@@ -1696,6 +1708,21 @@ const UnifiedSemanticEditor = ({
               });
             } catch (e) {
               console.error('[UnifiedSemanticEditor] onEdgeLabelChange error:', e);
+=======
+          onNetworkItemClick={(label: string, kind: string) => {
+            // Only copy into the focused semantic editing field when a subject/predicate/object
+            // textarea/input is currently being edited (i.e. editingCell exists).
+            try {
+              if (!editingCell) return;
+              const field = editingCell.field;
+              if (field === 'subject' || field === 'predicate' || field === 'object') {
+                // If clicked an edge (kind === 'edge') and predicate is focused, copy the edge label.
+                // For node clicks, copy the node label into subject/object as appropriate.
+                setTempValue(label || '');
+              }
+            } catch (e) {
+              // ignore
+>>>>>>> Stashed changes
             }
           }}
         />
@@ -1705,7 +1732,11 @@ const UnifiedSemanticEditor = ({
 };
 
 // ==================== ネットワークビジュアライゼーションコンポーネント ====================
+<<<<<<< Updated upstream
 const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, editingCell, setTempValue, onNodeLabelChange, onEdgeLabelChange, onSemanticChange, slideContentContextMenu, setSlideContentContextMenu, setHighlightedSemanticRows, setSemanticHighlightedLines, setSelectedSemanticRows, metaCognitionContextMenu, setMetaCognitionContextMenu, setHighlightedMetaAreas, clearSavedSelection }) => {
+=======
+const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, onNetworkItemClick }: any) => {
+>>>>>>> Stashed changes
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
   const nodesDSRef = useRef<any>(null);
@@ -2281,6 +2312,31 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         network.once('stabilizationIterationsDone', function() {
           network.setOptions({ physics: { enabled: false } });
           setIsLoading(false);
+        });
+
+        // ノード/エッジのクリックを親に伝える（ラベルを渡す）
+        network.on('click', function(params: any) {
+          try {
+            if (!onNetworkItemClick) return;
+            // ノードがクリックされた場合
+            if (params.nodes && params.nodes.length > 0) {
+              const nodeId = params.nodes[0];
+              const node = nodesDSRef.current ? nodesDSRef.current.get(nodeId) : null;
+              const label = (node && (node.label || node.id)) ? (node.label || node.id) : String(nodeId);
+              onNetworkItemClick(label, 'node');
+              return;
+            }
+            // エッジがクリックされた場合
+            if (params.edges && params.edges.length > 0) {
+              const edgeId = params.edges[0];
+              const edge = edgesDSRef.current ? edgesDSRef.current.get(edgeId) : null;
+              const label = (edge && edge.label) ? edge.label : '';
+              onNetworkItemClick(label, 'edge');
+              return;
+            }
+          } catch (e) {
+            // ignore
+          }
         });
         
         // ノードが0個の場合はstabilizationが実行されないため、即座にローディングを解除
@@ -2961,7 +3017,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       }
     };
     
-  }, [semanticData, currentSlideIndex]);
+  }, [semanticData, currentSlideIndex, onNetworkItemClick]);
 
   // When selectedSemanticRow changes, update node colors in-place instead of recreating the network
   useEffect(() => {
@@ -5763,10 +5819,10 @@ function MelageEditor() {
       // insert an ol but show literal "1)" markers inside each li when caret-collapsed
       if (!range || (range && range.collapsed)) {
         const num = orderedCounterRef.current || 1;
-        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>${num}) リスト項目</li></ol>`;
+        html = `<div class="melage-list-wrapper">` + `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>${num}) リスト項目</li></ol>` + `</div>`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       } else {
-        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>リスト項目</li></ol>`;
+        html = `<div class="melage-list-wrapper">` + `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>リスト項目</li></ol>` + `</div>`;
       }
     } else if (type === 'ordered') {
       // If selection is collapsed (caret-only) we want to continue numbering from orderedCounterRef
@@ -5777,17 +5833,17 @@ function MelageEditor() {
         startAttr = ` start=\"${num}\"`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       }
-  html = `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}><li>リスト項目</li></ol>`;
+  html = `<div class="melage-list-wrapper">` + `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}><li>リスト項目</li></ol>` + `</div>`;
     } else if (type === 'checkbox') {
-      html = '<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem"><li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>リスト項目</span></li></ul>';
+      html = '<div class="melage-list-wrapper">' + '<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem"><li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>リスト項目</span></li></ul>' + '</div>';
     } else if (type === 'unordered-asterisk') {
-      html = '<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
+      html = '<div class="melage-list-wrapper">' + '<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>' + '</div>';
     } else if (type === 'unordered-plus') {
-      html = '<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
+      html = '<div class="melage-list-wrapper">' + '<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>' + '</div>';
     } else if (type === 'unordered-dash') {
-      html = '<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
+      html = '<div class="melage-list-wrapper">' + '<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>' + '</div>';
     } else {
-      html = '<ul class="list-disc"><li>リスト項目</li></ul>';
+      html = '<div class="melage-list-wrapper">' + '<ul class="list-disc"><li>リスト項目</li></ul>' + '</div>';
     }
 
     if (!range) {
