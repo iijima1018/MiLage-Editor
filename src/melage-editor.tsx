@@ -530,17 +530,6 @@ const htmlToMarkdown = (html: string) => {
   for (let i = 0; i < normalized.length; i++) {
     const cur = normalized[i];
     if (cur === '') {
-      // If the next non-empty block is a list, skip emitting this empty line
-      // to avoid producing an extra blank line before lists.
-      let nextIdx = i + 1;
-      while (nextIdx < normalized.length && normalized[nextIdx] === '') nextIdx++;
-      const next = normalized[nextIdx];
-      const nextTrim = typeof next === 'string' ? next.trim() : '';
-      const looksLikeList = /^(-\s|-[^\s]|[*+]\s|\d+[\.|\)]\s?)/.test(nextTrim);
-      if (looksLikeList) {
-        continue;
-      }
-
       if (mdParts.length === 0 || mdParts[mdParts.length - 1] !== '') mdParts.push('');
     } else {
       mdParts.push(cur);
@@ -554,6 +543,71 @@ const htmlToMarkdown = (html: string) => {
   } catch (e) {
     return '';
   }
+};
+
+// Remove empty placeholder blocks (e.g., <div><br></div>) that end up next to list elements
+// so we don't emit unintended blank lines when converting back to Markdown.
+const removeEmptyBlocksAdjacentToLists = (rootEl: HTMLElement | null) => {
+  if (!rootEl) return;
+  let scope: HTMLElement | null = rootEl;
+  if (!scope.classList?.contains('slide-content')) {
+    const inner = scope.querySelector?.('.slide-content') as HTMLElement | null;
+    if (inner) {
+      scope = inner;
+    }
+  }
+  if (!scope) return;
+
+  const isOrWrapsList = (el: Element | null) => {
+    if (!el) return false;
+    const tag = el.tagName?.toLowerCase();
+    if (tag === 'ul' || tag === 'ol') return true;
+    if ('querySelector' in el) {
+      try {
+        return !!(el as HTMLElement).querySelector('ul,ol');
+      } catch (e) {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const children = Array.from(scope.children) as HTMLElement[];
+  children.forEach((child) => {
+    const tag = child.tagName?.toLowerCase();
+    if (tag !== 'div' && tag !== 'p' && tag !== 'section') return;
+
+    const isSlideBlank = child.getAttribute('data-melage-blank') != null || child.classList?.contains('slide-blank');
+
+    const hasMeaningfulContent = isSlideBlank ? false : Array.from(child.childNodes).some((node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = (node.nodeValue || '').replace(/\u200b/g, '').replace(/\u00a0/g, '').trim();
+        return text.length > 0;
+      }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as HTMLElement;
+        const childTag = el.tagName.toLowerCase();
+        if (childTag === 'br') return false;
+        if (childTag === 'span' && (el.textContent || '').replace(/\u200b/g, '').replace(/\u00a0/g, '').trim() === '') {
+          return false;
+        }
+        if (childTag === 'ul' || childTag === 'ol') return true;
+        return true;
+      }
+      return false;
+    });
+
+    if (hasMeaningfulContent) return;
+
+    const prev = child.previousElementSibling;
+    const next = child.nextElementSibling;
+    const prevIsList = isOrWrapsList(prev);
+    const nextIsList = isOrWrapsList(next);
+
+    if (prevIsList || nextIsList) {
+      child.remove();
+    }
+  });
 };
 // スライドの開始行を計算
 const calculateSlideStartLine = (slideIndex: any, markdown: any) => {
@@ -689,38 +743,6 @@ const SlideContentContextMenu = ({ x, y, onClose, onAssociate }: any) => (
   </div>
 );
 
-const EdgeVisibilityContextMenu = ({ x, y, onClose, onSelect }: { x: number; y: number; onClose: () => void; onSelect: (mode: 'explicit' | 'implicit') => void }) => (
-  <div
-    className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[180px]"
-    style={{ left: x, top: y }}
-    onClick={(e) => e.stopPropagation()}
-  >
-    <div className="px-4 py-2 text-xs text-gray-500 border-b border-gray-200">
-      エッジの顕在性を選択
-    </div>
-    <button
-      onClick={() => onSelect('explicit')}
-      className="w-full text-left px-4 py-2 hover:bg-gray-100 text-sm flex items-center gap-2"
-    >
-      <span className="inline-block h-3 w-3 rounded-full bg-green-300 border border-black" aria-hidden />
-      明示的（緑）
-    </button>
-    <button
-      onClick={() => onSelect('implicit')}
-      className="w-full text-left px-4 py-2 hover:bg-gray-100 text-sm flex items-center gap-2"
-    >
-      <span className="inline-block h-3 w-3 rounded-full bg-cyan-300 border border-black" aria-hidden />
-      暗黙的（水色）
-    </button>
-    <button
-      onClick={onClose}
-      className="w-full text-left px-4 py-2 hover:bg-gray-50 text-sm text-gray-600"
-    >
-      キャンセル
-    </button>
-  </div>
-);
-
 const NodeContextMenu = ({ x, y, onClose, onDelete }: { x: number; y: number; onClose: () => void; onDelete: () => void }) => (
   <div
     className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
@@ -733,6 +755,54 @@ const NodeContextMenu = ({ x, y, onClose, onDelete }: { x: number; y: number; on
     >
       <span className="inline-block h-3 w-3 rounded-full bg-red-500" aria-hidden />
       ノードの削除
+    </button>
+    <button
+      onClick={onClose}
+      className="w-full text-left px-4 py-2 hover:bg-gray-50 text-sm text-gray-600"
+    >
+      キャンセル
+    </button>
+  </div>
+);
+
+const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibility, onDelete }: {
+  x: number;
+  y: number;
+  showVisibilityOptions: boolean;
+  onClose: () => void;
+  onSelectVisibility: (mode: 'explicit' | 'implicit') => void;
+  onDelete: () => void;
+}) => (
+  <div
+    className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[180px]"
+    style={{ left: x, top: y }}
+    onClick={(e) => e.stopPropagation()}
+  >
+    {showVisibilityOptions && (
+      <>
+        <button
+          onClick={() => onSelectVisibility('explicit')}
+          className="w-full text-left px-4 py-2 hover:bg-green-50 text-sm flex items-center gap-2"
+        >
+          <span className="inline-block h-3 w-3 rounded-full bg-green-300 border border-black" aria-hidden />
+          明示的（緑）
+        </button>
+        <button
+          onClick={() => onSelectVisibility('implicit')}
+          className="w-full text-left px-4 py-2 hover:bg-cyan-50 text-sm flex items-center gap-2"
+        >
+          <span className="inline-block h-3 w-3 rounded-full bg-cyan-300 border border-black" aria-hidden />
+          暗黙的（水色）
+        </button>
+        <div className="border-t border-gray-200 my-1" />
+      </>
+    )}
+    <button
+      onClick={onDelete}
+      className="w-full text-left px-4 py-2 hover:bg-red-50 text-sm text-red-600 flex items-center gap-2"
+    >
+      <Trash2 size={14} />
+      エッジの削除
     </button>
     <button
       onClick={onClose}
@@ -1637,7 +1707,6 @@ const UnifiedSemanticEditor = ({
           semanticData={semanticData}
           currentSlideIndex={currentSlideIndex}
           selectedSemanticRow={selectedSemanticRow}
-<<<<<<< Updated upstream
           editingCell={editingCell}
           setTempValue={setTempValue}
           onSemanticChange={onSemanticChange}
@@ -1708,21 +1777,6 @@ const UnifiedSemanticEditor = ({
               });
             } catch (e) {
               console.error('[UnifiedSemanticEditor] onEdgeLabelChange error:', e);
-=======
-          onNetworkItemClick={(label: string, kind: string) => {
-            // Only copy into the focused semantic editing field when a subject/predicate/object
-            // textarea/input is currently being edited (i.e. editingCell exists).
-            try {
-              if (!editingCell) return;
-              const field = editingCell.field;
-              if (field === 'subject' || field === 'predicate' || field === 'object') {
-                // If clicked an edge (kind === 'edge') and predicate is focused, copy the edge label.
-                // For node clicks, copy the node label into subject/object as appropriate.
-                setTempValue(label || '');
-              }
-            } catch (e) {
-              // ignore
->>>>>>> Stashed changes
             }
           }}
         />
@@ -1732,11 +1786,7 @@ const UnifiedSemanticEditor = ({
 };
 
 // ==================== ネットワークビジュアライゼーションコンポーネント ====================
-<<<<<<< Updated upstream
 const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, editingCell, setTempValue, onNodeLabelChange, onEdgeLabelChange, onSemanticChange, slideContentContextMenu, setSlideContentContextMenu, setHighlightedSemanticRows, setSemanticHighlightedLines, setSelectedSemanticRows, metaCognitionContextMenu, setMetaCognitionContextMenu, setHighlightedMetaAreas, clearSavedSelection }) => {
-=======
-const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanticRow, onNetworkItemClick }: any) => {
->>>>>>> Stashed changes
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
   const nodesDSRef = useRef<any>(null);
@@ -1749,7 +1799,15 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   const [editingEdgeId, setEditingEdgeId] = useState<any>(null);
   const [editingEdgeValue, setEditingEdgeValue] = useState<string>('');
   const [editingEdgeStyle, setEditingEdgeStyle] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
-  const [edgeVisibilityMenu, setEdgeVisibilityMenu] = useState<any>(null);
+  const [edgeContextMenu, setEdgeContextMenu] = useState<{
+    x: number;
+    y: number;
+    edgeId: any;
+    slideIndex: number | null;
+    rowIndex: number | null;
+    lineRanges?: Array<{ start: number; end: number }>;
+    hasAssociation: boolean;
+  } | null>(null);
   const [nodeContextMenu, setNodeContextMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null);
   
   // エッジ追加モード用の状態
@@ -2313,31 +2371,6 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           network.setOptions({ physics: { enabled: false } });
           setIsLoading(false);
         });
-
-        // ノード/エッジのクリックを親に伝える（ラベルを渡す）
-        network.on('click', function(params: any) {
-          try {
-            if (!onNetworkItemClick) return;
-            // ノードがクリックされた場合
-            if (params.nodes && params.nodes.length > 0) {
-              const nodeId = params.nodes[0];
-              const node = nodesDSRef.current ? nodesDSRef.current.get(nodeId) : null;
-              const label = (node && (node.label || node.id)) ? (node.label || node.id) : String(nodeId);
-              onNetworkItemClick(label, 'node');
-              return;
-            }
-            // エッジがクリックされた場合
-            if (params.edges && params.edges.length > 0) {
-              const edgeId = params.edges[0];
-              const edge = edgesDSRef.current ? edgesDSRef.current.get(edgeId) : null;
-              const label = (edge && edge.label) ? edge.label : '';
-              onNetworkItemClick(label, 'edge');
-              return;
-            }
-          } catch (e) {
-            // ignore
-          }
-        });
         
         // ノードが0個の場合はstabilizationが実行されないため、即座にローディングを解除
         if (nodes.length === 0) {
@@ -2674,6 +2707,108 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           return Math.sqrt((px - nearestX) * (px - nearestX) + (py - nearestY) * (py - nearestY));
         };
         
+        const locateEdgeContext = (params: any) => {
+          const edgesDS = edgesDSRef.current;
+          if (!edgesDS) return null;
+          const network = networkInstanceRef.current;
+          let edgeId: any = null;
+
+          if (params?.edges && params.edges.length > 0) {
+            edgeId = params.edges[0];
+          } else if (params?.edge || params?.edgeId) {
+            edgeId = params.edge || params.edgeId;
+          } else if (params?.nodes && params.nodes.length > 0) {
+            const nodeId = params.nodes[0];
+            const allEdges = edgesDS.get();
+            const connectedEdges = allEdges.filter((e: any) => e.from === nodeId || e.to === nodeId);
+
+            if (connectedEdges.length === 1) {
+              edgeId = connectedEdges[0].id;
+            } else if (connectedEdges.length > 1) {
+              alert(`このノードには${connectedEdges.length}つのエッジが接続されています。エッジの線を直接右クリックしてください。\n\n接続エッジ:\n${connectedEdges.map((e: any) => `・${e.label || '(ラベルなし)'} (${e.from} → ${e.to})`).join('\n')}`);
+              return null;
+            }
+          } else if (params?.pointer && params.pointer.canvas && network) {
+            const clickPos = params.pointer.canvas;
+            const allEdges = edgesDS.get();
+            if (allEdges.length === 0) {
+              return null;
+            }
+
+            let nearestEdge: any = null;
+            let minDistance = Infinity;
+            const MAX_DISTANCE = 50;
+
+            allEdges.forEach((edge: any) => {
+              try {
+                const fromPos = network.getPosition(edge.from);
+                const toPos = network.getPosition(edge.to);
+
+                if (!fromPos || !toPos) return;
+
+                const distance = distanceToLineSegment(
+                  clickPos.x, clickPos.y,
+                  fromPos.x, fromPos.y,
+                  toPos.x, toPos.y
+                );
+
+                if (distance < minDistance && distance <= MAX_DISTANCE) {
+                  minDistance = distance;
+                  nearestEdge = edge;
+                }
+              } catch (e) {
+                console.warn('[NetworkVisualization] Error calculating edge distance:', e);
+              }
+            });
+
+            if (nearestEdge) {
+              edgeId = nearestEdge.id;
+            }
+          }
+
+          if (!edgeId) {
+            return null;
+          }
+
+          let edge = edgesDS.get(edgeId);
+          if (!edge) {
+            const numericId = Number(edgeId);
+            if (!Number.isNaN(numericId)) {
+              edge = edgesDS.get(numericId);
+            }
+          }
+          if (!edge) return null;
+
+          let foundSlideIdx: number | null = null;
+          let foundLocalIdx: number | null = null;
+          Object.keys(semanticData || {}).forEach((sKey) => {
+            if (foundSlideIdx !== null) return;
+            const slideIdx = parseInt(sKey, 10);
+            const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+            arr.forEach((row: any, idx: number) => {
+              if (foundSlideIdx !== null) return;
+              if (!row) return;
+              if (row.id != null && row.id === edgeId) {
+                foundSlideIdx = slideIdx;
+                foundLocalIdx = idx;
+              } else if (row.subject === edge.from && row.object === edge.to) {
+                foundSlideIdx = slideIdx;
+                foundLocalIdx = idx;
+              }
+            });
+          });
+
+          return {
+            edgeId,
+            edge,
+            slideIndex: foundSlideIdx,
+            rowIndex: foundLocalIdx,
+            row: (foundSlideIdx != null && foundLocalIdx != null && Array.isArray(semanticData?.[foundSlideIdx]))
+              ? semanticData[foundSlideIdx][foundLocalIdx]
+              : null
+          };
+        };
+        
         const handleNetworkContext = function(params: any) {
           // ブラウザのコンテキストメニューを抑制
           if (params && params.event) {
@@ -2710,11 +2845,22 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             return null;
           };
           const clickedNodeId = resolveNodeId();
+          const edgeContextInfo = locateEdgeContext(params);
           
           // どちらのコンテキストメニューも設定されていない場合のみアラート表示
           if (!scc && !mcc) {
-            if (clickedNodeId) {
-              setEdgeVisibilityMenu(null);
+            if (edgeContextInfo) {
+              setNodeContextMenu(null);
+              setEdgeContextMenu({
+                x: menuPos.x,
+                y: menuPos.y,
+                edgeId: edgeContextInfo.edgeId,
+                slideIndex: edgeContextInfo.slideIndex ?? null,
+                rowIndex: edgeContextInfo.rowIndex ?? null,
+                hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0
+              });
+            } else if (clickedNodeId) {
+              setEdgeContextMenu(null);
               setNodeContextMenu({ x: menuPos.x, y: menuPos.y, nodeId: clickedNodeId });
             } else {
               alert('エッジの対応付け手順:\n\n【slide-contentとの対応付け】\n1. slide-content領域（左側のスライド表示部分）で対応付けたい行を右クリックして黄色くハイライトさせます\n2. 黄色ハイライトが表示されたまま、ネットワークグラフ（下側）のエッジまたはノードを右クリックします\n\n【MetaCognitionPanelとの対応付け】\n1. MetaCognitionPanel（右側）で対応付けたい領域を右クリックして青くハイライトさせます\n2. 青ハイライトが表示されたまま、ネットワークグラフ（下側）のエッジまたはノードを右クリックします\n\n現在、どちらの領域も選択されていません。\n\n先にslide-contentまたはMetaCognitionPanelで対応付けたい箇所を右クリックしてから、ネットワークグラフを右クリックしてください。');
@@ -2725,123 +2871,30 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           // slide-contentの対応付け処理
           if (scc) {
             try {
-              const edgesDS = edgesDSRef.current;
-              const nodesDS = nodesDSRef.current;
-              if (!edgesDS || !nodesDS) {
+              if (!edgeContextInfo || edgeContextInfo.slideIndex == null || edgeContextInfo.rowIndex == null) {
                 return;
               }
 
-              let edgeId: any = null;
-            
-            if (params && params.edges && params.edges.length > 0) {
-              edgeId = params.edges[0];
-            } else if (params && (params.edge || params.edgeId)) {
-              edgeId = params.edge || params.edgeId;
-            } else if (params && params.nodes && params.nodes.length > 0) {
-              const nodeId = params.nodes[0];
-              const allEdges = edgesDS.get();
-              const connectedEdges = allEdges.filter((e: any) => e.from === nodeId || e.to === nodeId);
-              
-              if (connectedEdges.length === 1) {
-                edgeId = connectedEdges[0].id;
-              } else if (connectedEdges.length > 1) {
-                alert(`このノードには${connectedEdges.length}つのエッジが接続されています。エッジの線を直接右クリックしてください。\n\n接続エッジ:\n${connectedEdges.map((e: any) => `・${e.label || '(ラベルなし)'} (${e.from} → ${e.to})`).join('\n')}`);
-                return;
+              const lineRangesToAdd: Array<{ start: number; end: number }> = [];
+              if (Array.isArray(scc.globalLineIndices) && scc.globalLineIndices.length > 0) {
+                const minLine = Math.min(...scc.globalLineIndices);
+                const maxLine = Math.max(...scc.globalLineIndices);
+                lineRangesToAdd.push({ start: minLine, end: maxLine });
+              } else if (scc.globalLineIdx !== undefined) {
+                lineRangesToAdd.push({ start: scc.globalLineIdx, end: scc.globalLineIdx });
               }
-            } else if (params && params.pointer && params.pointer.canvas) {
-              const clickPos = params.pointer.canvas;
-              const network = networkInstanceRef.current;
-              if (!network) return;
-              
-              const allEdges = edgesDS.get();
-              if (allEdges.length === 0) {
-                return;
-              }
-              
-              // 各エッジについて、クリック位置との距離を計算
-              let nearestEdge: any = null;
-              let minDistance = Infinity;
-              const MAX_DISTANCE = 50; // 最大50ピクセル以内のエッジのみ選択
-              
-              allEdges.forEach((edge: any) => {
-                try {
-                  const fromPos = network.getPosition(edge.from);
-                  const toPos = network.getPosition(edge.to);
-                  
-                  if (!fromPos || !toPos) return;
-                  
-                  // 線分とクリック位置の距離を計算
-                  const distance = distanceToLineSegment(
-                    clickPos.x, clickPos.y,
-                    fromPos.x, fromPos.y,
-                    toPos.x, toPos.y
-                  );
-                  
-                  if (distance < minDistance && distance <= MAX_DISTANCE) {
-                    minDistance = distance;
-                    nearestEdge = edge;
-                  }
-                } catch (e) {
-                  console.warn('[NetworkVisualization] Error calculating edge distance:', e);
-                }
+
+              setNodeContextMenu(null);
+              setEdgeContextMenu({
+                x: menuPos.x,
+                y: menuPos.y,
+                slideIndex: edgeContextInfo.slideIndex,
+                rowIndex: edgeContextInfo.rowIndex,
+                lineRanges: lineRangesToAdd,
+                edgeId: edgeContextInfo.edgeId,
+                hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0
               });
-              
-              if (nearestEdge) {
-                edgeId = nearestEdge.id;
-              }
-            }
-            
-            if (!edgeId) {
-              return;
-            }
-
-            const edge = edgesDS.get(edgeId);
-            if (!edge) {
-              return;
-            }
-
-            // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
-            let foundSlideIdx: number | null = null;
-            let foundLocalIdx: number | null = null;
-            Object.keys(semanticData || {}).forEach((sKey) => {
-              const slideIdx = parseInt(sKey, 10);
-              const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
-              arr.forEach((row: any, idx: number) => {
-                if (foundSlideIdx !== null) return;
-                if (!row) return;
-                if (row.id != null && row.id === edgeId) {
-                  foundSlideIdx = slideIdx;
-                  foundLocalIdx = idx;
-                } else if (row.subject === edge.from && row.object === edge.to) {
-                  foundSlideIdx = slideIdx;
-                  foundLocalIdx = idx;
-                }
-              });
-            });
-
-            if (foundSlideIdx == null || foundLocalIdx == null) {
-              return;
-            }
-
-            const lineRangesToAdd: Array<{ start: number; end: number }> = [];
-            if (Array.isArray(scc.globalLineIndices) && scc.globalLineIndices.length > 0) {
-              const minLine = Math.min(...scc.globalLineIndices);
-              const maxLine = Math.max(...scc.globalLineIndices);
-              lineRangesToAdd.push({ start: minLine, end: maxLine });
-            } else if (scc.globalLineIdx !== undefined) {
-              lineRangesToAdd.push({ start: scc.globalLineIdx, end: scc.globalLineIdx });
-            }
-
-            setNodeContextMenu(null);
-            setEdgeVisibilityMenu({
-              x: menuPos.x,
-              y: menuPos.y,
-              slideIndex: foundSlideIdx,
-              rowIndex: foundLocalIdx,
-              lineRanges: lineRangesToAdd,
-              edgeId
-            });
-            return; // wait for explicit/implicit selection via context menu
+              return; // wait for explicit/implicit selection via context menu
 
             } catch (err) {
               console.error('[NetworkVisualization] handleNetworkContext slide-content error:', err);
@@ -2851,120 +2904,119 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           // MetaCognitionPanel area to edge metacognition assignment
           if (mcc && mcc.areaIndex !== undefined) {
             try {
-
-            const edgesDS = edgesDSRef.current;
-            const nodesDS = nodesDSRef.current;
-            if (!edgesDS || !nodesDS) {
-              return;
-            }
-
-            let edgeId: any = null;
-            
-            if (params && params.edges && params.edges.length > 0) {
-              edgeId = params.edges[0];
-            } else if (params && (params.edge || params.edgeId)) {
-              edgeId = params.edge || params.edgeId;
-            } else if (params && params.nodes && params.nodes.length > 0) {
-              const nodeId = params.nodes[0];
-              const allEdges = edgesDS.get();
-              const connectedEdges = allEdges.filter((e: any) => e.from === nodeId || e.to === nodeId);
-              
-              if (connectedEdges.length === 1) {
-                edgeId = connectedEdges[0].id;
-              } else if (connectedEdges.length > 1) {
-                alert(`このノードには${connectedEdges.length}つのエッジが接続されています。エッジの線を直接右クリックしてください。\n\n接続エッジ:\n${connectedEdges.map((e: any) => `・${e.label || '(ラベルなし)'} (${e.from} → ${e.to})`).join('\n')}`);
+              const edgesDS = edgesDSRef.current;
+              const nodesDS = nodesDSRef.current;
+              if (!edgesDS || !nodesDS) {
                 return;
               }
-            } else if (params && params.pointer && params.pointer.canvas) {
-              const clickPos = params.pointer.canvas;
-              const network = networkInstanceRef.current;
-              if (!network) return;
+
+              let edgeId: any = null;
               
-              const allEdges = edgesDS.get();
-              if (allEdges.length === 0) {
-                return;
-              }
-              
-              // 各エッジについて、クリック位置との距離を計算
-              let nearestEdge: any = null;
-              let minDistance = Infinity;
-              const MAX_DISTANCE = 50; // 最大50ピクセル以内のエッジのみ選択
-              
-              allEdges.forEach((edge: any) => {
-                try {
-                  const fromPos = network.getPosition(edge.from);
-                  const toPos = network.getPosition(edge.to);
-                  
-                  if (!fromPos || !toPos) return;
-                  
-                  // 線分とクリック位置の距離を計算
-                  const distance = distanceToLineSegment(
-                    clickPos.x, clickPos.y,
-                    fromPos.x, fromPos.y,
-                    toPos.x, toPos.y
-                  );
-                  
-                  if (distance < minDistance && distance <= MAX_DISTANCE) {
-                    minDistance = distance;
-                    nearestEdge = edge;
+              if (params && params.edges && params.edges.length > 0) {
+                edgeId = params.edges[0];
+              } else if (params && (params.edge || params.edgeId)) {
+                edgeId = params.edge || params.edgeId;
+              } else if (params && params.nodes && params.nodes.length > 0) {
+                const nodeId = params.nodes[0];
+                const allEdges = edgesDS.get();
+                const connectedEdges = allEdges.filter((e: any) => e.from === nodeId || e.to === nodeId);
+                
+                if (connectedEdges.length === 1) {
+                  edgeId = connectedEdges[0].id;
+                } else if (connectedEdges.length > 1) {
+                  alert(`このノードには${connectedEdges.length}つのエッジが接続されています。エッジの線を直接右クリックしてください。\n\n接続エッジ:\n${connectedEdges.map((e: any) => `・${e.label || '(ラベルなし)'} (${e.from} → ${e.to})`).join('\n')}`);
+                  return;
+                }
+              } else if (params && params.pointer && params.pointer.canvas) {
+                const clickPos = params.pointer.canvas;
+                const network = networkInstanceRef.current;
+                if (!network) return;
+                
+                const allEdges = edgesDS.get();
+                if (allEdges.length === 0) {
+                  return;
+                }
+                
+                // 各エッジについて、クリック位置との距離を計算
+                let nearestEdge: any = null;
+                let minDistance = Infinity;
+                const MAX_DISTANCE = 50; // 最大50ピクセル以内のエッジのみ選択
+                
+                allEdges.forEach((edge: any) => {
+                  try {
+                    const fromPos = network.getPosition(edge.from);
+                    const toPos = network.getPosition(edge.to);
+                    
+                    if (!fromPos || !toPos) return;
+                    
+                    // 線分とクリック位置の距離を計算
+                    const distance = distanceToLineSegment(
+                      clickPos.x, clickPos.y,
+                      fromPos.x, fromPos.y,
+                      toPos.x, toPos.y
+                    );
+                    
+                    if (distance < minDistance && distance <= MAX_DISTANCE) {
+                      minDistance = distance;
+                      nearestEdge = edge;
+                    }
+                  } catch (e) {
+                    console.warn('[NetworkVisualization] Error calculating edge distance:', e);
                   }
-                } catch (e) {
-                  console.warn('[NetworkVisualization] Error calculating edge distance:', e);
+                });
+                
+                if (nearestEdge) {
+                  edgeId = nearestEdge.id;
                 }
-              });
-              
-              if (nearestEdge) {
-                edgeId = nearestEdge.id;
               }
-            }
-            
-            if (!edgeId) {
-              return;
-            }
+              
+              if (!edgeId) {
+                return;
+              }
 
-            const edge = edgesDS.get(edgeId);
-            if (!edge) {
-              return;
-            }
+              const edge = edgesDS.get(edgeId);
+              if (!edge) {
+                return;
+              }
 
-            // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
-            let foundSlideIdx: number | null = null;
-            let foundLocalIdx: number | null = null;
-            Object.keys(semanticData || {}).forEach((sKey) => {
-              const slideIdx = parseInt(sKey, 10);
-              const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
-              arr.forEach((row: any, idx: number) => {
-                if (foundSlideIdx !== null) return;
-                if (!row) return;
-                if (row.id != null && row.id === edgeId) {
-                  foundSlideIdx = slideIdx;
-                  foundLocalIdx = idx;
-                } else if (row.subject === edge.from && row.object === edge.to) {
-                  foundSlideIdx = slideIdx;
-                  foundLocalIdx = idx;
-                }
+              // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
+              let foundSlideIdx: number | null = null;
+              let foundLocalIdx: number | null = null;
+              Object.keys(semanticData || {}).forEach((sKey) => {
+                const slideIdx = parseInt(sKey, 10);
+                const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+                arr.forEach((row: any, idx: number) => {
+                  if (foundSlideIdx !== null) return;
+                  if (!row) return;
+                  if (row.id != null && row.id === edgeId) {
+                    foundSlideIdx = slideIdx;
+                    foundLocalIdx = idx;
+                  } else if (row.subject === edge.from && row.object === edge.to) {
+                    foundSlideIdx = slideIdx;
+                    foundLocalIdx = idx;
+                  }
+                });
               });
-            });
 
-            if (foundSlideIdx == null || foundLocalIdx == null) {
-              return;
-            }
+              if (foundSlideIdx == null || foundLocalIdx == null) {
+                return;
+              }
 
-            const currentSlideData = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
-            const targetRow = { ...(currentSlideData[foundLocalIdx] || {}) };
+              const currentSlideData = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
+              const targetRow = { ...(currentSlideData[foundLocalIdx] || {}) };
 
-            // Set metacognition field to area index + 1 (1-indexed)
-            targetRow.metacognition = String(mcc.areaIndex + 1);
-            targetRow.visibility = 'explicit';
-            currentSlideData[foundLocalIdx] = targetRow;
-            
-            if (typeof onSemanticChange === 'function') {
-              onSemanticChange(foundSlideIdx, currentSlideData);
-            }
+              // Set metacognition field to area index + 1 (1-indexed)
+              targetRow.metacognition = String(mcc.areaIndex + 1);
+              targetRow.visibility = 'explicit';
+              currentSlideData[foundLocalIdx] = targetRow;
+              
+              if (typeof onSemanticChange === 'function') {
+                onSemanticChange(foundSlideIdx, currentSlideData);
+              }
 
-            // cleanup MetaCognitionPanel context UI
-            try { if (typeof setMetaCognitionContextMenu === 'function') setMetaCognitionContextMenu(null); } catch (e) {}
-            try { if (typeof setHighlightedMetaAreas === 'function') setHighlightedMetaAreas([]); } catch (e) {}
+              // cleanup MetaCognitionPanel context UI
+              try { if (typeof setMetaCognitionContextMenu === 'function') setMetaCognitionContextMenu(null); } catch (e) {}
+              try { if (typeof setHighlightedMetaAreas === 'function') setHighlightedMetaAreas([]); } catch (e) {}
 
             } catch (err) {
               console.error('[NetworkVisualization] handleNetworkContext metacognition error:', err);
@@ -3017,7 +3069,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       }
     };
     
-  }, [semanticData, currentSlideIndex, onNetworkItemClick]);
+  }, [semanticData, currentSlideIndex]);
 
   // When selectedSemanticRow changes, update node colors in-place instead of recreating the network
   useEffect(() => {
@@ -3344,16 +3396,27 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
     }
   }, [nodeContextMenu, semanticData, onSemanticChange, setHighlightedSemanticRows, setSemanticHighlightedLines, setSelectedSemanticRows, setHighlightedMetaAreas]);
 
+  const clearSlideContentSelectionState = useCallback(() => {
+    try { if (typeof setSlideContentContextMenu === 'function') setSlideContentContextMenu(null); } catch (e) {}
+    try { if (typeof setHighlightedSemanticRows === 'function') setHighlightedSemanticRows([]); } catch (e) {}
+    try { if (typeof clearSavedSelection === 'function') clearSavedSelection(); } catch (e) {}
+  }, [setSlideContentContextMenu, setHighlightedSemanticRows, clearSavedSelection]);
+
   const handleEdgeVisibilitySelection = useCallback((mode: 'explicit' | 'implicit') => {
-    if (!edgeVisibilityMenu) {
-      setEdgeVisibilityMenu(null);
+    if (!edgeContextMenu) {
+      setEdgeContextMenu(null);
       return;
     }
 
-    const { slideIndex, rowIndex, lineRanges = [] } = edgeVisibilityMenu;
+    const { slideIndex, rowIndex, lineRanges = [] } = edgeContextMenu;
+    if (slideIndex == null || rowIndex == null) {
+      setEdgeContextMenu(null);
+      return;
+    }
+
     const slideRows = Array.isArray(semanticData?.[slideIndex]) ? [...semanticData[slideIndex]] : [];
     if (!slideRows[rowIndex]) {
-      setEdgeVisibilityMenu(null);
+      setEdgeContextMenu(null);
       return;
     }
 
@@ -3361,11 +3424,21 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
     if (!Array.isArray(updatedRow.lineRanges)) {
       updatedRow.lineRanges = [];
     }
-    lineRanges.forEach((range: any) => {
-      if (range && typeof range.start === 'number' && typeof range.end === 'number') {
-        updatedRow.lineRanges.push({ start: range.start, end: range.end });
-      }
-    });
+
+    if (lineRanges.length > 0) {
+      const existingKeys = new Set(
+        updatedRow.lineRanges.map((range: any) => `${range.start}-${range.end}`)
+      );
+      lineRanges.forEach((range: any) => {
+        if (!range || typeof range.start !== 'number' || typeof range.end !== 'number') return;
+        const key = `${range.start}-${range.end}`;
+        if (!existingKeys.has(key)) {
+          updatedRow.lineRanges.push({ start: range.start, end: range.end });
+          existingKeys.add(key);
+        }
+      });
+    }
+
     updatedRow.visibility = mode;
     slideRows[rowIndex] = updatedRow;
 
@@ -3373,12 +3446,95 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       onSemanticChange(slideIndex, slideRows);
     }
 
-    try { if (typeof setSlideContentContextMenu === 'function') setSlideContentContextMenu(null); } catch (e) {}
-    try { if (typeof setHighlightedSemanticRows === 'function') setHighlightedSemanticRows([]); } catch (e) {}
-    try { if (typeof clearSavedSelection === 'function') clearSavedSelection(); } catch (e) {}
+    if (lineRanges.length > 0) {
+      clearSlideContentSelectionState();
+    }
 
-    setEdgeVisibilityMenu(null);
-  }, [edgeVisibilityMenu, semanticData, onSemanticChange, setSlideContentContextMenu, setHighlightedSemanticRows, clearSavedSelection]);
+    setEdgeContextMenu(null);
+  }, [edgeContextMenu, semanticData, onSemanticChange, clearSlideContentSelectionState]);
+
+  const handleDeleteEdge = useCallback(() => {
+    if (!edgeContextMenu) return;
+    const { edgeId } = edgeContextMenu;
+    if (edgeId == null) {
+      setEdgeContextMenu(null);
+      return;
+    }
+
+    const triggeredFromSlideSelection = Array.isArray(edgeContextMenu.lineRanges) && edgeContextMenu.lineRanges.length > 0;
+
+    const edgesDS = edgesDSRef.current;
+    let edgeData: any = null;
+
+    try {
+      if (edgesDS) {
+        try {
+          edgeData = edgesDS.get(edgeId);
+          edgesDS.remove(edgeId);
+        } catch (e) {}
+      }
+
+      const neighborIds = new Set<string>();
+      if (edgeData) {
+        if (edgeData.from) neighborIds.add(edgeData.from);
+        if (edgeData.to) neighborIds.add(edgeData.to);
+      }
+
+      const removeRowByIndex = (slideIdx: number, rowIdx: number) => {
+        const slideRows = Array.isArray(semanticData?.[slideIdx]) ? [...semanticData[slideIdx]] : [];
+        if (!slideRows[rowIdx]) return false;
+        slideRows.splice(rowIdx, 1);
+        if (typeof onSemanticChange === 'function') {
+          onSemanticChange(slideIdx, slideRows);
+        }
+        return true;
+      };
+
+      let removed = false;
+      if (edgeContextMenu.slideIndex != null && edgeContextMenu.rowIndex != null) {
+        removed = removeRowByIndex(edgeContextMenu.slideIndex, edgeContextMenu.rowIndex);
+      }
+
+      if (!removed) {
+        Object.keys(semanticData || {}).forEach((key) => {
+          if (removed) return;
+          const slideIdx = parseInt(key, 10);
+          if (Number.isNaN(slideIdx)) return;
+          const slideRows = Array.isArray(semanticData?.[slideIdx]) ? semanticData[slideIdx] : [];
+          const idx = slideRows.findIndex((row: any) => {
+            if (!row) return false;
+            if (row.id != null && row.id === edgeId) return true;
+            if (edgeData && row.subject === edgeData.from && row.object === edgeData.to) return true;
+            return false;
+          });
+          if (idx >= 0) {
+            removed = removeRowByIndex(slideIdx, idx);
+          }
+        });
+      }
+
+      const currentOrphans = new Set(orphanNodesRef.current);
+      neighborIds.forEach((neighborId) => {
+        if (neighborId) currentOrphans.add(neighborId);
+      });
+      orphanNodesRef.current = currentOrphans;
+    } catch (err) {
+      console.error('[NetworkVisualization] handleDeleteEdge error:', err);
+      alert('エッジの削除に失敗しました');
+    } finally {
+      if (triggeredFromSlideSelection) {
+        clearSlideContentSelectionState();
+      }
+      setEdgeContextMenu(null);
+    }
+  }, [edgeContextMenu, semanticData, onSemanticChange, clearSlideContentSelectionState]);
+
+  const handleEdgeContextMenuClose = useCallback(() => {
+    if (edgeContextMenu && Array.isArray(edgeContextMenu.lineRanges) && edgeContextMenu.lineRanges.length > 0) {
+      clearSlideContentSelectionState();
+    }
+    setEdgeContextMenu(null);
+  }, [edgeContextMenu, clearSlideContentSelectionState]);
 
   const reorganizeLayout = useCallback(() => {
     const network = networkInstanceRef.current;
@@ -3614,12 +3770,14 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             マウスホイール: ズーム | ドラッグ: ノード移動
           </div>
         </div>
-        {edgeVisibilityMenu && (
-          <EdgeVisibilityContextMenu
-            x={edgeVisibilityMenu.x}
-            y={edgeVisibilityMenu.y}
-            onClose={() => setEdgeVisibilityMenu(null)}
-            onSelect={handleEdgeVisibilitySelection}
+        {edgeContextMenu && (
+          <EdgeContextMenu
+            x={edgeContextMenu.x}
+            y={edgeContextMenu.y}
+            showVisibilityOptions={Boolean(edgeContextMenu.hasAssociation || (edgeContextMenu.lineRanges && edgeContextMenu.lineRanges.length > 0))}
+            onSelectVisibility={handleEdgeVisibilitySelection}
+            onDelete={handleDeleteEdge}
+            onClose={handleEdgeContextMenuClose}
           />
         )}
         {nodeContextMenu && (
@@ -5819,10 +5977,10 @@ function MelageEditor() {
       // insert an ol but show literal "1)" markers inside each li when caret-collapsed
       if (!range || (range && range.collapsed)) {
         const num = orderedCounterRef.current || 1;
-        html = `<div class="melage-list-wrapper">` + `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>${num}) リスト項目</li></ol>` + `</div>`;
+        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>${num}) リスト項目</li></ol>`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       } else {
-        html = `<div class="melage-list-wrapper">` + `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>リスト項目</li></ol>` + `</div>`;
+        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>リスト項目</li></ol>`;
       }
     } else if (type === 'ordered') {
       // If selection is collapsed (caret-only) we want to continue numbering from orderedCounterRef
@@ -5833,17 +5991,17 @@ function MelageEditor() {
         startAttr = ` start=\"${num}\"`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       }
-  html = `<div class="melage-list-wrapper">` + `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}><li>リスト項目</li></ol>` + `</div>`;
+  html = `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}><li>リスト項目</li></ol>`;
     } else if (type === 'checkbox') {
-      html = '<div class="melage-list-wrapper">' + '<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem"><li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>リスト項目</span></li></ul>' + '</div>';
+      html = '<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem"><li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>リスト項目</span></li></ul>';
     } else if (type === 'unordered-asterisk') {
-      html = '<div class="melage-list-wrapper">' + '<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>' + '</div>';
+      html = '<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
     } else if (type === 'unordered-plus') {
-      html = '<div class="melage-list-wrapper">' + '<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>' + '</div>';
+      html = '<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
     } else if (type === 'unordered-dash') {
-      html = '<div class="melage-list-wrapper">' + '<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>' + '</div>';
+      html = '<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
     } else {
-      html = '<div class="melage-list-wrapper">' + '<ul class="list-disc"><li>リスト項目</li></ul>' + '</div>';
+      html = '<ul class="list-disc"><li>リスト項目</li></ul>';
     }
 
     if (!range) {
@@ -5892,6 +6050,10 @@ function MelageEditor() {
             try { console.warn('[handleInsertList] appended at end (no range)'); } catch (e) {}
             try {
               const wrapper = container.querySelector && container.querySelector('.slide-content') as HTMLElement | null;
+              const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
+              if (cleanupTarget) {
+                removeEmptyBlocksAdjacentToLists(cleanupTarget);
+              }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
@@ -5965,6 +6127,10 @@ function MelageEditor() {
 
             try {
               const wrapper = container.querySelector && container.querySelector('.slide-content') as HTMLElement | null;
+              const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
+              if (cleanupTarget) {
+                removeEmptyBlocksAdjacentToLists(cleanupTarget);
+              }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
@@ -5991,6 +6157,10 @@ function MelageEditor() {
                   }
                 } catch (e) {}
 
+                const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
+                if (cleanupTarget) {
+                  removeEmptyBlocksAdjacentToLists(cleanupTarget);
+                }
                 const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
                 console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
                 console.log('[handleInsertList] htmlContent after insert=', htmlContent.substring(0, 400));
@@ -6112,6 +6282,10 @@ function MelageEditor() {
                 }
               } catch (e) {}
 
+              const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
+              if (cleanupTarget) {
+                removeEmptyBlocksAdjacentToLists(cleanupTarget);
+              }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
               console.log('[handleInsertList] htmlContent after restored insert=', htmlContent.substring(0, 400));
@@ -6128,6 +6302,7 @@ function MelageEditor() {
       container.insertAdjacentHTML('beforeend', html);
       // best-effort sync after fallback insertion
       try {
+        removeEmptyBlocksAdjacentToLists(container as HTMLElement);
         const htmlContent = container.innerHTML;
         setEditingSlideHTML(htmlContent);
         const converted = htmlToMarkdown(htmlContent);
