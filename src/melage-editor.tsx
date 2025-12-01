@@ -3069,7 +3069,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       }
     };
     
-  }, [semanticData, currentSlideIndex]);
+  }, [semanticData]);
 
   // When selectedSemanticRow changes, update node colors in-place instead of recreating the network
   useEffect(() => {
