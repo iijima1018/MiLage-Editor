@@ -4,17 +4,34 @@ import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Imag
 
 const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   <div className={`flex items-center space-x-1 ${className}`}>
-    {buttons.map((btn: any, idx: any) => (
-      <button
-        key={idx}
-        onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; try { e.stopPropagation(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }}
-        onClick={btn.action}
-        className={`${'p-2 hover:bg-gray-100 rounded tooltip'} ${btn.className || ''}`}
-        title={btn.tooltip}
-      >
-        <btn.icon size={16} />
-      </button>
-    ))}
+    {buttons.map((btn: any, idx: any) => {
+      const disabled = Boolean(btn.disabled);
+      const handleMouseDown = (e: any) => {
+        if (disabled) return;
+        try { e.preventDefault(); } catch (er) {}
+        try { e.stopPropagation(); } catch (er) {}
+        document.dispatchEvent(new CustomEvent('melage-save-selection'));
+      };
+      const handleClick = () => {
+        if (disabled) return;
+        if (typeof btn.action === 'function') {
+          btn.action();
+        }
+      };
+      const stateClass = disabled ? 'opacity-50 cursor-not-allowed' : 'hover:bg-gray-100';
+      return (
+        <button
+          key={idx}
+          onMouseDown={handleMouseDown}
+          onClick={handleClick}
+          className={`p-2 rounded tooltip ${stateClass} ${btn.className || ''}`}
+          title={btn.tooltip}
+          disabled={disabled}
+        >
+          <btn.icon size={16} />
+        </button>
+      );
+    })}
   </div>
 );
 
@@ -282,7 +299,7 @@ const ListPicker = ({ onInsert }: any) => {
   );
 };
 
-const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage }: any) => {
+const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage, onSave, isSaving }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -303,7 +320,7 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
   ];
 
   const fileButtons = [
-    { icon: Save, action: () => {}, tooltip: '保存' },
+    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', disabled: !onSave || isSaving },
     { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
     { icon: Upload, action: () => {}, tooltip: 'アップロード' },
   ];
