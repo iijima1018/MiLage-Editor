@@ -31,10 +31,10 @@ import {
 // Use shared components from src/components/ to keep this file focused on
 // editor logic. These components were split out during refactor.
 import Header from './components/Header';
-import Divider from './components/Divider';
 import LineNumberTextarea from './components/LineNumberTextarea';
 import Toolbar from './components/Toolbar';
 import SlidePreview from './components/SlidePreview';
+import Divider from './components/Divider';
 // StatusBar component is now imported from src/components/StatusBar
 import StatusBar from './components/StatusBar';
 
@@ -69,14 +69,14 @@ const parseMarkdown = (markdown: any) => {
       // 順序付きリスト（括弧）
       if (/^(\d+)\)\s+(.+)$/.test(processed)) {
         return processed.replace(/^(\d+)\)\s+(.+)$/, (_m: string, num: string, txt: string) => {
-          return `<li class="mb-1 ordered-paren">${num}) ${txt}</li>`;
+          return `<li class="mb-1 ordered-paren" data-melage-order="${num}" value="${num}">${num}) ${txt}</li>`;
         });
       }
       
       // 順序付きリスト（ドット）
       if (/^(\d+)\.\s+(.+)$/.test(processed)) {
         return processed.replace(/^(\d+)\.\s+(.+)$/, (_m: string, num: string, txt: string) => {
-          return `<li class="mb-1 ordered-dot">${txt}</li>`;
+          return `<li class="mb-1 ordered-dot" data-melage-order="${num}" value="${num}">${txt}</li>`;
         });
       }
       
@@ -199,36 +199,73 @@ const parseMarkdown = (markdown: any) => {
     // 連続する <li> 要素を適切に <ul> または <ol> でラップ
     function processGroup(group: string[]): string {
       const content = group.join('\n');
-      
-      // リスト項目を含む場合、リストタグでラップ
+
       if (/<li\b/.test(content)) {
-        return content.replace(/((?:<li\b[\s\S]*?<\/li>\s*)+)/g, (match: string) => {
-          if (match.indexOf('ordered-dot') !== -1) {
-            return `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-decimal">${match}</ol>`;
-          }
-          if (match.indexOf('ordered-paren') !== -1) {
-            return `<ol style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="">${match}</ol>`;
-          }
-          // Check for checkbox items
-          if (match.indexOf('checkbox-item') !== -1) {
-            return `<ul style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-checkbox">${match}</ul>`;
-          }
-          // Check for asterisk items (circle bullets)
-          if (match.indexOf('asterisk-item') !== -1) {
-            return `<ul style="list-style-type:circle;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-asterisk">${match}</ul>`;
-          }
-          // Check for plus items (square bullets)
-          if (match.indexOf('plus-item') !== -1) {
-            return `<ul style="list-style-type:square;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-plus">${match}</ul>`;
-          }
-          // Check if any li has data-melage-nospace (dash-style list)
-          if (match.indexOf('data-melage-nospace') !== -1) {
-            return `<ul style="list-style-type:"-";margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-dash">${match}</ul>`;
-          }
-          return `<ul style="list-style-type:disc;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${match}</ul>`;
+        const liSequenceRegex = /((?:<li\b[\s\S]*?<\/li>\s*)+)/g;
+        return content.replace(liSequenceRegex, (match: string) => {
+          const liRegex = /<li[\s\S]*?<\/li>\s*/g;
+          const liMatches = match.match(liRegex);
+          if (!liMatches) return match;
+
+          const determineType = (li: string) => {
+            if (li.indexOf('ordered-dot') !== -1) return 'ordered-dot';
+            if (li.indexOf('ordered-paren') !== -1) return 'ordered-paren';
+            if (li.indexOf('checkbox-item') !== -1 || /input[^>]+type="checkbox"/i.test(li)) return 'checkbox';
+            if (li.indexOf('asterisk-item') !== -1 || /list-style-type:\s*circle/i.test(li)) return 'asterisk';
+            if (li.indexOf('plus-item') !== -1 || /list-style-type:\s*square/i.test(li)) return 'plus';
+            if (li.indexOf('data-melage-nospace') !== -1 || /list-style-type:\s*&quot;-&quot;/i.test(li) || /list-style-type:\s*"-"/i.test(li)) return 'dash';
+            if (/list-style-type:\s*decimal/i.test(li)) return 'ordered-dot';
+            return 'disc';
+          };
+
+          const extractOrderValue = (li: string) => {
+            const orderMatch = li.match(/data-melage-order\s*=\s*"(\d+)"/i) || li.match(/data-melage-order\s*=\s*'(\d+)'/i) || li.match(/data-melage-order\s*=\s*(\d+)/i);
+            const valueMatch = li.match(/\bvalue\s*=\s*"(\d+)"/i) || li.match(/\bvalue\s*=\s*'(\d+)'/i) || li.match(/\bvalue\s*=\s*(\d+)/i);
+            const raw = orderMatch ? orderMatch[1] : valueMatch ? valueMatch[1] : null;
+            if (!raw) return null;
+            const val = parseInt(raw, 10);
+            return Number.isNaN(val) ? null : val;
+          };
+
+          const wrapGroupByType = (group: { type: string; items: string[]; start?: number | null }) => {
+            const { type, items, start } = group;
+            const body = items.join('');
+            const startAttr = typeof start === 'number' && !Number.isNaN(start) ? ` start="${start}"` : '';
+            switch (type) {
+              case 'ordered-dot':
+                return `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-decimal"${startAttr}>${body}</ol>`;
+              case 'ordered-paren':
+                return `<ol style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box">${body}</ol>`;
+              case 'checkbox':
+                return `<ul style="list-style-type:none;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-checkbox">${body}</ul>`;
+              case 'asterisk':
+                return `<ul style="list-style-type:circle;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-asterisk">${body}</ul>`;
+              case 'plus':
+                return `<ul style="list-style-type:square;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-plus">${body}</ul>`;
+              case 'dash':
+                return `<ul style="list-style-type:"-";margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-dash">${body}</ul>`;
+              case 'disc':
+              default:
+                return `<ul style="list-style-type:disc;margin:0;padding-left:0.5rem;list-style-position:inside;box-sizing:border-box" class="list-disc">${body}</ul>`;
+            }
+          };
+
+          const groups: { type: string; items: string[]; start?: number | null }[] = [];
+          liMatches.forEach((li) => {
+            const type = determineType(li);
+            const orderValue = extractOrderValue(li);
+            const lastGroup = groups[groups.length - 1];
+            if (!lastGroup || lastGroup.type !== type) {
+              groups.push({ type, items: [li], start: orderValue });
+            } else {
+              lastGroup.items.push(li);
+            }
+          });
+
+          return groups.map((group) => wrapGroupByType(group)).join('');
         });
       }
-      
+
       return content;
     }
 
@@ -250,6 +287,7 @@ const htmlToMarkdown = (html: string) => {
     // slide-contentラッパーを除去（再レンダリング後のHTMLの場合）
     const slideContent = doc.querySelector('.slide-content');
     const rootElement = slideContent || doc;
+    removeEmptyBlocksAdjacentToLists(rootElement as HTMLElement | null);
 
     const convertNode = (node: Node): string => {
       if (!node) return '';
@@ -415,7 +453,9 @@ const htmlToMarkdown = (html: string) => {
       if (tag === 'ol') {
         const items: string[] = [];
         const trailing: string[] = [];
-        Array.from(el.children).forEach((li, idx) => {
+        const startAttr = parseInt(el.getAttribute('start') || '1', 10);
+        let counter = Number.isNaN(startAttr) ? 1 : startAttr;
+        Array.from(el.children).forEach((li) => {
           const node = li as HTMLElement;
           const itemParts: string[] = [];
           const afterParts: string[] = [];
@@ -429,10 +469,20 @@ const htmlToMarkdown = (html: string) => {
               itemParts.push(convertNode(child));
             }
           });
-          const text = itemParts.join('').trim();
-          items.push(`${idx+1}. ${text}`);
+          const isParenItem = node.classList?.contains('ordered-paren');
+          const attrVal = node.getAttribute('data-melage-order');
+          const valueAttr = node.getAttribute('value');
+          const explicitFromData = attrVal ? parseInt(attrVal, 10) : NaN;
+          const explicitFromValue = Number.isNaN(explicitFromData) && valueAttr ? parseInt(valueAttr, 10) : NaN;
+          const resolvedExplicit = Number.isNaN(explicitFromData) ? explicitFromValue : explicitFromData;
+          const orderNumber = Number.isNaN(resolvedExplicit) ? counter : resolvedExplicit;
+          const rawText = itemParts.join('').trim();
+          const text = isParenItem ? rawText.replace(/^\d+\)\s*/, '') : rawText;
+          const marker = isParenItem ? `${orderNumber})` : `${orderNumber}.`;
+          items.push(`${marker} ${text}`.trim());
           const afterStr = afterParts.join('').trim();
           if (afterStr) trailing.push(afterStr);
+          counter = orderNumber + 1;
         });
         const listMd = items.join('\n');
         const trailingMd = trailing.join('\n');
@@ -525,20 +575,88 @@ const htmlToMarkdown = (html: string) => {
     }
   }
   // console.log('DEBUG normalized:', normalized);
-  // Build final markdown parts without auto-inserting blanks around lists.
-  const mdParts: string[] = [];
+  const isBlankSegment = (segment: string) => segment === '' || /^\s*$/.test(segment);
+
+  while (normalized.length > 0 && isBlankSegment(normalized[0])) {
+    normalized.shift();
+  }
+
+  const isListText = (text: string) => getListSignature(text) != null;
+  const trimmedNormalized: string[] = [];
   for (let i = 0; i < normalized.length; i++) {
     const cur = normalized[i];
-    if (cur === '') {
-      if (mdParts.length === 0 || mdParts[mdParts.length - 1] !== '') mdParts.push('');
+    if (isBlankSegment(cur)) {
+      const prev = (() => {
+        for (let j = i - 1; j >= 0; j--) {
+          if (!isBlankSegment(normalized[j])) return normalized[j];
+        }
+        return '';
+      })();
+      const next = (() => {
+        for (let j = i + 1; j < normalized.length; j++) {
+          if (!isBlankSegment(normalized[j])) return normalized[j];
+        }
+        return '';
+      })();
+      if (prev && next && isListText(prev) && isListText(next)) {
+        continue;
+      }
+    }
+    trimmedNormalized.push(cur);
+  }
+  const getListSignature = (text: string) => {
+    if (!text) return null;
+    const lines = String(text).split('\n').map(line => line.trim()).filter(Boolean);
+    if (lines.length === 0) return null;
+    const first = lines[0];
+    if (/^- \[[ xX]\]/i.test(first)) return 'checkbox';
+    if (/^\d+\./.test(first)) return 'ordered';
+    if (/^\*/.test(first)) return 'asterisk';
+    if (/^\+/.test(first)) return 'plus';
+    if (/^-\s/.test(first)) return 'dash';
+    return null;
+  };
+
+  const peekNextListSignature = (startIdx: number, parts: string[]) => {
+    for (let j = startIdx + 1; j < parts.length; j++) {
+      const nextVal = parts[j];
+      if (nextVal === '') continue;
+      return getListSignature(nextVal);
+    }
+    return null;
+  };
+
+  // Build final markdown parts without auto-inserting blanks around lists.
+  const sourceParts = trimmedNormalized;
+  const mdParts: string[] = [];
+  let lastListSignature: string | null = null;
+  for (let i = 0; i < sourceParts.length; i++) {
+    const cur = sourceParts[i];
+    if (isBlankSegment(cur)) {
+      if (mdParts.length === 0) {
+        continue;
+      }
+      const prevSig = lastListSignature;
+      const nextSig = peekNextListSignature(i, sourceParts);
+      if (prevSig && nextSig) {
+        continue;
+      }
+      if (!isBlankSegment(mdParts[mdParts.length - 1])) {
+        mdParts.push('');
+      }
+      lastListSignature = null;
     } else {
+      const curSignature = getListSignature(cur);
       mdParts.push(cur);
+      lastListSignature = curSignature;
     }
   }
   // console.log('DEBUG mdParts:', mdParts);
 
-  const md = mdParts.join('\n');
-  // Do not trim here; preserve leading/trailing blank lines to keep round-trip spacing stable
+  let md = mdParts.join('\n');
+  // Remove accidental leading newlines caused by editor placeholders so first block stays on line 1
+  md = md.replace(/^\n+/, '');
+  // Do not trim further; preserve intentional trailing blank lines
   return md;
   } catch (e) {
     return '';
@@ -743,12 +861,24 @@ const SlideContentContextMenu = ({ x, y, onClose, onAssociate }: any) => (
   </div>
 );
 
-const NodeContextMenu = ({ x, y, onClose, onDelete }: { x: number; y: number; onClose: () => void; onDelete: () => void }) => (
+const NodeContextMenu = ({ x, y, onClose, onDelete, onStartEdge }: { x: number; y: number; onClose: () => void; onDelete: () => void; onStartEdge?: () => void }) => (
   <div
     className="fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
     style={{ left: x, top: y }}
     onClick={(e) => e.stopPropagation()}
   >
+    {onStartEdge && (
+      <button
+        onClick={onStartEdge}
+        className="w-full text-left px-4 py-2 hover:bg-blue-50 text-sm text-blue-600 flex items-center gap-2"
+      >
+        <span className="inline-block h-3 w-3 rounded-full bg-blue-500" aria-hidden />
+        このノードからエッジ追加
+      </button>
+    )}
+    {onStartEdge && (
+      <div className="border-t border-gray-200 my-1" />
+    )}
     <button
       onClick={onDelete}
       className="w-full text-left px-4 py-2 hover:bg-red-50 text-sm text-red-600 flex items-center gap-2"
@@ -956,7 +1086,9 @@ const UnifiedSemanticEditor = ({
   setHighlightedSemanticRows, // 強調表示をクリアするため
   metaCognitionContextMenu, // MetaCognitionPanelの右クリック情報
   setMetaCognitionContextMenu, // MetaCognitionPanelの右クリック状態をクリア
-  clearSavedSelection // saved-selection（青色選択範囲）をクリアするため
+  clearSavedSelection, // saved-selection（青色選択範囲）をクリアするため
+  showTable = true,
+  onToggleTable
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -1511,16 +1643,40 @@ const UnifiedSemanticEditor = ({
     return '';
   }, [highlightedSemanticRows]);
 
+  const isTableVisible = showTable ?? true;
+  const toggleLabel = isTableVisible ? 'セマンティクス表を非表示' : 'セマンティクス表を表示';
+
+  const toggleControl = typeof onToggleTable === 'function' ? (
+    <button
+      type="button"
+      onClick={onToggleTable}
+      className="text-sm px-3 py-1 border border-gray-300 rounded bg-white hover:bg-gray-100 text-gray-700"
+      aria-pressed={isTableVisible}
+    >
+      {toggleLabel}
+    </button>
+  ) : null;
+
   return (
     <div 
       className="h-full flex flex-col"
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="flex justify-between items-center mb-4">
-        <h3 className="text-lg font-semibold">セマンティクス一覧</h3>
-      </div>
+      {isTableVisible ? (
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="text-lg font-semibold">セマンティクス一覧</h3>
+          {toggleControl}
+        </div>
+      ) : (
+        toggleControl && (
+          <div className="flex justify-end mb-4">
+            {toggleControl}
+          </div>
+        )
+      )}
 
-  <div className="overflow-auto border border-gray-300 rounded" ref={tableRef} style={{ flex: '0 0 45%', minHeight: 0 }}>
+      {isTableVisible && (
+        <div className="overflow-auto border border-gray-300 rounded" ref={tableRef} style={{ flex: '0 0 45%', minHeight: 0 }}>
         <table className="w-full text-sm" style={{ tableLayout: 'fixed' }}>
           <thead className="bg-gray-100 sticky top-0">
             <tr>
@@ -1700,9 +1856,10 @@ const UnifiedSemanticEditor = ({
             </tr>
           </tbody>
         </table>
-      </div>
+        </div>
+      )}
 
-      <div className="overflow-auto" style={{ flex: '1 1 0%', minHeight: 0 }}>
+      <div className="overflow-auto" style={{ flex: isTableVisible ? '1 1 0%' : '1 1 100%', minHeight: 0 }}>
         <NetworkVisualization 
           semanticData={semanticData}
           currentSlideIndex={currentSlideIndex}
@@ -1837,6 +1994,8 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   const metaCognitionContextMenuRef = useRef<any>(null);
   const edgeMetaInfoRef = useRef<Record<string, string>>({});
   const orphanNodesRef = useRef<Set<string>>(new Set());
+  const semanticDataRef = useRef(semanticData);
+  const rebuildNetworkDataRef = useRef<() => void>(() => {});
 
   const getContextMenuPosition = useCallback((params: any) => {
     const event = params?.event?.srcEvent as MouseEvent | PointerEvent | undefined;
@@ -1962,6 +2121,241 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       try { network.redraw(); } catch (e) {}
     }
   }, [semanticData, currentSlideIndex]);
+
+  const rebuildNetworkData = useCallback(() => {
+    const nodesDS = nodesDSRef.current;
+    const edgesDS = edgesDSRef.current;
+    if (!nodesDS || !edgesDS) {
+      return;
+    }
+
+    try {
+      const nodes: any[] = [];
+      const edges: any[] = [];
+      const nodeMap = new Map<string, any>();
+      let fallbackEdgeCounter = 0;
+
+      const selectedNodeIds = new Set<string>();
+      try {
+        if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
+          let global = 0;
+          for (const [sIdx, sData] of Object.entries(semanticData as any)) {
+            const arr = Array.isArray(sData) ? (sData as any[]) : [];
+            for (let r = 0; r < arr.length; r++) {
+              if (global === selectedSemanticRow) {
+                const row = arr[r];
+                if (row && row.subject) selectedNodeIds.add(row.subject);
+                if (row && row.object) selectedNodeIds.add(row.object);
+                break;
+              }
+              global++;
+            }
+            if (selectedNodeIds.size > 0) break;
+          }
+        }
+      } catch (e) {
+        // ignore errors when computing selected node ids
+      }
+
+      Object.entries((semanticData as any) || {}).forEach(([slideIndex, slideData]: any) => {
+        slideData?.forEach((row: any, rowIdx: number) => {
+          if (!row?.subject || !row?.object) return;
+          const predicateLabel = row.predicate || '';
+
+          if (!nodeMap.has(row.subject)) {
+            const node = {
+              id: row.subject,
+              label: row.subject,
+              shape: 'box',
+              color: (selectedNodeIds.has(row.subject) ? {
+                background: '#fde68a',
+                border: '#92400e',
+                highlight: { background: '#f59e0b', border: '#92400e' }
+              } : {
+                background: '#86efac',
+                border: '#1f2937',
+                highlight: { background: '#22c55e', border: '#111827' }
+              }),
+              font: {
+                color: '#1f2937',
+                size: 14,
+                face: 'sans-serif'
+              },
+              widthConstraint: {
+                minimum: 60,
+                maximum: 200
+              }
+            };
+            nodes.push(node);
+            nodeMap.set(row.subject, node);
+          }
+
+          if (!nodeMap.has(row.object)) {
+            const node = {
+              id: row.object,
+              label: row.object,
+              shape: 'box',
+              color: (selectedNodeIds.has(row.object) ? {
+                background: '#fde68a',
+                border: '#92400e',
+                highlight: { background: '#f59e0b', border: '#92400e' }
+              } : {
+                background: '#86efac',
+                border: '#1f2937',
+                highlight: { background: '#22c55e', border: '#111827' }
+              }),
+              font: {
+                color: '#1f2937',
+                size: 14,
+                face: 'sans-serif'
+              },
+              widthConstraint: {
+                minimum: 60,
+                maximum: 200
+              }
+            };
+            nodes.push(node);
+            nodeMap.set(row.object, node);
+          }
+
+          const visibility = row.visibility;
+          const edgeColor = {
+            color: '#000000',
+            highlight: '#000000',
+            hover: '#000000'
+          };
+          if (visibility === 'explicit') {
+            edgeColor.color = '#86efac';
+            edgeColor.highlight = '#4ade80';
+            edgeColor.hover = '#22c55e';
+          } else if (visibility === 'implicit') {
+            edgeColor.color = '#7dd3fc';
+            edgeColor.highlight = '#38bdf8';
+            edgeColor.hover = '#0ea5e9';
+          }
+          const edgeHasEmphasis = visibility === 'explicit' || visibility === 'implicit';
+          const isMetaUnused = !row.metacognition || String(row.metacognition).trim() === '';
+          const fallbackEdgeId = `edge_${slideIndex}_${rowIdx}_${fallbackEdgeCounter++}`;
+          const thisEdgeId = row.id != null ? row.id : fallbackEdgeId;
+          const edgeConfig = {
+            id: thisEdgeId,
+            from: row.subject,
+            to: row.object,
+            label: predicateLabel,
+            arrows: {
+              to: {
+                enabled: true,
+                type: 'arrow',
+                scaleFactor: 1
+              }
+            },
+            color: edgeColor,
+            shadow: {
+              enabled: edgeHasEmphasis,
+              color: '#000000',
+              size: edgeHasEmphasis ? 2 : 0,
+              x: 0,
+              y: 0
+            },
+            dashes: isMetaUnused ? [5, 5] : false,
+            font: {
+              color: '#374151',
+              strokeWidth: 3,
+              strokeColor: '#ffffff',
+              size: 12,
+              background: 'rgba(255, 255, 255, 0.8)'
+            },
+            smooth: {
+              enabled: true,
+              type: 'dynamic'
+            },
+            width: 2,
+            hoverWidth: 4,
+            selectionWidth: 4
+          };
+
+          if (row.subject === row.object) {
+            (edgeConfig as any).selfReferenceSize = 50;
+            (edgeConfig as any).smooth = {
+              enabled: true,
+              type: 'curvedCW',
+              roundness: 0.6
+            };
+          }
+
+          edges.push(edgeConfig);
+        });
+      });
+
+      const nodeIdsFromSemantics = new Set(nodeMap.keys());
+      const remainingOrphans = new Set<string>();
+      orphanNodesRef.current.forEach((orphanId) => {
+        if (!orphanId || nodeIdsFromSemantics.has(orphanId)) {
+          return;
+        }
+        if (!nodeMap.has(orphanId)) {
+          const orphanNode = {
+            id: orphanId,
+            label: orphanId,
+            shape: 'box',
+            color: {
+              background: '#86efac',
+              border: '#1f2937',
+              highlight: { background: '#22c55e', border: '#111827' }
+            },
+            font: {
+              color: '#1f2937',
+              size: 14,
+              face: 'sans-serif'
+            },
+            widthConstraint: {
+              minimum: 60,
+              maximum: 200
+            }
+          };
+          nodes.push(orphanNode);
+          nodeMap.set(orphanId, orphanNode);
+        }
+        remainingOrphans.add(orphanId);
+      });
+      orphanNodesRef.current = remainingOrphans;
+
+      console.debug('[NetworkVisualization] rebuilt nodes=', nodes.length, 'edges=', edges.length);
+
+      nodesDS.update(nodes);
+      const currentNodes = nodesDS.get();
+      const desiredNodeIds = new Set(nodes.map((n: any) => n.id));
+      const nodesToRemove = currentNodes
+        .filter((node: any) => !desiredNodeIds.has(node.id))
+        .map((node: any) => node.id);
+      if (nodesToRemove.length > 0) {
+        nodesDS.remove(nodesToRemove);
+      }
+
+      edgesDS.update(edges);
+      const currentEdges = edgesDS.get();
+      const desiredEdgeIds = new Set(edges.map((edge: any) => edge.id));
+      const edgesToRemove = currentEdges
+        .filter((edge: any) => !desiredEdgeIds.has(edge.id))
+        .map((edge: any) => edge.id);
+      if (edgesToRemove.length > 0) {
+        edgesDS.remove(edgesToRemove);
+      }
+
+      updateEdgeMetaInfo();
+      setIsLoading(false);
+    } catch (error) {
+      console.error('[NetworkVisualization] rebuildNetworkData error:', error);
+    }
+  }, [semanticData, selectedSemanticRow, updateEdgeMetaInfo, setIsLoading]);
+
+  useEffect(() => {
+    rebuildNetworkDataRef.current = rebuildNetworkData;
+  }, [rebuildNetworkData]);
+
+  useEffect(() => {
+    rebuildNetworkData();
+  }, [rebuildNetworkData]);
   
   // ref を常に最新の値で更新
   useEffect(() => {
@@ -1993,6 +2387,10 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
   }, [metaCognitionContextMenu]);
 
   useEffect(() => {
+    semanticDataRef.current = semanticData;
+  }, [semanticData]);
+
+  useEffect(() => {
     updateEdgeMetaInfo();
   }, [updateEdgeMetaInfo]);
   
@@ -2002,21 +2400,18 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
     }
     // vis.jsのスクリプトを動的に読み込む
     const loadVisJs = async () => {
-      // 既にロード済みなら初期化だけ行う
       try {
         if ((window as any).vis) {
           return initializeNetwork();
         }
 
         return await new Promise<any>((resolve, reject) => {
-          // 試行するスクリプト候補（CDN を優先、次に public、src の順）
           const candidates = [
             'https://unpkg.com/vis-network@9.1.2/dist/vis-network.min.js',
             '/vis-network.min.js',
             '/src/vis-network.min.js'
           ];
 
-          let tried = 0;
           const tryLoad = (index: number) => {
             if (index >= candidates.length) {
               reject(new Error('Failed to load vis-network script from all candidates'));
@@ -2036,9 +2431,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
               }
             };
             script.onerror = () => {
-              // 次の候補を試す
               script.remove();
-              tried++;
               tryLoad(index + 1);
             };
             document.body.appendChild(script);
@@ -2050,225 +2443,19 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         throw err;
       }
     };
-    
 
     const initializeNetwork = () => {
       try {
-  // ネットワークデータの準備
-  const nodes = [];
-  const edges = [];
-  const nodeMap = new Map();
-  let edgeId = 0; // fallback id counter if row.id is not present
-        
-        // Determine which semantic row (global index) is selected and collect its subject/object ids
-        const selectedNodeIds = new Set();
-        try {
-          if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
-            // Walk rows in the same global order as the editor
-            let global = 0;
-            for (const [sIdx, sData] of Object.entries(semanticData as any)) {
-              const arr = Array.isArray(sData) ? (sData as any[]) : [];
-              for (let r = 0; r < arr.length; r++) {
-                if (global === selectedSemanticRow) {
-                  const row = arr[r];
-                  if (row && row.subject) selectedNodeIds.add(row.subject);
-                  if (row && row.object) selectedNodeIds.add(row.object);
-                  break;
-                }
-                global++;
-              }
-              if (selectedNodeIds.size > 0) break;
-            }
-          }
-        } catch (e) {
-          // ignore
-        }
-
-        // 全スライドのセマンティクスデータからノードとエッジを生成
-        Object.entries(semanticData as any).forEach(([slideIndex, slideData]: any) => {
-          slideData?.forEach((row: any) => {
-            // 主語と目的語が存在する場合はエッジを作る（述語が空でも許容）
-            if (!row.subject || !row.object) return;
-            const predicateLabel = row.predicate || '';
-            
-            // 主語ノード（重複チェック）
-            if (!nodeMap.has(row.subject)) {
-              const node = {
-                id: row.subject,
-                label: row.subject,
-                shape: 'box',
-                color: (selectedNodeIds.has(row.subject) ? {
-                  background: '#fde68a', // soft yellow
-                  border: '#92400e',
-                  highlight: { background: '#f59e0b', border: '#92400e' }
-                } : {
-                  background: '#86efac', // デフォルトは明示的（緑）
-                  border: '#1f2937',
-                  highlight: { background: '#22c55e', border: '#111827' }
-                }),
-                font: { 
-                  color: '#1f2937',
-                  size: 14,
-                  face: 'sans-serif'
-                },
-                widthConstraint: {
-                  minimum: 60,
-                  maximum: 200
-                }
-              };
-              nodes.push(node);
-              nodeMap.set(row.subject, node);
-            }
-            
-            // 目的語ノード（重複チェック）
-            if (!nodeMap.has(row.object)) {
-              const node = {
-                id: row.object,
-                label: row.object,
-                shape: 'box',
-                color: (selectedNodeIds.has(row.object) ? {
-                  background: '#fde68a', // soft yellow
-                  border: '#92400e',
-                  highlight: { background: '#f59e0b', border: '#92400e' }
-                } : {
-                  background: '#86efac', // デフォルトは明示的（緑）
-                  border: '#1f2937',
-                  highlight: { background: '#22c55e', border: '#111827' }
-                }),
-                font: { 
-                  color: '#1f2937',
-                  size: 14,
-                  face: 'sans-serif'
-                },
-                widthConstraint: {
-                  minimum: 60,
-                  maximum: 200
-                }
-              };
-              nodes.push(node);
-              nodeMap.set(row.object, node);
-            }
-            
-            // エッジ（述語）- 主語から目的語への有向エッジ
-            const visibility = row.visibility;
-            const edgeColor = {
-              color: '#000000',
-              highlight: '#000000',
-              hover: '#000000'
-            };
-            if (visibility === 'explicit') {
-              edgeColor.color = '#86efac';
-              edgeColor.highlight = '#4ade80';
-              edgeColor.hover = '#22c55e';
-            } else if (visibility === 'implicit') {
-              edgeColor.color = '#7dd3fc';
-              edgeColor.highlight = '#38bdf8';
-              edgeColor.hover = '#0ea5e9';
-            }
-            const edgeHasEmphasis = visibility === 'explicit' || visibility === 'implicit';
-            const isMetaUnused = !row.metacognition || String(row.metacognition).trim() === '';
-            const thisEdgeId = row.id != null ? row.id : `edge_${edgeId++}`;
-            const edgeConfig = {
-              id: thisEdgeId,
-              from: row.subject,
-              to: row.object,
-              label: predicateLabel,
-              arrows: {
-                to: {
-                  enabled: true,
-                  type: 'arrow',
-                  scaleFactor: 1
-                }
-              },
-              color: edgeColor,
-              shadow: {
-                enabled: edgeHasEmphasis,
-                color: '#000000',
-                size: edgeHasEmphasis ? 2 : 0,
-                x: 0,
-                y: 0
-              },
-              // metacognition が「不使用」なら点線にする
-              dashes: isMetaUnused ? [5, 5] : false,
-              font: { 
-                color: '#374151', 
-                strokeWidth: 3, 
-                strokeColor: '#ffffff',
-                size: 12,
-                background: 'rgba(255, 255, 255, 0.8)'
-              },
-              smooth: {
-                enabled: true,
-                type: 'dynamic'
-              },
-              // エッジのクリック判定を広げるために太さを設定
-              width: 2,
-              hoverWidth: 4,
-              selectionWidth: 4
-            };
-            
-            // 自己ループの場合の特別な設定
-            if (row.subject === row.object) {
-              (edgeConfig as any).selfReferenceSize = 50;
-              (edgeConfig as any).smooth = {
-                enabled: true,
-                type: 'curvedCW',
-                roundness: 0.6
-              };
-            }
-            
-            // No dashPattern handling needed because implicit edges should be solid.
-            edges.push(edgeConfig);
-          });
-        });
-
-        const nodeIdsFromSemantics = new Set(nodeMap.keys());
-        const remainingOrphans = new Set<string>();
-        orphanNodesRef.current.forEach((orphanId) => {
-          if (!orphanId || nodeIdsFromSemantics.has(orphanId)) {
-            return;
-          }
-          if (!nodeMap.has(orphanId)) {
-            const orphanNode = {
-              id: orphanId,
-              label: orphanId,
-              shape: 'box',
-              color: {
-                background: '#86efac',
-                border: '#1f2937',
-                highlight: { background: '#22c55e', border: '#111827' }
-              },
-              font: {
-                color: '#1f2937',
-                size: 14,
-                face: 'sans-serif'
-              },
-              widthConstraint: {
-                minimum: 60,
-                maximum: 200
-              }
-            };
-            nodes.push(orphanNode);
-            nodeMap.set(orphanId, orphanNode);
-          }
-          remainingOrphans.add(orphanId);
-        });
-        orphanNodesRef.current = remainingOrphans;
-        // DEBUG: report counts
-        console.debug('[NetworkVisualization] built nodes=', nodes.length, 'edges=', edges.length);
-
-        // vis.jsのデータセット
-        const nodesDataSet = new window.vis.DataSet(nodes);
-        const edgesDataSet = new window.vis.DataSet(edges);
+        const nodesDataSet = new window.vis.DataSet([]);
+        const edgesDataSet = new window.vis.DataSet([]);
         nodesDSRef.current = nodesDataSet;
         edgesDSRef.current = edgesDataSet;
-        updateEdgeMetaInfo();
+
         const data = {
           nodes: nodesDataSet,
           edges: edgesDataSet
         };
 
-        // ネットワークオプション
         const options = {
           nodes: {
             shape: 'box',
@@ -2372,11 +2559,6 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           setIsLoading(false);
         });
         
-        // ノードが0個の場合はstabilizationが実行されないため、即座にローディングを解除
-        if (nodes.length === 0) {
-          setIsLoading(false);
-        }
-        
         // ノード/エッジクリック: 編集中のフィールドにラベルをコピー、またはエッジ追加モード処理
         network.on('click', function(params) {
           try {
@@ -2428,9 +2610,10 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                   const metaAreasSet = new Set<number>();
                   let globalRowCounter = 0;
                   
-                  Object.keys(semanticData || {}).forEach((sKey) => {
+                  const semanticDataLatest = semanticDataRef.current || {};
+                  Object.keys(semanticDataLatest).forEach((sKey) => {
                     const slideIdx = parseInt(sKey, 10);
-                    const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+                    const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
                     arr.forEach((row: any, idx: number) => {
                       if (row) {
                         // edgeIdで一致、または主語・目的語で一致
@@ -2781,10 +2964,11 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
 
           let foundSlideIdx: number | null = null;
           let foundLocalIdx: number | null = null;
-          Object.keys(semanticData || {}).forEach((sKey) => {
+          const semanticDataLatest = semanticDataRef.current || {};
+          Object.keys(semanticDataLatest).forEach((sKey) => {
             if (foundSlideIdx !== null) return;
             const slideIdx = parseInt(sKey, 10);
-            const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+            const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
             arr.forEach((row: any, idx: number) => {
               if (foundSlideIdx !== null) return;
               if (!row) return;
@@ -2803,8 +2987,8 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             edge,
             slideIndex: foundSlideIdx,
             rowIndex: foundLocalIdx,
-            row: (foundSlideIdx != null && foundLocalIdx != null && Array.isArray(semanticData?.[foundSlideIdx]))
-              ? semanticData[foundSlideIdx][foundLocalIdx]
+            row: (foundSlideIdx != null && foundLocalIdx != null && Array.isArray(semanticDataLatest?.[foundSlideIdx]))
+              ? semanticDataLatest[foundSlideIdx][foundLocalIdx]
               : null
           };
         };
@@ -2982,9 +3166,10 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
               // Find matching semantic row: prefer row.id === edgeId, otherwise match by from/to
               let foundSlideIdx: number | null = null;
               let foundLocalIdx: number | null = null;
-              Object.keys(semanticData || {}).forEach((sKey) => {
+              const semanticDataLatest = semanticDataRef.current || {};
+              Object.keys(semanticDataLatest || {}).forEach((sKey) => {
                 const slideIdx = parseInt(sKey, 10);
-                const arr = Array.isArray(semanticData[slideIdx]) ? semanticData[slideIdx] : [];
+                const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
                 arr.forEach((row: any, idx: number) => {
                   if (foundSlideIdx !== null) return;
                   if (!row) return;
@@ -3002,7 +3187,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
                 return;
               }
 
-              const currentSlideData = Array.isArray(semanticData[foundSlideIdx]) ? [...semanticData[foundSlideIdx]] : [];
+              const currentSlideData = Array.isArray(semanticDataLatest[foundSlideIdx]) ? [...semanticDataLatest[foundSlideIdx]] : [];
               const targetRow = { ...(currentSlideData[foundLocalIdx] || {}) };
 
               // Set metacognition field to area index + 1 (1-indexed)
@@ -3034,6 +3219,8 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
         window.addEventListener('resize', handleResize);
         
         // クリーンアップ
+        rebuildNetworkDataRef.current();
+
         return () => {
           window.removeEventListener('resize', handleResize);
           if (network) {
@@ -3069,7 +3256,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       }
     };
     
-  }, [semanticData]);
+  }, [drawEdgeMetaBadges, getContextMenuPosition]);
 
   // When selectedSemanticRow changes, update node colors in-place instead of recreating the network
   useEffect(() => {
@@ -3171,60 +3358,99 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
       const nodesDS = nodesDSRef.current;
       const network = networkInstanceRef.current;
       if (!nodesDS || !network) return;
-      // 初回ノード追加時にローディング状態が残っている場合は解除する
       if (isLoading) {
         setIsLoading(false);
       }
-      
-      // 重複チェック
+
+      const sanitizedLabel = nodeLabel.trim();
       const existingNodes = nodesDS.get();
-      const isDuplicate = existingNodes.some((n: any) => n.id === nodeLabel || n.label === nodeLabel);
+      const isDuplicate = existingNodes.some((n: any) => n.id === sanitizedLabel || n.label === sanitizedLabel);
       if (isDuplicate) {
         alert('同じラベルのノードが既に存在します');
         return;
       }
-      
-      // 既存ノードの位置を取得して中心を計算
+
+      const nodeIds = existingNodes.map((n: any) => n.id);
+      let nodePositions: Record<string, { x: number; y: number }> = {};
+      if (nodeIds.length > 0) {
+        try {
+          nodePositions = network.getPositions(nodeIds) || {};
+        } catch (e) {
+          console.warn('[NetworkVisualization] Could not get node positions:', e);
+        }
+      }
+
       let centerX = 0;
       let centerY = 0;
-      
-      if (existingNodes.length > 0) {
+      let hasViewCenter = false;
+      try {
+        if (typeof network.getViewPosition === 'function') {
+          const viewCenter = network.getViewPosition();
+          if (viewCenter && typeof viewCenter.x === 'number' && typeof viewCenter.y === 'number') {
+            centerX = viewCenter.x;
+            centerY = viewCenter.y;
+            hasViewCenter = true;
+          }
+        }
+      } catch (e) {
+        console.warn('[NetworkVisualization] Could not read view center:', e);
+      }
+
+      if (!hasViewCenter && existingNodes.length > 0) {
         try {
-          const nodeIds = existingNodes.map((n: any) => n.id);
-          const positions = network.getPositions(nodeIds);
           let sumX = 0;
           let sumY = 0;
           let count = 0;
-          
-          Object.values(positions).forEach((pos: any) => {
+          Object.values(nodePositions).forEach((pos: any) => {
             if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
               sumX += pos.x;
               sumY += pos.y;
               count++;
             }
           });
-          
           if (count > 0) {
             centerX = sumX / count;
             centerY = sumY / count;
           }
         } catch (e) {
-          console.warn('[NetworkVisualization] Could not get node positions:', e);
+          // already logged when sampling positions
         }
       }
-      
-      // 中心付近にランダムオフセットを加えて配置（範囲を狭く）
-      const offsetRange = 80;
+
+      const scale = typeof network.getScale === 'function' ? network.getScale() : 1;
+      const offsetRange = Math.max(20, 60 / Math.max(scale, 0.25));
+      const randomOffset = () => (Math.random() - 0.5) * offsetRange;
+
+      let targetX = centerX + randomOffset();
+      let targetY = centerY + randomOffset();
+      const overlapThreshold = 70;
+      const maxShiftAttempts = 10;
+      const isOverlapping = (x: number, y: number) => existingNodes.some((node: any) => {
+        const pos = nodePositions[node.id];
+        if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') {
+          return false;
+        }
+        const dx = pos.x - x;
+        const dy = pos.y - y;
+        return Math.hypot(dx, dy) < overlapThreshold;
+      });
+      let attempts = 0;
+      // Shift upward in steps until the new node no longer collides with existing ones.
+      while (isOverlapping(targetX, targetY) && attempts < maxShiftAttempts) {
+        targetY -= overlapThreshold;
+        attempts++;
+      }
+
       const newNode = {
-        id: nodeLabel,
-        label: nodeLabel,
+        id: sanitizedLabel,
+        label: sanitizedLabel,
         shape: 'box',
         color: {
           background: '#86efac',
           border: '#1f2937',
           highlight: { background: '#22c55e', border: '#111827' }
         },
-        font: { 
+        font: {
           color: '#1f2937',
           size: 14,
           face: 'sans-serif'
@@ -3233,24 +3459,18 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
           minimum: 60,
           maximum: 200
         },
-        x: centerX + (Math.random() * offsetRange - offsetRange / 2),
-        y: centerY + (Math.random() * offsetRange - offsetRange / 2)
+        x: targetX,
+        y: targetY
       };
-      
+
       nodesDS.add(newNode);
-      
-      // 物理演算を一時的に有効化してレイアウト調整
-      if (network) {
-        network.setOptions({ physics: { enabled: true } });
-        setTimeout(() => {
-          network.setOptions({ physics: { enabled: false } });
-        }, 1000);
-      }
+      orphanNodesRef.current = new Set([...(orphanNodesRef.current || new Set()), sanitizedLabel]);
+      try { network.redraw(); } catch (e) {}
     } catch (e) {
       console.error('[NetworkVisualization] addNewNode error:', e);
       alert('ノードの追加に失敗しました');
     }
-  }, []);
+  }, [isLoading]);
 
   const toggleAddEdgeMode = useCallback(() => {
     const nodesDS = nodesDSRef.current;
@@ -3269,6 +3489,42 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
     setIsAddingEdge(prev => !prev);
     setAddEdgeFromNode(null);
     setAddEdgeToNode(null);
+  }, []);
+
+  const beginAddEdgeFromNode = useCallback((nodeId: string) => {
+    const nodesDS = nodesDSRef.current;
+    if (!nodesDS) {
+      alert('ネットワークが初期化されていません');
+      return;
+    }
+
+    const allNodes = nodesDS.get();
+    if (allNodes.length < 2) {
+      alert('述語（エッジ）を追加するには、最低2つのノードが必要です');
+      return;
+    }
+
+    setIsAddingEdge(true);
+    setAddEdgeFromNode(nodeId);
+    setAddEdgeToNode(null);
+
+    try {
+      const network = networkInstanceRef.current;
+      if (network) {
+        const positions = network.getPositions([nodeId]);
+        const pos = positions?.[nodeId];
+        if (pos) {
+          const dom = network.canvasToDOM(pos);
+          if (dom && typeof dom.x === 'number' && typeof dom.y === 'number') {
+            setAddEdgeMousePos({ x: dom.x, y: dom.y });
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[NetworkVisualization] beginAddEdgeFromNode position error:', e);
+    }
+
+    setNodeContextMenu(null);
   }, []);
 
   const completeAddEdge = useCallback((fromNodeId: string, toNodeId: string) => {
@@ -3786,6 +4042,7 @@ const NetworkVisualization = ({ semanticData, currentSlideIndex, selectedSemanti
             y={nodeContextMenu.y}
             onClose={() => setNodeContextMenu(null)}
             onDelete={handleDeleteNode}
+            onStartEdge={() => beginAddEdgeFromNode(nodeContextMenu.nodeId)}
           />
         )}
       </div>
@@ -4934,6 +5191,7 @@ function MelageEditor() {
   const [metaPanelHeight, setMetaPanelHeight] = useState<number>(160);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
   const [activeTab, setActiveTab] = useState<'markdown'|'ontology'|'metacognition'>('markdown');
+  const [isSemanticTableVisible, setIsSemanticTableVisible] = useState<boolean>(true);
   // 一般構造表示用
   const [showGeneralStructure, setShowGeneralStructure] = useState<boolean>(false);
   const [generalStructurePos, setGeneralStructurePos] = useState<{x: number, y: number}>({x: 0, y: 0});
@@ -5092,6 +5350,10 @@ function MelageEditor() {
     // delta is px change; adjust metaPanelHeight and semanticEditorHeight accordingly
     setMetaPanelHeight(prev => Math.max(0, prev + delta));
     setSemanticEditorHeight(prev => Math.max(0, prev - delta));
+  }, []);
+
+  const handleToggleSemanticTable = useCallback(() => {
+    setIsSemanticTableVisible(prev => !prev);
   }, []);
  
 
@@ -5854,6 +6116,35 @@ function MelageEditor() {
     }, 0);
   }, [markdown]);
 
+  const focusPlaceholderById = useCallback((placeholderId?: string | null) => {
+    if (!placeholderId) return;
+    requestAnimationFrame(() => {
+      const wrapper = slideEditableRef.current as HTMLElement | null;
+      if (!wrapper) return;
+      const placeholder = wrapper.querySelector(`[data-melage-placeholder-id="${placeholderId}"]`) as HTMLElement | null;
+      if (!placeholder) return;
+      const target = (placeholder.querySelector('[data-melage-placeholder-text]') as HTMLElement | null) || placeholder;
+      const sel = window.getSelection();
+      if (!sel) return;
+      try {
+        const range = document.createRange();
+        if (target.childNodes.length > 0) {
+          range.selectNodeContents(target);
+        } else {
+          range.selectNode(target);
+        }
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (e) {
+        return;
+      }
+      try {
+        placeholder.removeAttribute('data-melage-placeholder-id');
+        placeholder.removeAttribute('data-melage-placeholder');
+      } catch (e) {}
+    });
+  }, []);
+
   // Insert or transform selection into a list depending on the active tab or current focus
   const handleInsertList = useCallback((type: string) => {
     // If the user has the caret/selection inside the slide preview, prefer inserting into the slide.
@@ -5954,6 +6245,19 @@ function MelageEditor() {
       return;
     }
 
+    const placeholderId = `melage-placeholder-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+    const placeholderTextSpan = '<span data-melage-placeholder-text="true">リスト項目</span>';
+    const buildPlaceholderLi = (inner: string, extraAttrs: string[] = []) => {
+      const attrs = [...extraAttrs];
+      if (placeholderId) {
+        attrs.push('data-melage-placeholder="true"');
+        attrs.push(`data-melage-placeholder-id="${placeholderId}"`);
+      }
+      const attrString = attrs.length ? ' ' + attrs.join(' ') : '';
+      return `<li${attrString}>${inner}</li>`;
+    };
+    const requestPlaceholderFocus = () => focusPlaceholderById(placeholderId);
+
     // Ensure the slide editable has focus before performing DOM insertion so
     // that Range/Selection operations behave predictably.
     try { if (typeof container.focus === 'function') container.focus(); } catch (e) {}
@@ -5974,34 +6278,37 @@ function MelageEditor() {
 
     let html = '';
     if (type === 'ordered-paren') {
-      // insert an ol but show literal "1)" markers inside each li when caret-collapsed
       if (!range || (range && range.collapsed)) {
         const num = orderedCounterRef.current || 1;
-        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>${num}) リスト項目</li></ol>`;
+        const liAttrs = ['class="mb-1 ordered-paren"', `data-melage-order="${num}"`, `value="${num}"`];
+        html = `<ol style="list-style-type:none; margin:0; padding-left:0.5rem">${buildPlaceholderLi(`${num}) ${placeholderTextSpan}`, liAttrs)}</ol>`;
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       } else {
-        html = `<ol style=\"list-style-type:none; margin:0; padding-left:0.5rem\"><li>リスト項目</li></ol>`;
+        const liAttrs = ['class="mb-1 ordered-paren"'];
+        html = `<ol style="list-style-type:none; margin:0; padding-left:0.5rem">${buildPlaceholderLi(placeholderTextSpan, liAttrs)}</ol>`;
       }
     } else if (type === 'ordered') {
-      // If selection is collapsed (caret-only) we want to continue numbering from orderedCounterRef
-      // by emitting an <ol start="N"> attribute. Otherwise insert a normal <ol>.
       let startAttr = '';
+      const liAttrs = ['class="mb-1 ordered-dot"'];
       if (!range || (range && range.collapsed)) {
         const num = orderedCounterRef.current || 1;
-        startAttr = ` start=\"${num}\"`;
+        startAttr = ` start="${num}"`;
+        liAttrs.push(`data-melage-order="${num}"`);
+        liAttrs.push(`value="${num}"`);
         orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
       }
-  html = `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}><li>リスト項目</li></ol>`;
+      html = `<ol style="list-style-type:decimal;margin:0;padding-left:0.5rem"${startAttr}>${buildPlaceholderLi(placeholderTextSpan, liAttrs)}</ol>`;
     } else if (type === 'checkbox') {
-      html = '<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem"><li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>リスト項目</span></li></ul>';
+      const checkboxContent = '<input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span data-melage-placeholder-text="true">リスト項目</span>';
+      html = `<ul class="list-checkbox" style="list-style-type: none; margin:0; padding-left:0.5rem">${buildPlaceholderLi(checkboxContent, ['class="checkbox-item"'])}</ul>`;
     } else if (type === 'unordered-asterisk') {
-      html = '<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
+      html = `<ul class="list-asterisk" style="list-style-type: circle; margin:0; padding-left:0.5rem">${buildPlaceholderLi(placeholderTextSpan, ['class="asterisk-item"', 'style="list-style-type:circle"'])}</ul>`;
     } else if (type === 'unordered-plus') {
-      html = '<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
+      html = `<ul class="list-plus" style="list-style-type: square; margin:0; padding-left:0.5rem">${buildPlaceholderLi(placeholderTextSpan, ['class="plus-item"', 'style="list-style-type:square"'])}</ul>`;
     } else if (type === 'unordered-dash') {
-      html = '<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem"><li>リスト項目</li></ul>';
+      html = `<ul class="list-disc" style="list-style-type: disc; margin:0; padding-left:0.5rem">${buildPlaceholderLi(placeholderTextSpan)}</ul>`;
     } else {
-      html = '<ul class="list-disc"><li>リスト項目</li></ul>';
+      html = `<ul class="list-disc">${buildPlaceholderLi(placeholderTextSpan)}</ul>`;
     }
 
     if (!range) {
@@ -6064,6 +6371,7 @@ function MelageEditor() {
               setSlides(parsed);
               try { console.log('[handleInsertList] sync after append done'); } catch (e) {}
             } catch (err) {}
+            requestPlaceholderFocus();
             return;
           }
 
@@ -6141,6 +6449,7 @@ function MelageEditor() {
               setSlides(parsed);
               try { console.log('[handleInsertList] inserted via restored range'); } catch (e) {}
             } catch (err) {}
+            requestPlaceholderFocus();
           } catch (err) {
             // fallback append
             container.insertAdjacentHTML('beforeend', html);
@@ -6298,6 +6607,7 @@ function MelageEditor() {
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
             } catch (err) { console.warn('[handleInsertList] error syncing after restored insert', err); }
+            requestPlaceholderFocus();
     } catch (e) {
       container.insertAdjacentHTML('beforeend', html);
       // best-effort sync after fallback insertion
@@ -6312,6 +6622,7 @@ function MelageEditor() {
         const parsed = parseMarkdown(newMarkdown);
         setSlides(parsed);
       } catch (err) {}
+      requestPlaceholderFocus();
     }
   }, [
     activeTab,
@@ -6323,7 +6634,8 @@ function MelageEditor() {
     setEditingSlideHTML,
     setSlides,
     htmlToMarkdown,
-    parseMarkdown
+    parseMarkdown,
+    focusPlaceholderById
   ]);
 
   // Insert local image into the contentEditable slide at the current caret position.
@@ -8962,6 +9274,8 @@ function MelageEditor() {
                 metaCognitionContextMenu={metaCognitionContextMenu}
                 setMetaCognitionContextMenu={setMetaCognitionContextMenu}
                 clearSavedSelection={clearSavedSelection}
+                showTable={isSemanticTableVisible}
+                onToggleTable={handleToggleSemanticTable}
               />
             </div>
           </div>

@@ -6,9 +6,18 @@
     <title>MeLAGE Slide-Semantics Editor</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="icon" href="/CV/images/favicon.ico">
-    <script type="module" crossorigin src="/melage-editor/assets/index-B33CHozM.js"></script>
+    <style>
+      /* Semantic highlight styles - ensure they override other styles */
+      [data-semantic-highlight="true"] {
+        background-color: #fef08a !important;
+      }
+      [data-semantic-highlight="true"]:hover {
+        background-color: #fef08a !important;
+      }
+    </style>
+    <script type="module" crossorigin src="/melage-editor/assets/index-DSZNRtKQ.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"></div>
   </body>
 </html>
