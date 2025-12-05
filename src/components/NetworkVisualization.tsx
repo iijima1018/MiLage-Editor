@@ -1187,11 +1187,68 @@ export default function NetworkVisualization({
             return null;
           };
           const clickedNodeId = resolveNodeId();
-          const edgeContextInfo = locateEdgeContext(params);
+          // ノードがクリックされた場合はエッジ検出をスキップ（ノード優先）
+          const edgeContextInfo = clickedNodeId ? null : locateEdgeContext(params);
           
-          // どちらのコンテキストメニューも設定されていない場合のみアラート表示
-          if (!scc && !mcc) {
-            if (edgeContextInfo) {
+          // 右クリック時はエッジ追加モードをキャンセル
+          if (isAddingEdgeRef.current) {
+            isAddingEdgeRef.current = false;
+            setIsAddingEdge(false);
+            setAddEdgeFromNode(null);
+            addEdgeFromNodeRef.current = null;
+            setAddEdgeToNode(null);
+          }
+          
+          // 右クリックされたノードを選択状態にする
+          if (clickedNodeId && network) {
+            network.selectNodes([clickedNodeId]);
+            const nodesDS = nodesDSRef.current;
+            if (nodesDS) {
+              const allNodes = nodesDS.get();
+              allNodes.forEach((node: any) => {
+                nodesDS.update({
+                  id: node.id,
+                  color: {
+                    background: '#86efac',
+                    border: '#1f2937',
+                    highlight: { background: '#22c55e', border: '#111827' }
+                  }
+                });
+              });
+              nodesDS.update({
+                id: clickedNodeId,
+                color: {
+                  background: '#fde68a',
+                  border: '#92400e',
+                  highlight: { background: '#f59e0b', border: '#92400e' }
+                }
+              });
+            }
+            if (!isAddingEdgeRef.current) {
+              if (typeof setHighlightedSemanticRows === 'function') {
+                setHighlightedSemanticRows([]);
+              }
+              if (typeof setSemanticHighlightedLines === 'function') {
+                setSemanticHighlightedLines([]);
+              }
+              if (typeof setSelectedSemanticRows === 'function') {
+                setSelectedSemanticRows([]);
+              }
+              if (typeof setHighlightedMetaAreas === 'function') {
+                setHighlightedMetaAreas([]);
+              }
+            }
+          }
+          
+          // slide-content または MetaCognitionPanel が選択されている場合は対応付けモード
+          if (scc || mcc) {
+            // 対応付けモードの処理は後続で実行
+          } else {
+            // 通常モード：ノードまたはエッジのコンテキストメニューを表示（ノード優先）
+            if (clickedNodeId) {
+              setEdgeContextMenu(null);
+              setNodeContextMenu({ x: menuPos.x, y: menuPos.y, nodeId: clickedNodeId });
+            } else if (edgeContextInfo) {
               setNodeContextMenu(null);
               setEdgeContextMenu({
                 x: menuPos.x,
@@ -1201,9 +1258,6 @@ export default function NetworkVisualization({
                 rowIndex: edgeContextInfo.rowIndex ?? null,
                 hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0
               });
-            } else if (clickedNodeId) {
-              setEdgeContextMenu(null);
-              setNodeContextMenu({ x: menuPos.x, y: menuPos.y, nodeId: clickedNodeId });
             } else {
               alert('エッジの対応付け手順:\n\n【slide-contentとの対応付け】\n1. slide-content領域（左側のスライド表示部分）で対応付けたい行を右クリックして黄色くハイライトさせます\n2. 黄色ハイライトが表示されたまま、ネットワークグラフ（下側）のエッジまたはノードを右クリックします\n\n【MetaCognitionPanelとの対応付け】\n1. MetaCognitionPanel（右側）で対応付けたい領域を右クリックして青くハイライトさせます\n2. 青ハイライトが表示されたまま、ネットワークグラフ（下側）のエッジまたはノードを右クリックします\n\n現在、どちらの領域も選択されていません。\n\n先にslide-contentまたはMetaCognitionPanelで対応付けたい箇所を右クリックしてから、ネットワークグラフを右クリックしてください。');
             }
