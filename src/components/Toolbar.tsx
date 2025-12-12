@@ -315,7 +315,25 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
   ];
 
   const insertButtons = [
-    { icon: Type, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onInsert && onInsert('# タイトル\n'); }, tooltip: 'タイトル追加' },
+    {
+      icon: Type,
+      action: () => {
+        document.dispatchEvent(new CustomEvent('melage-restore-selection'));
+        let handled = false;
+        try {
+          const insertTitle = (window as any).__melage_insert_title;
+          if (typeof insertTitle === 'function') {
+            handled = !!insertTitle();
+          }
+        } catch (e) {
+          handled = false;
+        }
+        if (!handled && onInsert) {
+          onInsert('<h1 style="font-size: 2em; font-weight: bold; margin: 0.5em 0;">タイトル</h1>\n');
+        }
+      },
+      tooltip: 'タイトル追加'
+    },
     { icon: Image, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); if (typeof onInsertImage === 'function') onInsertImage(); else onInsert && onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
   ];
 

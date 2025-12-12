@@ -283,12 +283,15 @@ const UnifiedSemanticEditor = ({
   setHighlightedMetaAreas,
   setSemanticHighlightedLines,
   metaCognitionAreaCount,
+  metaCognitionNotes,
   highlightedSemanticRows, // 右クリック時の強調表示用
   slideContentContextMenu, // 右クリック時のコンテキスト情報
   setSlideContentContextMenu, // 右クリック状態をクリアするため
   setHighlightedSemanticRows, // 強調表示をクリアするため
   metaCognitionContextMenu, // MetaCognitionPanelの右クリック情報
   setMetaCognitionContextMenu, // MetaCognitionPanelの右クリック状態をクリア
+  metaCognitionLinkArea, // MetaCognitionPanelで右クリック中の領域
+  setMetaCognitionLinkArea, // MetaCognitionPanelのリンク状態を更新
   clearSavedSelection, // saved-selection（青色選択範囲）をクリアするため
   showTable = true,
   onToggleTable
@@ -338,6 +341,18 @@ const UnifiedSemanticEditor = ({
   const [draggingRow, setDraggingRow] = useState<{ globalIndex: number; originalSlideIndex: number; localIndex: number } | null>(null);
   const [dragOverRow, setDragOverRow] = useState<number | null>(null);
   
+  const semanticColumns = [
+    'startLine',
+    'endLine',
+    'subject',
+    'predicate',
+    'object',
+    'metacognition',
+    'metaGoal',
+    'metaMeans',
+    'metaReason'
+  ] as const;
+
   const [columnWidths, setColumnWidths] = useState({
     select: 40,
     slide: 60,
@@ -347,6 +362,9 @@ const UnifiedSemanticEditor = ({
     predicate: 120,
     object: 120,
     metacognition: 140,
+    metaGoal: 180,
+    metaMeans: 180,
+    metaReason: 180,
     delete: 60
   });
 
@@ -399,6 +417,24 @@ const UnifiedSemanticEditor = ({
     onSemanticChange(slideIdx, arr);
     setDraggingRow(null);
   }, [draggingRow, semanticData, onSemanticChange]);
+
+  const getRowMetaAreaIndices = useCallback((row: any) => {
+    if (!row || !row.metacognition) return [] as number[];
+    return String(row.metacognition)
+      .split(',')
+      .map((token: string) => parseInt(token.trim(), 10) - 1)
+      .filter((idx) => !isNaN(idx) && idx >= 0);
+  }, []);
+
+  const getMetaNotesText = useCallback((row: any, field: 'goal' | 'means' | 'reason') => {
+    const indices = getRowMetaAreaIndices(row);
+    if (!indices.length) return '';
+    const values = indices
+      .map((idx) => metaCognitionNotes?.[idx]?.[field])
+      .filter((text): text is string => Boolean(text && text.trim()))
+      .map((text) => text.trim());
+    return values.join(' / ');
+  }, [metaCognitionNotes, getRowMetaAreaIndices]);
 
   // 行番号からスライド番号を計算する関数
   const getSlideIndexFromLineNumber = useCallback((lineNumber: any, markdown: any) => {
@@ -782,14 +818,7 @@ const UnifiedSemanticEditor = ({
         );
       case 'metacognition': {
         // クリックで編集モードに入る（領域番号選択UIに切り替わる）
-        // 保存されている値は 1-based ("1" = 領域1) のため、表示側でクリックスタート時に
-        // MetaCognitionPanel に渡すインデックスは 0-based に変換する。
-        const areaNums = (String(value || '').split(',')
-          .map((v: any) => parseInt(v))
-          .filter((n: any) => !isNaN(n))
-          .map((n: number) => n - 1)
-          .filter((n: number) => n >= 0)
-        );
+        const areaNums = getRowMetaAreaIndices(row);
         const handleClick = () => {
           if (setHighlightedMetaAreas) setHighlightedMetaAreas(areaNums);
           startEditing(globalIndex, field);
@@ -812,12 +841,43 @@ const UnifiedSemanticEditor = ({
           </div>
         );
       }
+      case 'metaGoal':
+      case 'metaMeans':
+      case 'metaReason': {
+        const fieldKey = field === 'metaGoal' ? 'goal' : field === 'metaMeans' ? 'means' : 'reason';
+        const text = getMetaNotesText(row, fieldKey);
+        return (
+          <div
+            className={commonClasses}
+            style={{
+              ...commonStyle,
+              whiteSpace: 'pre-wrap',
+              overflow: 'hidden'
+            }}
+            title={text || ''}
+          >
+            {text || '—'}
+          </div>
+        );
+      }
       default:
         return (
           <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
         );
     }
-  }, [editingCell, tempValue, allSemanticData, selectedSemanticRow, semanticData]);
+  }, [
+    editingCell,
+    tempValue,
+    allSemanticData,
+    semanticData,
+    metaCognitionAreaCount,
+    setHighlightedMetaAreas,
+    finishEditing,
+    onSemanticChange,
+    updateTextContentForRow,
+    getRowMetaAreaIndices,
+    getMetaNotesText
+  ]);
 
   const getRowBgColor = useCallback((row: any, globalIndex: any, isSelected: any, isHovered: any) => {
     // 右クリック時の強調表示が最優先
@@ -845,6 +905,8 @@ const UnifiedSemanticEditor = ({
       {toggleLabel}
     </button>
   ) : null;
+
+  const addRowColSpan = 2 + semanticColumns.length + 1;
 
   return (
     <div 
@@ -875,7 +937,7 @@ const UnifiedSemanticEditor = ({
               <th className="border border-gray-300 p-2 text-center" style={{ width: `${columnWidths.slide}px` }}>
                 スライド
               </th>
-              {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition'].map(key => (
+              {semanticColumns.map(key => (
                 <th key={key} className="border border-gray-300 p-2 text-center relative" style={{ width: `${columnWidths[key]}px` }}>
                   {key === 'startLine' ? '開始行' :
                    key === 'endLine' ? '終了行' :
@@ -883,6 +945,9 @@ const UnifiedSemanticEditor = ({
                    key === 'predicate' ? '述語' :
                    key === 'object' ? '目的語' :
                    key === 'metacognition' ? 'メタ認知知識' :
+                   key === 'metaGoal' ? 'メタ認知知識①' :
+                   key === 'metaMeans' ? 'メタ認知知識②' :
+                   key === 'metaReason' ? 'メタ認知知識③' :
                    '顕在性'}
                   <ColumnResizer columnKey={key} columnWidths={columnWidths} onResize={handleColumnResize} />
                 </th>
@@ -1008,7 +1073,7 @@ const UnifiedSemanticEditor = ({
                   <td className="border border-gray-300 p-0">
                     {renderCell(row.globalIndex, 'slide', row.slideIndex + 1, row)}
                   </td>
-                  {['startLine', 'endLine', 'subject', 'predicate', 'object', 'metacognition'].map(field => (
+                  {semanticColumns.map(field => (
                     <td key={field} className="border border-gray-300 p-0">
                       {renderCell(row.globalIndex, field, row[field], row)}
                     </td>
@@ -1028,7 +1093,7 @@ const UnifiedSemanticEditor = ({
             })}
             
             <tr className="bg-gray-50 hover:bg-gray-100">
-              <td colSpan={8} className="border border-gray-300 p-2 text-center">
+              <td colSpan={addRowColSpan} className="border border-gray-300 p-2 text-center">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1062,7 +1127,9 @@ const UnifiedSemanticEditor = ({
           setSemanticHighlightedLines={setSemanticHighlightedLines}
           setSelectedSemanticRows={setSelectedSemanticRows}
           metaCognitionContextMenu={metaCognitionContextMenu}
+          metaCognitionLinkArea={metaCognitionLinkArea}
           setMetaCognitionContextMenu={setMetaCognitionContextMenu}
+          setMetaCognitionLinkArea={setMetaCognitionLinkArea}
           setHighlightedMetaAreas={setHighlightedMetaAreas}
           clearSavedSelection={clearSavedSelection}
           onNodeLabelChange={(oldLabel, newLabel) => {
@@ -1875,8 +1942,9 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number } } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
+  const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
     {
       title: '例1',
@@ -1884,12 +1952,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「問題の解決方法」を読みとれるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -1919,12 +1987,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「問題の解決方法」を読みとれるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -1954,12 +2022,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「問題の解決方法」を読みとれるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -1985,12 +2053,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「問題の解決方法」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「問題の解決方法」を読みとれるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -2020,12 +2088,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「新しい技術的仕組み」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「新しい技術的仕組み」を読みとれるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -2051,12 +2119,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「技術仕様の詳細」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「技術仕様の詳細」を読みとれるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -2082,12 +2150,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         <div className="text-sm">
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">①</span>
-            <span className="ml-1">「解決が難しい問題」を読み取るべき</span>
+            <span className="ml-1">テキストに書かれていなくても「解決すべき問題」を読み取れるようにする</span>
           </div>
           <div className="mb-2 flex">
             <span className="font-semibold flex-shrink-0">②</span>
             <div className="ml-1">
-              <div>以下のステップを実行するのが読み取りに貢献する</div>
+              <div>そのために有効な手段は以下の通り</div>
               <div className="ml-2 mt-1 space-y-1">
                 <div className="flex">
                   <span className="flex-shrink-0">1.</span>
@@ -2110,12 +2178,74 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
   ];
   useEffect(() => {
     setSelectedIndices(highlightedIndices.filter(idx => idx >= 0 && idx < areas.length));
+    if (!highlightedIndices || highlightedIndices.length === 0) {
+      setAreaMenu(null);
+    }
   }, [highlightedIndices]);
+
+  useEffect(() => {
+    if (!menuRequest || typeof menuRequest.areaIndex !== 'number') {
+      return;
+    }
+    const idx = menuRequest.areaIndex;
+    if (idx < 0 || idx >= areas.length) {
+      return;
+    }
+    setSelectedIndices([idx]);
+    if (menuRequest.anchor) {
+      openAreaMenu(idx, { clientX: menuRequest.anchor.x, clientY: menuRequest.anchor.y });
+    }
+  }, [menuRequest]);
+
+  const getMenuPosition = (clientX: number, clientY: number) => {
+    if (typeof window === 'undefined') {
+      return { x: clientX, y: clientY };
+    }
+    const MENU_WIDTH = 280;
+    const MENU_HEIGHT = 220;
+    const MARGIN = 12;
+    const maxX = Math.max(MARGIN, window.innerWidth - MENU_WIDTH - MARGIN);
+    const maxY = Math.max(MARGIN, window.innerHeight - MENU_HEIGHT - MARGIN);
+    const clampedX = Math.min(Math.max(clientX, MARGIN), maxX);
+    const clampedY = Math.min(Math.max(clientY, MARGIN), maxY);
+    return { x: clampedX, y: clampedY };
+  };
+
+  const getAreaNotes = (idx: number) => {
+    return metaCognitionNotes[idx] || { goal: '', means: '', reason: '' };
+  };
+
+  const handleNoteChange = (idx: number, field: 'goal' | 'means' | 'reason', value: string) => {
+    setMetaCognitionNotes((prev: Record<number, { goal: string; means: string; reason: string }> = {}) => {
+      const current = prev[idx] || { goal: '', means: '', reason: '' };
+      return {
+        ...prev,
+        [idx]: {
+          ...current,
+          [field]: value
+        }
+      };
+    });
+  };
+
+  const openAreaMenu = (idx: number, position?: { clientX: number; clientY: number }) => {
+    if (idx < 0 || idx >= areas.length) {
+      setAreaMenu(null);
+      return;
+    }
+    if (position && typeof position.clientX === 'number' && typeof position.clientY === 'number') {
+      const { clientX, clientY } = position;
+      setAreaMenu({ index: idx, ...getMenuPosition(clientX, clientY) });
+    } else {
+      setAreaMenu({ index: idx, x: 24, y: 24 });
+    }
+  };
 
   const clearSelection = () => {
     setSelectedIndices([]);
     if (onAreaClick) onAreaClick(-1);
     if (onAreaContextMenu) onAreaContextMenu(-1);
+    setAreaMenu(null);
   };
   
   const handleClick = (idx: number) => {
@@ -2157,11 +2287,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
   };
   
   return (
-    <div 
-      className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col"
-      onClick={handlePanelClick}
-      onContextMenu={handlePanelContextMenu}
-    >
+    <>
+      <div 
+        className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col"
+        onClick={handlePanelClick}
+        onContextMenu={handlePanelContextMenu}
+      >
       <div
         className="flex items-center justify-between mb-4"
         onClick={(e) => {
@@ -2189,7 +2320,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
           <div
             key={idx}
             className={`border rounded p-3 cursor-pointer transition-colors ${selectedIndices.includes(idx) ? 'bg-blue-200 border-blue-500' : 'bg-gray-50'}`}
-            onClick={(e) => { e.stopPropagation(); handleClick(idx); }}
+              onClick={(e) => { e.stopPropagation(); handleClick(idx); }}
             onContextMenu={(e) => handleContextMenu(idx, e)}
           >
             <div className="font-semibold mb-2">{area.title}</div>
@@ -2198,7 +2329,83 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         ))}
       </div>
       
-    </div>
+      </div>
+      {areaMenu && areas[areaMenu.index] && (
+        <div
+          className="meta-cognition-popover fixed z-50 bg-white border border-gray-200 rounded-lg shadow-xl min-w-[280px] max-w-[360px]"
+          style={{ left: areaMenu.x, top: areaMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-4 py-2 text-xs font-semibold text-gray-500 border-b border-gray-100 flex items-center justify-between">
+            <span>メタ認知知識</span>
+            <span className="text-[11px] text-gray-400">{areas[areaMenu.index].title}</span>
+          </div>
+          <div className="px-4 py-3 space-y-3">
+            {(() => {
+              const notes = getAreaNotes(areaMenu.index);
+              return (
+                <>
+                  {/* Goal field with inline form */}
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold text-gray-600 flex items-center gap-1 flex-wrap">
+                      <span className="text-blue-600 text-sm font-bold">①</span>
+                      <span>テキストに書かれていなくても</span>
+                      <input
+                        type="text"
+                        value={notes.goal}
+                        onChange={(e) => handleNoteChange(areaMenu.index, 'goal', e.target.value)}
+                        placeholder="例：問題の解決方法"
+                        className="inline-flex border border-gray-300 rounded px-2 py-1 text-xs font-normal focus:outline-none focus:ring-2 focus:ring-blue-400 flex-1 min-w-[150px]"
+                      />
+                      <span>を読み取れるようにする</span>
+                    </div>
+                  </div>
+                  
+                  {/* Means field */}
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                      <span className="text-blue-600 text-sm font-bold">②</span>
+                      <span>目的を達成するための考え方 (手段)</span>
+                    </div>
+                    <textarea
+                      value={notes.means}
+                      onChange={(e) => handleNoteChange(areaMenu.index, 'means', e.target.value)}
+                      placeholder="例：代案の比較や条件の整理"
+                      className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                      rows={3}
+                    />
+                  </div>
+                  
+                  {/* Reason field */}
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                      <span className="text-blue-600 text-sm font-bold">③</span>
+                      <span>②が有効な理由</span>
+                    </div>
+                    <textarea
+                      value={notes.reason}
+                      onChange={(e) => handleNoteChange(areaMenu.index, 'reason', e.target.value)}
+                      placeholder="例：意思決定を追体験できるため"
+                      className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                      rows={2}
+                    />
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+          <div className="border-t border-gray-100 flex justify-end px-3 py-2">
+            <button
+              className="text-sm text-blue-600 hover:text-blue-800"
+              onClick={() => setAreaMenu(null)}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 };
 
@@ -2207,14 +2414,27 @@ function MelageEditor() {
   // メタ認知知識パネル外クリックでハイライト解除
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
+      const target = e.target as Node | null;
       const panel = document.querySelector('.meta-cognition-panel');
+      const popover = document.querySelector('.meta-cognition-popover');
       const network = document.querySelector('.network-visualization');
-      // If MetaCognitionPanel exists and the click is outside it,
-      // clear highlights/selection — BUT do not clear when the click is inside the network visualization.
-      if (panel && !panel.contains(e.target as Node) && !(network && network.contains(e.target as Node))) {
+      const isInsidePanel = !!(panel && target && panel.contains(target));
+      const isInsidePopover = !!(popover && target && popover.contains(target));
+      const isInsideNetwork = !!(network && target && network.contains(target));
+      const isInsideAny = (() => {
+        if (target instanceof Element) {
+          if (target.closest('.meta-cognition-panel')) return true;
+          if (target.closest('.meta-cognition-popover')) return true;
+          if (target.closest('.network-visualization')) return true;
+        }
+        return isInsidePanel || isInsidePopover || isInsideNetwork;
+      })();
+      // Treat clicks inside the popover as inside the panel so typing does not close it.
+      if (!isInsideAny) {
         setHighlightedMetaAreas([]);
         setSelectedSemanticRows([]);
         setSelectedSemanticRow(null);
+        setMetaCognitionLinkArea(null);
       }
     };
     document.addEventListener('mousedown', handleClick);
@@ -2224,13 +2444,27 @@ function MelageEditor() {
   // メタ認知知識パネル外を右クリックでハイライトと記憶を解除
   useEffect(() => {
     const handleContextMenu = (e: MouseEvent) => {
+      const target = e.target as Node | null;
       const panel = document.querySelector('.meta-cognition-panel');
+      const popover = document.querySelector('.meta-cognition-popover');
       const network = document.querySelector('.network-visualization');
-      // MetaCognitionPanel外かつNetworkVisualization外を右クリックした場合、記憶を削除
-      if (panel && !panel.contains(e.target as Node) && !(network && network.contains(e.target as Node))) {
+      const isInsidePanel = !!(panel && target && panel.contains(target));
+      const isInsidePopover = !!(popover && target && popover.contains(target));
+      const isInsideNetwork = !!(network && target && network.contains(target));
+      const isInsideAny = (() => {
+        if (target instanceof Element) {
+          if (target.closest('.meta-cognition-panel')) return true;
+          if (target.closest('.meta-cognition-popover')) return true;
+          if (target.closest('.network-visualization')) return true;
+        }
+        return isInsidePanel || isInsidePopover || isInsideNetwork;
+      })();
+      // Treat popover interactions as inside the panel so context-menu text entry stays open.
+      if (!isInsideAny) {
         e.preventDefault(); // デフォルトのコンテキストメニューを抑制
         setMetaCognitionContextMenu(null);
         setHighlightedMetaAreas([]);
+        setMetaCognitionLinkArea(null);
       }
     };
     document.addEventListener('contextmenu', handleContextMenu);
@@ -2298,8 +2532,8 @@ function MelageEditor() {
   // make meta panel a bit taller by default
   const [metaPanelHeight, setMetaPanelHeight] = useState<number>(160);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
-  const [activeTab, setActiveTab] = useState<'markdown'|'ontology'|'metacognition'>('markdown');
-  const [isSemanticTableVisible, setIsSemanticTableVisible] = useState<boolean>(true);
+  const [activeTab, setActiveTab] = useState<'markdown'|'metacognition'>('markdown');
+  const [isSemanticTableVisible, setIsSemanticTableVisible] = useState<boolean>(false);
   // 一般構造表示用
   const [showGeneralStructure, setShowGeneralStructure] = useState<boolean>(false);
   const [generalStructurePos, setGeneralStructurePos] = useState<{x: number, y: number}>({x: 0, y: 0});
@@ -2443,13 +2677,13 @@ function MelageEditor() {
     };
   }, [slideScale]);
 
-  // ontology / markdown context menu state
-  const [ontologyData, setOntologyData] = useState<any>(null);
-  const [ontologyError, setOntologyError] = useState<string | null>(null);
+  // markdown context menu state
   const [markdownContextMenu, setMarkdownContextMenu] = useState<any>(null);
   // slide-content右クリックメニュー（対応付け用）
   const [slideContentContextMenu, setSlideContentContextMenu] = useState<any>(null);
-  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number } | null>(null);
+  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number; anchor?: { x: number; y: number } } | null>(null);
+  const [metaCognitionLinkArea, setMetaCognitionLinkArea] = useState<number | null>(null);
+  const [metaCognitionNotes, setMetaCognitionNotes] = useState<Record<number, { goal: string; means: string; reason: string }>>({});
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
   const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
   const [selectedRange, setSelectedRange] = useState<any>(null);
@@ -3007,6 +3241,7 @@ function MelageEditor() {
 
   // メタ認知パネルで領域をクリックしたときに、該当するセマンティクス行を選択する
   const handleMetaAreaClick = useCallback((areaIndex0: number) => {
+    setMetaCognitionLinkArea(null);
     // -1 が渡された場合はハイライトと関連選択をすべて解除
     if (areaIndex0 === -1) {
       setHighlightedMetaAreas([]);
@@ -3044,7 +3279,7 @@ function MelageEditor() {
       setSelectedSemanticRow(null);
       setHighlightedMetaAreas([areaIndex0]);
     }
-  }, [slides, semanticData, setSelectedSemanticRows, setSelectedSemanticRow, setSemanticHighlightedLines, setMetaCognitionContextMenu]);
+  }, [slides, semanticData, setSelectedSemanticRows, setSelectedSemanticRow, setSemanticHighlightedLines, setMetaCognitionContextMenu, setMetaCognitionLinkArea]);
 
   // マークダウンのハイライト行に合わせてスライドプレビュー内の対応要素をハイライトする
   useEffect(() => {
@@ -4284,6 +4519,106 @@ function MelageEditor() {
 
     return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
   }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert]);
+
+  // Expose a global helper so the toolbar can insert a large title directly into the slide when it has focus.
+  useEffect(() => {
+    (window as any).__melage_insert_title = () => {
+      const el = slideEditableRef.current;
+      if (!el) return false;
+
+      try { if (typeof el.focus === 'function') el.focus(); } catch (e) {}
+
+      const titleId = `melage_title_${Date.now().toString(36)}_${Math.floor(Math.random() * 10000)}`;
+      const titleHtml = `<h1 data-melage-title-id="${titleId}" style="font-size:2em;font-weight:bold;margin:0.5em 0;">タイトル</h1>`;
+
+      const resolveRangeInsideSlide = (): Range | null => {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const r = sel.getRangeAt(0);
+          if (el.contains(r.commonAncestorContainer)) {
+            return r.cloneRange();
+          }
+        }
+        try {
+          const saved: any = (document as any).__melage_lastRange;
+          if (saved) {
+            const candidate = typeof saved.cloneRange === 'function' ? saved.cloneRange() : saved;
+            const common = candidate?.commonAncestorContainer || candidate?.startContainer || null;
+            if (common && el.contains(common)) return candidate;
+          }
+        } catch (err) {}
+        return null;
+      };
+
+      let inserted = false;
+      const markerId = (document as any).__melage_saved_markerId;
+      const markerEl = markerId ? document.querySelector(`[data-melage-selection-marker="${markerId}"]`) : null;
+
+      try {
+        if (markerEl && markerEl.parentNode) {
+          const frag = (document.createRange()).createContextualFragment(titleHtml);
+          markerEl.parentNode.insertBefore(frag, markerEl);
+          inserted = true;
+          try { markerEl.parentNode.removeChild(markerEl); } catch (e) {}
+          try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+        } else {
+          const range = resolveRangeInsideSlide();
+          if (range) {
+            const frag = range.createContextualFragment(titleHtml);
+            range.deleteContents();
+            range.insertNode(frag);
+            inserted = true;
+          } else {
+            const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+            if (wrapper) {
+              wrapper.insertAdjacentHTML('beforeend', titleHtml);
+            } else {
+              el.insertAdjacentHTML('beforeend', titleHtml);
+            }
+            inserted = true;
+          }
+        }
+      } catch (error) {
+        try { el.insertAdjacentHTML('beforeend', titleHtml); inserted = true; } catch (e) {}
+      }
+
+      if (!inserted) return false;
+
+      const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
+      const insertedEl = document.querySelector(`[data-melage-title-id="${titleId}"]`) as HTMLElement | null;
+      if (wrapper && insertedEl && !wrapper.contains(insertedEl)) {
+        try { wrapper.appendChild(insertedEl); } catch (e) {}
+      }
+
+      try {
+        const sel = window.getSelection();
+        if (sel && insertedEl) {
+          const newRange = document.createRange();
+          newRange.setStartAfter(insertedEl);
+          newRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(newRange);
+        }
+      } catch (e) {}
+
+      const html = el.innerHTML;
+      setEditingSlideHTML(html);
+      try {
+        const converted = htmlToMarkdown(html);
+        const newSlidesRaw = (slides || []).map((s: any, idx: number) => (idx === currentSlideIndex ? converted : (s?.content || '')));
+        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        setMarkdown(newMarkdown);
+        const parsed = parseMarkdown(newMarkdown);
+        setSlides(parsed);
+      } catch (err) {
+        console.error('title insert sync failed', err);
+      }
+
+      return true;
+    };
+
+    return () => { try { delete (window as any).__melage_insert_title; } catch (e) {} };
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, parseMarkdown]);
 
   // Shape resizing functionality: add resize handles to shapes and enable drag-to-resize
   useEffect(() => {
@@ -6293,16 +6628,6 @@ function MelageEditor() {
               </button>
               <button
                 className={`px-4 py-2 text-sm font-medium transition-colors ${
-                  activeTab === 'ontology'
-                    ? 'bg-white border-t border-l border-r border-gray-300 -mb-px'
-                    : 'bg-gray-100 border-b border-gray-300 hover:bg-gray-200'
-                }`}
-                onClick={() => setActiveTab('ontology')}
-              >
-                オントロジービューワー
-              </button>
-              <button
-                className={`px-4 py-2 text-sm font-medium transition-colors ${
                   activeTab === 'metacognition'
                     ? 'bg-white border-t border-l border-r border-gray-300 -mb-px'
                     : 'bg-gray-100 border-b border-gray-300 hover:bg-gray-200'
@@ -6327,31 +6652,6 @@ function MelageEditor() {
                   ]}
                   onContextMenu={handleMarkdownContextMenu}
                 />
-              ) : activeTab === 'ontology' ? (
-                <div className="h-full">
-                  {!ontologyData ? (
-                    <OntologyXMLLoader 
-                      onDataLoaded={(data) => {
-                        setOntologyData(data);
-                        setOntologyError(null);
-                      }}
-                      onError={(error) => {
-                        setOntologyError(error.message);
-                        setOntologyData(null);
-                      }}
-                    />
-                  ) : (
-                    <OntologyGraphViewer 
-                      data={ontologyData}
-                      filterConfig={{ includeResearchCognitive: true }}
-                    />
-                  )}
-                  {ontologyError && (
-                    <div className="absolute bottom-4 right-4 p-4 bg-red-50 border border-red-200 rounded-lg max-w-md">
-                      <p className="text-red-700">{ontologyError}</p>
-                    </div>
-                  )}
-                </div>
               ) : (
                 <div className="h-full overflow-auto">
                   <MetaCognitionPanel 
@@ -6361,13 +6661,18 @@ function MelageEditor() {
                       // -1 が渡された場合は右クリック記憶を解除
                       if (index === -1) {
                         setMetaCognitionContextMenu(null);
+                        setMetaCognitionLinkArea(null);
                         setHighlightedMetaAreas([]);
                       } else {
-                        setMetaCognitionContextMenu({ areaIndex: index });
+                        setMetaCognitionLinkArea(index);
+                        setMetaCognitionContextMenu(null);
                         setHighlightedMetaAreas([index]); // 右クリックでハイライト
                       }
                     }}
                     onShowGeneralStructure={() => setShowGeneralStructure(true)}
+                    menuRequest={metaCognitionContextMenu}
+                    metaCognitionNotes={metaCognitionNotes}
+                    setMetaCognitionNotes={setMetaCognitionNotes}
                   />
                 </div>
               )}
@@ -6394,12 +6699,15 @@ function MelageEditor() {
                 setHighlightedMetaAreas={setHighlightedMetaAreas}
                 setSemanticHighlightedLines={setSemanticHighlightedLines}
                 metaCognitionAreaCount={7} // MetaCognitionPanelのareas配列長と合わせる
+                metaCognitionNotes={metaCognitionNotes}
                 highlightedSemanticRows={highlightedSemanticRows}
                 slideContentContextMenu={slideContentContextMenu}
                 setSlideContentContextMenu={setSlideContentContextMenu}
                 setHighlightedSemanticRows={setHighlightedSemanticRows}
                 metaCognitionContextMenu={metaCognitionContextMenu}
+                metaCognitionLinkArea={metaCognitionLinkArea}
                 setMetaCognitionContextMenu={setMetaCognitionContextMenu}
+                setMetaCognitionLinkArea={setMetaCognitionLinkArea}
                 clearSavedSelection={clearSavedSelection}
                 showTable={isSemanticTableVisible}
                 onToggleTable={handleToggleSemanticTable}
@@ -6555,7 +6863,7 @@ function MelageEditor() {
           <div className="space-y-3 text-gray-800 text-sm">
             <div className="flex bg-white p-2 rounded">
               <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">①</span>
-              <span>（目的）：何を読み取るべきか</span>
+              <span>テキストに書かれていなくても「ここをフォームにしてほしい」を読み取れるようにする</span>
             </div>
             <div className="flex bg-white p-2 rounded">
               <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">②</span>
