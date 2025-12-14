@@ -458,8 +458,11 @@ const UnifiedSemanticEditor = ({
     (slides as any[]).forEach((slide: any, slideIndex: any) => {
       const slideData = semanticData[slideIndex] || [];
       (slideData as any[]).forEach((row: any, rowIndex: any) => {
-        // 開始行からスライド番号を自動計算
-        const calculatedSlideIndex = getSlideIndexFromLineNumber(row.startLine, markdown);
+        // 開始行は lineRanges[0] の start を優先して利用
+        const startLineForCalc = Array.isArray(row.lineRanges) && row.lineRanges.length > 0
+          ? row.lineRanges[0].start
+          : row.startLine;
+        const calculatedSlideIndex = getSlideIndexFromLineNumber(startLineForCalc, markdown);
         combinedData.push({
           ...row,
           slideIndex: calculatedSlideIndex,
@@ -537,7 +540,18 @@ const UnifiedSemanticEditor = ({
       localIndex: row.localIndex,
       originalSlideIndex: row.originalSlideIndex 
     });
-    setTempValue(row[field] || '');
+    
+    // For startLine/endLine, extract the value from lineRanges[0]
+    let initialValue = '';
+    if (field === 'startLine' || field === 'endLine') {
+      if (Array.isArray(row.lineRanges) && row.lineRanges.length > 0) {
+        const lr = row.lineRanges[0];
+        initialValue = field === 'startLine' ? String(lr.start || '') : String(lr.end || '');
+      }
+    } else {
+      initialValue = row[field] || '';
+    }
+    setTempValue(initialValue);
   }, [allSemanticData]);
 
   const finishEditing = useCallback(() => {
@@ -551,11 +565,19 @@ const UnifiedSemanticEditor = ({
       ...currentSlideData[localIndex],
       [field]: tempValue
     };
-    // startLine/endLine編集時はlineRanges[0]を書き換える（暫定）
+    // startLine/endLine編集時はlineRanges[0]を書き換える
     if (field === 'startLine' || field === 'endLine') {
-      let lr = Array.isArray(updatedRow.lineRanges) && updatedRow.lineRanges.length > 0 ? updatedRow.lineRanges[0] : { start: 0, end: 0 };
-      if (field === 'startLine') lr.start = parseInt(tempValue) || lr.start;
-      if (field === 'endLine') lr.end = parseInt(tempValue) || lr.end;
+      let lr = Array.isArray(updatedRow.lineRanges) && updatedRow.lineRanges.length > 0 ? updatedRow.lineRanges[0] : { start: 1, end: 1 };
+      const newVal = parseInt(tempValue) || 0;
+      if (newVal > 0) {
+        if (field === 'startLine') {
+          lr.start = newVal;
+          if (lr.end < lr.start) lr.end = lr.start;
+        } else {
+          lr.end = newVal;
+          if (lr.start > lr.end) lr.start = lr.end;
+        }
+      }
       updatedRow.lineRanges = [lr];
     }
 
@@ -586,8 +608,7 @@ const UnifiedSemanticEditor = ({
         object: '',
         metacognition: '',
         visibility: '',
-        startLine: slideStartLine + 1,
-        endLine: slideStartLine + 1,
+        lineRanges: [{ start: slideStartLine + 1, end: slideStartLine + 1 }],
         textContent: '',
         lastKnownPosition: slideStartLine + 1
       };
@@ -774,26 +795,21 @@ const UnifiedSemanticEditor = ({
     switch (field) {
       case 'startLine':
       case 'endLine':
-        // lineRangesリストを「10〜12, 20〜22」形式で表示（幅超過時は省略）
-        if (Array.isArray(row.lineRanges)) {
-          const displayText = row.lineRanges.map(rg => `${rg.start}〜${rg.end}`).join(', ');
-          return (
-            <div
-              className={commonClasses}
-              style={{
-                ...commonStyle,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap'
-              }}
-              title={displayText}
-              onClick={() => startEditing(globalIndex, field)}
-            >
-              {displayText}
-            </div>
-          );
+        // Show only the start or end line number from the first lineRange
+        let displayValue = '';
+        if (Array.isArray(row.lineRanges) && row.lineRanges.length > 0) {
+          const lr = row.lineRanges[0];
+          displayValue = field === 'startLine' ? String(lr.start) : String(lr.end);
         }
-        return <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)} />;
+        return (
+          <div
+            className={commonClasses}
+            style={commonStyle}
+            onClick={() => startEditing(globalIndex, field)}
+          >
+            {displayValue}
+          </div>
+        );
       case 'subject':
       case 'predicate':
       case 'object':
@@ -2717,6 +2733,17 @@ function MelageEditor() {
         return;
       }
     } catch (e) {}
+    
+    // Clean up any orphaned markers that may have been left behind (should not happen but safety measure)
+    try {
+      const orphanedMarkers = el.querySelectorAll('[data-melage-selection-marker]');
+      if (orphanedMarkers.length > 1) {
+        // Keep only the most recent marker; remove all others to prevent visual artifacts
+        Array.from(orphanedMarkers).slice(0, -1).forEach(m => {
+          try { if (m.parentNode) m.parentNode.removeChild(m); } catch (e) {}
+        });
+      }
+    } catch (e) {}
 
     let desiredHtml = slides[currentSlideIndex]?.html || slides[currentSlideIndex]?.content || '';
     // If the slide HTML contains only an empty slide-content wrapper with a single <br>,
@@ -3390,23 +3417,29 @@ function MelageEditor() {
       const slideStartLine = calculateSlideStartLine(parseInt(slideIndex), newMarkdown);
       
       const updatedData = (slideData as any[]).map((row: any) => {
+        // Use first lineRange as canonical mapping when available
+        const lr = Array.isArray(row.lineRanges) && row.lineRanges.length > 0
+          ? { ...row.lineRanges[0] }
+          : { start: row.startLine || slideStartLine + 1, end: row.endLine || slideStartLine + 1 };
+
         if (row.textContent) {
           const newPosition = findTextPosition(lines, row.textContent);
           if (newPosition !== -1) {
-            const lineSpan = row.endLine - row.startLine;
+            const newStart = slideStartLine + newPosition + 1;
+            const span = Math.max(0, lr.end - lr.start);
             return {
               ...row,
-              startLine: slideStartLine + newPosition + 1,
-              endLine: slideStartLine + newPosition + 1 + lineSpan,
-              lastKnownPosition: slideStartLine + newPosition + 1
+              lineRanges: [{ start: newStart, end: newStart + span }],
+              lastKnownPosition: newStart
             };
           }
         }
-        
+
+        const fallbackStart = Math.max(slideStartLine + 1, row.lastKnownPosition || lr.start);
+        const fallbackEnd = Math.max(slideStartLine + 1, (row.lastKnownPosition ? (row.lastKnownPosition + (lr.end - lr.start)) : lr.end));
         return {
           ...row,
-          startLine: Math.max(slideStartLine + 1, row.lastKnownPosition),
-          endLine: Math.max(slideStartLine + 1, row.lastKnownPosition + (row.endLine - row.startLine))
+          lineRanges: [{ start: fallbackStart, end: fallbackEnd }]
         };
       });
       
@@ -5893,7 +5926,7 @@ function MelageEditor() {
       ...row,
       id: row.id || Date.now() + Math.random(),
       textContent: row.textContent || '',
-      lastKnownPosition: row.lastKnownPosition || row.startLine || getCurrentSlideStartLine() + 1
+      lastKnownPosition: row.lastKnownPosition || (Array.isArray(row.lineRanges) && row.lineRanges.length > 0 ? row.lineRanges[0].start : row.startLine) || getCurrentSlideStartLine() + 1
     }));
 
     // DEBUG: log migrated data so we can verify subject/predicate/object are present
@@ -6062,9 +6095,10 @@ function MelageEditor() {
           const pos = findTextPosition(lines, elementText);
           if (pos !== -1) {
             const startAbs = calculateSlideStartLine(currentSlideIndex, markdown) + pos + 1;
-            updatedRow.startLine = startAbs;
-            updatedRow.endLine = startAbs; // 単一行として紐付け（必要なら拡張可）
+            // Store canonical lineRanges instead of legacy startLine/endLine
+            updatedRow.lineRanges = [{ start: startAbs, end: startAbs }];
             updatedRow.textContent = elementText;
+            updatedRow.lastKnownPosition = startAbs;
           }
         }
       }
@@ -6182,8 +6216,7 @@ function MelageEditor() {
       predicate: '',
       object: '',
       visibility: '',
-      startLine: selectedRange.startLine,
-      endLine: selectedRange.endLine,
+      lineRanges: [{ start: selectedRange.startLine, end: selectedRange.endLine }],
       textContent: selectedRange.text,
       lastKnownPosition: selectedRange.startLine
     };
@@ -6220,8 +6253,7 @@ function MelageEditor() {
         index === localIndex 
           ? {
               ...row,
-              startLine: selectedRange.startLine,
-              endLine: selectedRange.endLine,
+              lineRanges: [{ start: selectedRange.startLine, end: selectedRange.endLine }],
               textContent: selectedRange.text,
               lastKnownPosition: selectedRange.startLine
             }
@@ -6603,6 +6635,19 @@ function MelageEditor() {
                       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                         (e.target as HTMLElement).blur();
                       }
+                    }}
+                    onBlur={() => {
+                      // Clean up orphaned selection markers when focus leaves the slide
+                      // to prevent stale markers from causing unwanted blue highlighting
+                      try {
+                        const el = slideEditableRef.current;
+                        if (el) {
+                          const markers = el.querySelectorAll('[data-melage-selection-marker]');
+                          markers.forEach(m => {
+                            try { if (m.parentNode) m.parentNode.removeChild(m); } catch (e) {}
+                          });
+                        }
+                      } catch (e) {}
                     }}
                     // 初期表示はスライドのプレーンテキスト（content）を innerText として入れる
                     ref={slideEditableRef}
