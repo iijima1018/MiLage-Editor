@@ -2827,15 +2827,40 @@ function MelageEditor() {
       console.log('[slide-content highlight] Markdown lines:', markdownLines.map((line, i) => `[${i}]="${line.substring(0, 15)}"`).join(', '));
     } catch {}
     
+    const slideMarkdowns = markdown.split('---');
+    const currentSlideMarkdown = slideMarkdowns[currentSlideIndex] || '';
+    const markdownLines = currentSlideMarkdown.split('\n');
+    
+    // Build a map of markdown line -> block index by matching text content
+    const lineToBlockMap = new Map<number, number>();
+    let blockCount = 0;
+    for (let lineIdx = 0; lineIdx < markdownLines.length; lineIdx++) {
+      const line = markdownLines[lineIdx].trim();
+      // Only count non-empty lines that will generate block elements
+      if (line && !line.startsWith('<!--') && !line.startsWith('<div class="shape')) {
+        lineToBlockMap.set(lineIdx, blockCount);
+        blockCount++;
+      }
+    }
+    
+    try {
+      console.log('[slide-content highlight] lineToBlockMap:', Array.from(lineToBlockMap.entries()));
+    } catch {}
+    
     semanticHighlightedLines.forEach(globalLineIdx => {
-      // globalLineIdx is 0-based global line number
-      const globalLine = globalLineIdx + 1; // Convert to 1-based
-      
-      // Calculate block index within current slide
-      const blockIdx = globalLine - slideStartGlobal - 1;
+      // globalLineIdx is 0-based global line number in the entire markdown
+      // slideStartGlobal is also 0-based (the line number where this slide begins)
+      const relativeLineIdx = globalLineIdx - slideStartGlobal;
       
       try {
-        console.log(`[slide-content highlight] globalLineIdx=${globalLineIdx} -> globalLine=${globalLine} -> blockIdx=${blockIdx} (block exists: ${blockIdx >= 0 && blockIdx < blocks.length})`);
+        console.log(`[slide-content highlight] globalLineIdx=${globalLineIdx}, slideStartGlobal=${slideStartGlobal} -> relativeLineIdx=${relativeLineIdx}`);
+      } catch {}
+      
+      // Look up the block index from the map
+      const blockIdx = lineToBlockMap.get(relativeLineIdx) ?? -1;
+      
+      try {
+        console.log(`  -> relativeLineIdx=${relativeLineIdx} maps to blockIdx=${blockIdx} (blocks.length=${blocks.length})`);
       } catch {}
       
       if (blockIdx >= 0 && blockIdx < blocks.length) {
@@ -2962,7 +2987,12 @@ function MelageEditor() {
       blocks.forEach((b, i) => {
         if (i >= sel.startBlockIdx && i <= sel.endBlockIdx) {
           b.setAttribute('data-saved-selection', 'true');
-          b.style.setProperty('background-color', 'rgba(59,130,246,0.18)', 'important');
+          // If semantic highlight is active, prioritize that color over saved selection
+          if (b.getAttribute('data-semantic-highlight') === 'true') {
+            b.style.setProperty('background-color', '#fef08a', 'important');
+          } else {
+            b.style.setProperty('background-color', 'rgba(59,130,246,0.18)', 'important');
+          }
         } else {
           if (b.hasAttribute('data-saved-selection')) {
             b.removeAttribute('data-saved-selection');

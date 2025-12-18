@@ -53,13 +53,14 @@ const NodeContextMenu = ({ x, y, onClose, onDelete, onStartEdge }: { x: number; 
   </div>
 );
 
-const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibility, onDelete }: {
+const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibility, onDelete, onMetaCognition }: {
   x: number;
   y: number;
   showVisibilityOptions: boolean;
   onClose: () => void;
   onSelectVisibility: (mode: 'explicit' | 'implicit') => void;
   onDelete: () => void;
+  onMetaCognition?: () => void;
 }) => (
   <div
     className="network-context-menu fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[180px]"
@@ -85,12 +86,20 @@ const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibil
         <div className="border-t border-gray-200 my-1" />
       </>
     )}
+    {typeof onMetaCognition === 'function' && (
+      <button
+        onClick={onMetaCognition}
+        className="w-full text-left px-4 py-2 hover:bg-yellow-50 text-sm text-yellow-700 flex items-center gap-2"
+      >
+        メタ認知知識の記入
+      </button>
+    )}
     <button
       onClick={onDelete}
       className="w-full text-left px-4 py-2 hover:bg-red-50 text-sm text-red-600 flex items-center gap-2"
     >
       <Trash2 size={14} />
-      エッジの削除
+      述語の削除
     </button>
     <button
       onClick={onClose}
@@ -2195,6 +2204,20 @@ export default function NetworkVisualization({
     };
   }, [edgeContextMenu, nodeContextMenu, handleEdgeContextMenuClose]);
 
+  const handleEdgeOpenMetaCognition = useCallback(() => {
+    try {
+      if (!edgeContextMenu) return;
+      const anchor = { x: edgeContextMenu.x, y: edgeContextMenu.y };
+      if (typeof setMetaCognitionContextMenu === 'function') {
+        setMetaCognitionContextMenu({ edgeId: edgeContextMenu.edgeId, anchor });
+      }
+    } catch (e) {
+      console.error('[NetworkVisualization] handleEdgeOpenMetaCognition error:', e);
+    } finally {
+      setEdgeContextMenu(null);
+    }
+  }, [edgeContextMenu, setMetaCognitionContextMenu]);
+
   const reorganizeLayout = useCallback(() => {
     const network = networkInstanceRef.current;
     if (!network) {
@@ -2483,6 +2506,7 @@ export default function NetworkVisualization({
             onSelectVisibility={handleEdgeVisibilitySelection}
             onDelete={handleDeleteEdge}
             onClose={handleEdgeContextMenuClose}
+            onMetaCognition={handleEdgeOpenMetaCognition}
           />
         )}
         {nodeContextMenu && (
