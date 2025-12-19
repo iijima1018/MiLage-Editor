@@ -1,6 +1,6 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Upload, Plus, Copy, Trash2, Palette, Play, Settings } from 'lucide-react';
+import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Upload, Plus, Copy, Trash2, Palette, Play, Settings, Users, FileJson } from 'lucide-react';
 
 const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   <div className={`flex items-center space-x-1 ${className}`}>
@@ -28,7 +28,12 @@ const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
           title={btn.tooltip}
           disabled={disabled}
         >
-          <btn.icon size={16} />
+          {btn.icon && <btn.icon size={16} />}
+          {btn.label && (
+            <span className="ml-1 text-xs font-semibold whitespace-nowrap">
+              {btn.label}
+            </span>
+          )}
         </button>
       );
     })}
@@ -299,7 +304,7 @@ const ListPicker = ({ onInsert }: any) => {
   );
 };
 
-const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage, onSave, isSaving }: any) => {
+const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage, onSave, isSaving, onOpenPeerComparison, onExportJson }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -340,7 +345,24 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
   const fileButtons = [
     { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', disabled: !onSave || isSaving },
     { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
+    {
+      icon: FileJson,
+      action: typeof onExportJson === 'function' ? onExportJson : undefined,
+      tooltip: 'JSON形式で保存',
+      label: 'JSON保存',
+      disabled: typeof onExportJson !== 'function'
+    },
     { icon: Upload, action: () => {}, tooltip: 'アップロード' },
+  ];
+
+  const compareButtons = [
+    {
+      icon: Users,
+      action: typeof onOpenPeerComparison === 'function' ? onOpenPeerComparison : undefined,
+      tooltip: '現在のスライドと他者データを比較',
+      label: '他者比較',
+      disabled: typeof onOpenPeerComparison !== 'function'
+    }
   ];
 
   const slideButtons = [
@@ -352,6 +374,7 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
   return (
     <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
       <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
+      <ToolbarButtonGroup buttons={compareButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
       {/* Shape picker inserted here */}

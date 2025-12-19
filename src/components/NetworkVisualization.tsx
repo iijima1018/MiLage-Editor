@@ -86,14 +86,22 @@ const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibil
         <div className="border-t border-gray-200 my-1" />
       </>
     )}
-    {typeof onMetaCognition === 'function' && (
-      <button
-        onClick={onMetaCognition}
-        className="w-full text-left px-4 py-2 hover:bg-yellow-50 text-sm text-yellow-700 flex items-center gap-2"
-      >
-        メタ認知知識の記入
-      </button>
-    )}
+    <button
+      onClick={() => {
+        if (typeof onMetaCognition === 'function') {
+          onMetaCognition();
+        }
+      }}
+      disabled={typeof onMetaCognition !== 'function'}
+      className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 rounded-none ${
+        typeof onMetaCognition === 'function'
+          ? 'hover:bg-yellow-50 text-yellow-700'
+          : 'text-gray-400 cursor-not-allowed opacity-70'
+      }`}
+    >
+      メタ認知知識の記入
+    </button>
+    <div className="border-t border-gray-200 my-1" />
     <button
       onClick={onDelete}
       className="w-full text-left px-4 py-2 hover:bg-red-50 text-sm text-red-600 flex items-center gap-2"
@@ -129,12 +137,24 @@ export default function NetworkVisualization({
   setMetaCognitionContextMenu,
   setMetaCognitionLinkArea,
   setHighlightedMetaAreas,
-  clearSavedSelection
+  clearSavedSelection,
+  onNodePositionsChange
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
   const nodesDSRef = useRef<any>(null);
   const edgesDSRef = useRef<any>(null);
+  const emitNodePositions = useCallback(() => {
+    if (!networkInstanceRef.current || typeof onNodePositionsChange !== 'function') {
+      return;
+    }
+    try {
+      const positions = networkInstanceRef.current.getPositions();
+      onNodePositionsChange(positions as Record<string, { x: number; y: number }>);
+    } catch (error) {
+      console.warn('[NetworkVisualization] Failed to emit node positions:', error);
+    }
+  }, [onNodePositionsChange]);
   const [networkError, setNetworkError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
@@ -154,7 +174,6 @@ export default function NetworkVisualization({
     metacognitionAreaIndex?: number;
   } | null>(null);
   const [nodeContextMenu, setNodeContextMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null);
-  const [useOrangeNodeColor, setUseOrangeNodeColor] = useState(false);
   const semanticNodeColorOverrides = useRef<Record<string, 'default' | 'orange'>>({});
   
   // エッジ追加モード用の状態
@@ -545,11 +564,12 @@ export default function NetworkVisualization({
       }
 
       updateEdgeMetaInfo();
+      emitNodePositions();
       setIsLoading(false);
     } catch (error) {
       console.error('[NetworkVisualization] rebuildNetworkData error:', error);
     }
-  }, [semanticData, selectedSemanticRow, updateEdgeMetaInfo, setIsLoading]);
+  }, [semanticData, selectedSemanticRow, updateEdgeMetaInfo, setIsLoading, emitNodePositions]);
 
   useEffect(() => {
     rebuildNetworkDataRef.current = rebuildNetworkData;
@@ -743,6 +763,7 @@ export default function NetworkVisualization({
   // ネットワークを作成
   const network = new window.vis.Network(networkRef.current, data, options);
   networkInstanceRef.current = network;
+  emitNodePositions();
         const afterDrawingHandler = (ctx: CanvasRenderingContext2D) => {
           drawEdgeMetaBadges(ctx);
         };
@@ -759,6 +780,9 @@ export default function NetworkVisualization({
             network.moveTo({ scale: 3 });
           }
         });
+
+        network.on('stabilized', emitNodePositions);
+        network.on('dragEnd', emitNodePositions);
         
         // イベントハンドラ
         network.on('stabilizationProgress', function(params) {
@@ -772,6 +796,7 @@ export default function NetworkVisualization({
         
         network.once('stabilizationIterationsDone', function() {
           network.setOptions({ physics: { enabled: false } });
+          emitNodePositions();
           setIsLoading(false);
         });
         
@@ -1559,6 +1584,9 @@ export default function NetworkVisualization({
           window.removeEventListener('resize', handleResize);
           if (network) {
             try { network.off('afterDrawing', afterDrawingHandler); } catch (e) {}
+            try { network.off('stabilized', emitNodePositions); } catch (e) {}
+            try { network.off('dragEnd', emitNodePositions); } catch (e) {}
+            try { network.off('oncontext', handleNetworkContext); } catch (e) {}
             try { network.destroy(); } catch (e) {}
             networkInstanceRef.current = null;
             nodesDSRef.current = null;
@@ -1590,7 +1618,7 @@ export default function NetworkVisualization({
       }
     };
     
-  }, [drawEdgeMetaBadges, getContextMenuPosition]);
+  }, [drawEdgeMetaBadges, getContextMenuPosition, emitNodePositions]);
 
   // When selectedSemanticRow changes, update node colors in-place instead of recreating the network
   useEffect(() => {
@@ -1777,7 +1805,7 @@ export default function NetworkVisualization({
         attempts++;
       }
 
-      const metaColorType = useOrangeNodeColor ? 'orange' : 'default';
+      const metaColorType: 'default' | 'orange' = 'default';
       const nodeColor = NODE_COLORS[metaColorType];
 
       semanticNodeColorOverrides.current = {
@@ -1805,13 +1833,14 @@ export default function NetworkVisualization({
       };
 
       nodesDS.add(newNode);
+      emitNodePositions();
       orphanNodesRef.current = new Set([...(orphanNodesRef.current || new Set()), sanitizedLabel]);
       try { network.redraw(); } catch (e) {}
     } catch (e) {
       console.error('[NetworkVisualization] addNewNode error:', e);
       alert('ノードの追加に失敗しました');
     }
-  }, [isLoading, useOrangeNodeColor]);
+  }, [isLoading, emitNodePositions]);
 
   const toggleAddEdgeMode = useCallback(() => {
     const nodesDS = nodesDSRef.current;
@@ -2163,7 +2192,7 @@ export default function NetworkVisualization({
       orphanNodesRef.current = currentOrphans;
     } catch (err) {
       console.error('[NetworkVisualization] handleDeleteEdge error:', err);
-      alert('エッジの削除に失敗しました');
+      alert('述語の削除に失敗しました');
     } finally {
       if (triggeredFromSlideSelection) {
         clearSlideContentSelectionState();
@@ -2205,18 +2234,64 @@ export default function NetworkVisualization({
   }, [edgeContextMenu, nodeContextMenu, handleEdgeContextMenuClose]);
 
   const handleEdgeOpenMetaCognition = useCallback(() => {
+    if (!edgeContextMenu) {
+      return;
+    }
+
     try {
-      if (!edgeContextMenu) return;
       const anchor = { x: edgeContextMenu.x, y: edgeContextMenu.y };
+      const metaInfo = edgeMetaInfoRef.current || {};
+      let targetAreas: number[] = [];
+
+      if (edgeContextMenu.edgeId != null) {
+        const info = metaInfo[String(edgeContextMenu.edgeId)];
+        if (info && Array.isArray(info.areas)) {
+          targetAreas = info.areas.filter((idx: number) => typeof idx === 'number' && idx >= 0);
+        }
+      }
+
+      if (
+        targetAreas.length === 0 &&
+        edgeContextMenu.slideIndex != null &&
+        edgeContextMenu.rowIndex != null
+      ) {
+        const latestSemantic = semanticDataRef.current || {};
+        const slideRows = Array.isArray(latestSemantic?.[edgeContextMenu.slideIndex])
+          ? latestSemantic[edgeContextMenu.slideIndex]
+          : [];
+        const targetRow = Array.isArray(slideRows)
+          ? slideRows[edgeContextMenu.rowIndex]
+          : undefined;
+        if (targetRow?.metacognition) {
+          targetAreas = String(targetRow.metacognition)
+            .split(',')
+            .map((value: string) => parseInt(value.trim(), 10) - 1)
+            .filter((idx: number) => !Number.isNaN(idx) && idx >= 0);
+        }
+      }
+
+      targetAreas = Array.from(new Set(targetAreas)).sort((a, b) => a - b);
+
+      if (targetAreas.length === 0) {
+        alert('この述語にはまだメタ認知領域が対応付けられていません。先にメタ認知パネルで例を右クリックし、述語へ対応付けてください。');
+        return;
+      }
+
+      if (typeof setHighlightedMetaAreas === 'function') {
+        setHighlightedMetaAreas(targetAreas);
+      }
+      if (typeof setMetaCognitionLinkArea === 'function') {
+        setMetaCognitionLinkArea(null);
+      }
       if (typeof setMetaCognitionContextMenu === 'function') {
-        setMetaCognitionContextMenu({ edgeId: edgeContextMenu.edgeId, anchor });
+        setMetaCognitionContextMenu({ areaIndex: targetAreas[0], anchor });
       }
     } catch (e) {
       console.error('[NetworkVisualization] handleEdgeOpenMetaCognition error:', e);
     } finally {
       setEdgeContextMenu(null);
     }
-  }, [edgeContextMenu, setMetaCognitionContextMenu]);
+  }, [edgeContextMenu, setMetaCognitionContextMenu, setHighlightedMetaAreas, setMetaCognitionLinkArea]);
 
   const reorganizeLayout = useCallback(() => {
     const network = networkInstanceRef.current;
@@ -2471,18 +2546,6 @@ export default function NetworkVisualization({
           >
             <Plus size={14} />
             {isAddingEdge ? '追加モード解除' : '述語追加'}
-          </button>
-          <button
-            onClick={() => setUseOrangeNodeColor(prev => !prev)}
-            className={`text-white text-xs px-3 py-1.5 rounded shadow flex items-center gap-2 ${
-              useOrangeNodeColor ? 'bg-orange-500 hover:bg-orange-600' : 'bg-gray-500 hover:bg-gray-600'
-            }`}
-            title="新しく追加するノードの色を切り替え"
-          >
-            ノードの色変更
-            <span className="text-[11px] bg-white/20 px-2 py-[2px] rounded">
-              {useOrangeNodeColor ? 'オレンジ' : '標準'}
-            </span>
           </button>
         </div>
         <div className="absolute top-2 right-2 z-10 flex flex-col gap-2 items-end">

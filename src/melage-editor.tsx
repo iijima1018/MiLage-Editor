@@ -33,6 +33,7 @@ import {
 import Header from './components/Header';
 import LineNumberTextarea from './components/LineNumberTextarea';
 import Toolbar from './components/Toolbar';
+import PeerComparisonModal, { PeerDataset } from './components/PeerComparisonModal';
 import SlidePreview from './components/SlidePreview';
 import Divider from './components/Divider';
 import NetworkVisualization from './components/NetworkVisualization';
@@ -40,6 +41,7 @@ import NetworkVisualization from './components/NetworkVisualization';
 import StatusBar from './components/StatusBar';
 import { loadLatestEditorState, saveEditorState } from './db/editorStorage';
 import { parseMarkdown, htmlToMarkdown, calculateSlideStartLine, findTextPosition, updateRowTextContent } from './utils/markdown';
+import { exportEditorStateJson } from './utils/exportEditorState';
 
 // ==================== スタイル定数 ====================
 
@@ -294,7 +296,8 @@ const UnifiedSemanticEditor = ({
   setMetaCognitionLinkArea, // MetaCognitionPanelのリンク状態を更新
   clearSavedSelection, // saved-selection（青色選択範囲）をクリアするため
   showTable = true,
-  onToggleTable
+  onToggleTable,
+  onNodePositionsChange
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -1148,6 +1151,7 @@ const UnifiedSemanticEditor = ({
           setMetaCognitionLinkArea={setMetaCognitionLinkArea}
           setHighlightedMetaAreas={setHighlightedMetaAreas}
           clearSavedSelection={clearSavedSelection}
+          onNodePositionsChange={onNodePositionsChange}
           onNodeLabelChange={(oldLabel, newLabel) => {
             try {
               if (!oldLabel || oldLabel === newLabel) return;
@@ -2703,6 +2707,9 @@ function MelageEditor() {
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
   const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
   const [selectedRange, setSelectedRange] = useState<any>(null);
+  const [networkNodePositions, setNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [isPeerComparisonOpen, setIsPeerComparisonOpen] = useState(false);
+  const [peerComparisonData, setPeerComparisonData] = useState<PeerDataset | null>(null);
   const DIVIDER_HEIGHT = 8;
   const handleVerticalResize = useCallback((delta: number) => {
     // delta is px change; adjust metaPanelHeight and semanticEditorHeight accordingly
@@ -3524,6 +3531,18 @@ function MelageEditor() {
       setIsSaving(false);
     }
   }, [isSaving, markdown, semanticData, currentSlideIndex]);
+
+  const handleExportEditorStateJson = useCallback(() => {
+    exportEditorStateJson({
+      editorVersion: 'v1',
+      markdown,
+      slides,
+      semanticData,
+      currentSlideIndex,
+      networkNodePositions
+    });
+  }, [markdown, slides, semanticData, currentSlideIndex, networkNodePositions]);
+
 
   const handleInsert = useCallback((text) => {
     if (!textareaRef.current) return;
@@ -6312,6 +6331,8 @@ function MelageEditor() {
         onInsertImage={handleInsertImage}
         onSave={handleManualSave}
         isSaving={isSaving}
+        onOpenPeerComparison={() => setIsPeerComparisonOpen(true)}
+        onExportJson={handleExportEditorStateJson}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -6786,6 +6807,7 @@ function MelageEditor() {
                 clearSavedSelection={clearSavedSelection}
                 showTable={isSemanticTableVisible}
                 onToggleTable={handleToggleSemanticTable}
+                onNodePositionsChange={setNetworkNodePositions}
               />
             </div>
           </div>
@@ -6822,6 +6844,17 @@ function MelageEditor() {
           onAttachExisting={attachToExistingSemantic}
           selectedRange={selectedRange}
           hasSelectedSemantic={selectedSemanticRow !== null}
+        />
+      )}
+
+      {isPeerComparisonOpen && (
+        <PeerComparisonModal
+          onClose={() => setIsPeerComparisonOpen(false)}
+          slides={slides}
+          semanticData={semanticData}
+          currentSlideIndex={currentSlideIndex}
+          peerData={peerComparisonData}
+          onImportPeerData={setPeerComparisonData}
         />
       )}
       
