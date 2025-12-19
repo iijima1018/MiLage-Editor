@@ -72,6 +72,50 @@ const styles = {
 // ==================== 初期データ ====================
 const initialMarkdown = ``;
 
+const extractEditorStatePayload = (raw: any) => {
+  if (!raw || typeof raw !== 'object') return null;
+  let payload = raw;
+  if (payload.editorState && typeof payload.editorState === 'object') {
+    payload = payload.editorState;
+  }
+  if (payload.state && typeof payload.state === 'object') {
+    payload = payload.state;
+  }
+  if (payload.payload && typeof payload.payload === 'object') {
+    payload = payload.payload;
+  }
+  return payload;
+};
+
+const normalizeSemanticData = (source: any): Record<number, any[]> => {
+  if (!source || typeof source !== 'object') {
+    return {};
+  }
+  const normalized: Record<number, any[]> = {};
+  Object.entries(source).forEach(([key, value]) => {
+    const index = Number(key);
+    normalized[index] = Array.isArray(value) ? value : [];
+  });
+  return normalized;
+};
+
+const clampSlideIndex = (index: number | null | undefined, slideCount: number) => {
+  if (!slideCount) return 0;
+  if (typeof index !== 'number' || Number.isNaN(index)) {
+    return 0;
+  }
+  return Math.min(Math.max(index, 0), Math.max(slideCount - 1, 0));
+};
+
+const slidesToMarkdown = (slides: any[]) => {
+  if (!Array.isArray(slides) || slides.length === 0) {
+    return '';
+  }
+  return slides
+    .map((slide) => (slide && typeof slide.content === 'string' ? slide.content : ''))
+    .join('\n\n---\n\n');
+};
+
 // ==================== コンポーネント ====================
 
 // Header moved to src/components/Header.tsx
@@ -2710,6 +2754,7 @@ function MelageEditor() {
   const [networkNodePositions, setNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const [isPeerComparisonOpen, setIsPeerComparisonOpen] = useState(false);
   const [peerComparisonData, setPeerComparisonData] = useState<PeerDataset | null>(null);
+  const jsonImportInputRef = useRef<HTMLInputElement | null>(null);
   const DIVIDER_HEIGHT = 8;
   const handleVerticalResize = useCallback((delta: number) => {
     // delta is px change; adjust metaPanelHeight and semanticEditorHeight accordingly
@@ -3532,6 +3577,46 @@ function MelageEditor() {
     }
   }, [isSaving, markdown, semanticData, currentSlideIndex]);
 
+  const applyImportedEditorState = useCallback((payload: any) => {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('Invalid editor state payload');
+    }
+
+    const importedMarkdown = typeof payload.markdown === 'string' ? payload.markdown : '';
+    const importedSlides = Array.isArray(payload.slides) ? payload.slides : [];
+    const resolvedMarkdown = importedMarkdown && importedMarkdown.length > 0
+      ? importedMarkdown
+      : slidesToMarkdown(importedSlides);
+
+    let parsedSlides: any[] = [];
+    try {
+      parsedSlides = parseMarkdown(resolvedMarkdown || '');
+    } catch (e) {
+      parsedSlides = [];
+    }
+
+    const normalizedSemantic = normalizeSemanticData(payload.semanticData);
+    const normalizedNodePositions = payload.networkNodePositions && typeof payload.networkNodePositions === 'object'
+      ? payload.networkNodePositions
+      : {};
+
+    setSlides(parsedSlides);
+    setMarkdown(resolvedMarkdown);
+    setSemanticData(normalizedSemantic);
+    setCurrentSlideIndex(clampSlideIndex(payload.currentSlideIndex, parsedSlides.length));
+    setNetworkNodePositions(normalizedNodePositions);
+
+    setSelectedSemanticRow(null);
+    setSelectedSemanticRows([]);
+    setHighlightedSemanticRows([]);
+    setSemanticHighlightedLines([]);
+    setHighlightedMetaAreas([]);
+    setSlideContentContextMenu(null);
+    setMetaCognitionContextMenu(null);
+    setMetaCognitionLinkArea(null);
+    setSelectedRange(null);
+  }, [setSlides, setMarkdown, setSemanticData, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
+
   const handleExportEditorStateJson = useCallback(() => {
     exportEditorStateJson({
       editorVersion: 'v1',
@@ -3542,6 +3627,48 @@ function MelageEditor() {
       networkNodePositions
     });
   }, [markdown, slides, semanticData, currentSlideIndex, networkNodePositions]);
+
+  const handleOpenJsonImportDialog = useCallback(() => {
+    if (jsonImportInputRef.current) {
+      jsonImportInputRef.current.value = '';
+      jsonImportInputRef.current.click();
+    }
+  }, []);
+
+  const handleImportJsonFromFile = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = String(reader.result || '');
+        const parsed = JSON.parse(text);
+        const payload = extractEditorStatePayload(parsed);
+        if (!payload) {
+          throw new Error('Missing editor state payload');
+        }
+        applyImportedEditorState(payload);
+      } catch (error) {
+        console.error('[MelageEditor] Failed to import editor state JSON', error);
+        alert('JSONファイルの読み込みに失敗しました');
+      } finally {
+        if (jsonImportInputRef.current) {
+          jsonImportInputRef.current.value = '';
+        }
+      }
+    };
+    reader.onerror = () => {
+      console.error('[MelageEditor] Unable to read selected JSON file');
+      alert('JSONファイルの読み込みに失敗しました');
+      if (jsonImportInputRef.current) {
+        jsonImportInputRef.current.value = '';
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+  }, [applyImportedEditorState]);
 
 
   const handleInsert = useCallback((text) => {
@@ -6318,6 +6445,13 @@ function MelageEditor() {
   return (
     <div className="flex flex-col h-screen bg-gray-100">
       <Header />
+      <input
+        type="file"
+        accept="application/json"
+        ref={jsonImportInputRef}
+        style={{ display: 'none' }}
+        onChange={handleImportJsonFromFile}
+      />
       
       <Toolbar 
         onInsert={handleInsert}
@@ -6333,6 +6467,7 @@ function MelageEditor() {
         isSaving={isSaving}
         onOpenPeerComparison={() => setIsPeerComparisonOpen(true)}
         onExportJson={handleExportEditorStateJson}
+        onImportJson={handleOpenJsonImportDialog}
       />
       
       <div className="flex flex-1 overflow-hidden">
