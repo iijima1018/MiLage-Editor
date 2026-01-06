@@ -15,7 +15,7 @@ const getSlideHtml = (slide: any): string => {
   return '';
 };
 
-const normalizePeerPayload = (raw: any): PeerDataset | null => {
+export const normalizePeerPayload = (raw: any): PeerDataset | null => {
   if (!raw || typeof raw !== 'object') return null;
   let source = raw;
   if (source?.editorState) {
@@ -26,12 +26,14 @@ const normalizePeerPayload = (raw: any): PeerDataset | null => {
   }
   const slides = source?.slides || source?.savedSlides || [];
   const semanticData = source?.semanticData || source?.semantic_data || source?.data?.semanticData || {};
+  const markdown = typeof source?.markdown === 'string' ? source.markdown : '';
   if (!Array.isArray(slides) && (!semanticData || typeof semanticData !== 'object')) {
     return null;
   }
   return {
     slides: Array.isArray(slides) ? slides : [],
-    semanticData: semanticData && typeof semanticData === 'object' ? semanticData : {}
+    semanticData: semanticData && typeof semanticData === 'object' ? semanticData : {},
+    markdown
   };
 };
 

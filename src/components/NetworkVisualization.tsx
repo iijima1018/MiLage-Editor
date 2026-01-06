@@ -2267,18 +2267,24 @@ export default function NetworkVisualization({
       }
 
       targetAreas = Array.from(new Set(targetAreas)).sort((a, b) => a - b);
-
-      const hasExplicitAssociations = targetAreas.length > 0;
-      const displayAreas = hasExplicitAssociations ? targetAreas : [0];
+      const fallbackAreaIndex = targetAreas.length > 0 ? targetAreas[0] : 0;
 
       if (typeof setHighlightedMetaAreas === 'function') {
-        setHighlightedMetaAreas(hasExplicitAssociations ? targetAreas : []);
+        setHighlightedMetaAreas(targetAreas.length > 0 ? targetAreas : []);
       }
       if (typeof setMetaCognitionLinkArea === 'function') {
         setMetaCognitionLinkArea(null);
       }
       if (typeof setMetaCognitionContextMenu === 'function') {
-        setMetaCognitionContextMenu({ areaIndex: displayAreas[0], anchor, suppressHighlight: !hasExplicitAssociations });
+        setMetaCognitionContextMenu({
+          areaIndex: fallbackAreaIndex,
+          anchor,
+          suppressHighlight: targetAreas.length === 0,
+          rowContext:
+            edgeContextMenu.slideIndex != null && edgeContextMenu.rowIndex != null
+              ? { slideIndex: edgeContextMenu.slideIndex, rowIndex: edgeContextMenu.rowIndex }
+              : undefined
+        });
       }
     } catch (e) {
       console.error('[NetworkVisualization] handleEdgeOpenMetaCognition error:', e);
