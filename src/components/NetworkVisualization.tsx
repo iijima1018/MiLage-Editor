@@ -20,6 +20,8 @@ const NODE_COLORS = {
   }
 } as const;
 
+const META_COGNITION_AREA_COUNT = 7;
+
 const NodeContextMenu = ({ x, y, onClose, onDelete, onStartEdge }: { x: number; y: number; onClose: () => void; onDelete: () => void; onStartEdge?: () => void }) => (
   <div
     className="network-context-menu fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
@@ -2266,19 +2268,17 @@ export default function NetworkVisualization({
 
       targetAreas = Array.from(new Set(targetAreas)).sort((a, b) => a - b);
 
-      if (targetAreas.length === 0) {
-        alert('この述語にはまだメタ認知領域が対応付けられていません。先にメタ認知パネルで例を右クリックし、述語へ対応付けてください。');
-        return;
-      }
+      const hasExplicitAssociations = targetAreas.length > 0;
+      const displayAreas = hasExplicitAssociations ? targetAreas : [0];
 
       if (typeof setHighlightedMetaAreas === 'function') {
-        setHighlightedMetaAreas(targetAreas);
+        setHighlightedMetaAreas(hasExplicitAssociations ? targetAreas : []);
       }
       if (typeof setMetaCognitionLinkArea === 'function') {
         setMetaCognitionLinkArea(null);
       }
       if (typeof setMetaCognitionContextMenu === 'function') {
-        setMetaCognitionContextMenu({ areaIndex: targetAreas[0], anchor });
+        setMetaCognitionContextMenu({ areaIndex: displayAreas[0], anchor, suppressHighlight: !hasExplicitAssociations });
       }
     } catch (e) {
       console.error('[NetworkVisualization] handleEdgeOpenMetaCognition error:', e);

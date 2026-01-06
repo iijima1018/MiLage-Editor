@@ -2038,7 +2038,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number } } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
@@ -2287,7 +2287,12 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     if (idx < 0 || idx >= areas.length) {
       return;
     }
-    setSelectedIndices([idx]);
+    if (!menuRequest.suppressHighlight) {
+      setSelectedIndices([idx]);
+      if (onAreaClick) onAreaClick(idx);
+    } else {
+      setSelectedIndices([]);
+    }
     if (menuRequest.anchor) {
       openAreaMenu(idx, { clientX: menuRequest.anchor.x, clientY: menuRequest.anchor.y });
     }
@@ -2382,6 +2387,82 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     }
   };
   
+  const popover = areaMenu && areas[areaMenu.index] ? (
+    <div
+      className="meta-cognition-popover fixed z-50 bg-white border border-gray-200 rounded-lg shadow-xl min-w-[280px] max-w-[360px]"
+      style={{ left: areaMenu.x, top: areaMenu.y }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="px-4 py-2 text-xs font-semibold text-gray-500 border-b border-gray-100 flex items-center justify-between">
+        <span>メタ認知知識</span>
+        <span className="text-[11px] text-gray-400">{areas[areaMenu.index].title}</span>
+      </div>
+      <div className="px-4 py-3 space-y-3">
+        {(() => {
+          const notes = getAreaNotes(areaMenu.index);
+          return (
+            <>
+              {/* Goal field with inline form */}
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-gray-600 flex items-center gap-1 flex-wrap">
+                  <span className="text-blue-600 text-sm font-bold">①</span>
+                  <span>テキストに書かれていなくても</span>
+                  <input
+                    type="text"
+                    value={notes.goal}
+                    onChange={(e) => handleNoteChange(areaMenu.index, 'goal', e.target.value)}
+                    placeholder="例：問題の解決方法"
+                    className="inline-flex border border-gray-300 rounded px-2 py-1 text-xs font-normal focus:outline-none focus:ring-2 focus:ring-blue-400 flex-1 min-w-[150px]"
+                  />
+                  <span>を読み取れるようにする</span>
+                </div>
+              </div>
+              
+              {/* Means field */}
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                  <span className="text-blue-600 text-sm font-bold">②</span>
+                  <span>目的を達成するための考え方 (手段)</span>
+                </div>
+                <textarea
+                  value={notes.means}
+                  onChange={(e) => handleNoteChange(areaMenu.index, 'means', e.target.value)}
+                  placeholder="例：代案の比較や条件の整理"
+                  className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  rows={3}
+                />
+              </div>
+              
+              {/* Reason field */}
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                  <span className="text-blue-600 text-sm font-bold">③</span>
+                  <span>②が有効な理由</span>
+                </div>
+                <textarea
+                  value={notes.reason}
+                  onChange={(e) => handleNoteChange(areaMenu.index, 'reason', e.target.value)}
+                  placeholder="例：意思決定を追体験できるため"
+                  className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  rows={2}
+                />
+              </div>
+            </>
+          );
+        })()}
+      </div>
+      <div className="border-t border-gray-100 flex justify-end px-3 py-2">
+        <button
+          className="text-sm text-blue-600 hover:text-blue-800"
+          onClick={() => setAreaMenu(null)}
+        >
+          閉じる
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <>
       <div 
@@ -2426,81 +2507,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
       </div>
       
       </div>
-      {areaMenu && areas[areaMenu.index] && (
-        <div
-          className="meta-cognition-popover fixed z-50 bg-white border border-gray-200 rounded-lg shadow-xl min-w-[280px] max-w-[360px]"
-          style={{ left: areaMenu.x, top: areaMenu.y }}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="px-4 py-2 text-xs font-semibold text-gray-500 border-b border-gray-100 flex items-center justify-between">
-            <span>メタ認知知識</span>
-            <span className="text-[11px] text-gray-400">{areas[areaMenu.index].title}</span>
-          </div>
-          <div className="px-4 py-3 space-y-3">
-            {(() => {
-              const notes = getAreaNotes(areaMenu.index);
-              return (
-                <>
-                  {/* Goal field with inline form */}
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-gray-600 flex items-center gap-1 flex-wrap">
-                      <span className="text-blue-600 text-sm font-bold">①</span>
-                      <span>テキストに書かれていなくても</span>
-                      <input
-                        type="text"
-                        value={notes.goal}
-                        onChange={(e) => handleNoteChange(areaMenu.index, 'goal', e.target.value)}
-                        placeholder="例：問題の解決方法"
-                        className="inline-flex border border-gray-300 rounded px-2 py-1 text-xs font-normal focus:outline-none focus:ring-2 focus:ring-blue-400 flex-1 min-w-[150px]"
-                      />
-                      <span>を読み取れるようにする</span>
-                    </div>
-                  </div>
-                  
-                  {/* Means field */}
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
-                      <span className="text-blue-600 text-sm font-bold">②</span>
-                      <span>目的を達成するための考え方 (手段)</span>
-                    </div>
-                    <textarea
-                      value={notes.means}
-                      onChange={(e) => handleNoteChange(areaMenu.index, 'means', e.target.value)}
-                      placeholder="例：代案の比較や条件の整理"
-                      className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
-                      rows={3}
-                    />
-                  </div>
-                  
-                  {/* Reason field */}
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
-                      <span className="text-blue-600 text-sm font-bold">③</span>
-                      <span>②が有効な理由</span>
-                    </div>
-                    <textarea
-                      value={notes.reason}
-                      onChange={(e) => handleNoteChange(areaMenu.index, 'reason', e.target.value)}
-                      placeholder="例：意思決定を追体験できるため"
-                      className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
-                      rows={2}
-                    />
-                  </div>
-                </>
-              );
-            })()}
-          </div>
-          <div className="border-t border-gray-100 flex justify-end px-3 py-2">
-            <button
-              className="text-sm text-blue-600 hover:text-blue-800"
-              onClick={() => setAreaMenu(null)}
-            >
-              閉じる
-            </button>
-          </div>
-        </div>
-      )}
+      {popover && (typeof document !== 'undefined' ? createPortal(popover, document.body) : popover)}
     </>
   );
 };
@@ -2780,7 +2787,7 @@ function MelageEditor() {
   const [markdownContextMenu, setMarkdownContextMenu] = useState<any>(null);
   // slide-content右クリックメニュー（対応付け用）
   const [slideContentContextMenu, setSlideContentContextMenu] = useState<any>(null);
-  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number; anchor?: { x: number; y: number } } | null>(null);
+  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean } | null>(null);
   const [metaCognitionLinkArea, setMetaCognitionLinkArea] = useState<number | null>(null);
   const [metaCognitionNotes, setMetaCognitionNotes] = useState<Record<number, { goal: string; means: string; reason: string }>>({});
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
@@ -6951,23 +6958,36 @@ function MelageEditor() {
               <div className="flex-1 border-b border-gray-300"></div>
             </div>
             
-            <div className="flex-1" style={{ minHeight: 0 }}>
-              {activeTab === 'markdown' ? (
+            <div className="flex-1 relative" style={{ minHeight: 0 }}>
+              <div
+                className={`absolute inset-0 transition-opacity duration-200 ${
+                  activeTab === 'markdown'
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none'
+                }`}
+              >
                 <LineNumberTextarea
                   value={markdown}
                   onChange={handleMarkdownChange}
                   textareaRef={textareaRef}
                   placeholder="マークダウンを入力してください..."
                   highlightedLines={[
-                    ...highlightedLines.map(line => getCurrentSlideStartLine() + line), 
+                    ...highlightedLines.map(line => getCurrentSlideStartLine() + line),
                     ...semanticHighlightedLines
                   ]}
                   onContextMenu={handleMarkdownContextMenu}
                 />
-              ) : (
+              </div>
+              <div
+                className={`absolute inset-0 transition-opacity duration-200 ${
+                  activeTab === 'metacognition'
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none'
+                }`}
+              >
                 <div className="h-full overflow-auto">
-                  <MetaCognitionPanel 
-                    highlightedIndices={highlightedMetaAreas} 
+                  <MetaCognitionPanel
+                    highlightedIndices={highlightedMetaAreas}
                     onAreaClick={handleMetaAreaClick}
                     onAreaContextMenu={(index) => {
                       // -1 が渡された場合は右クリック記憶を解除
@@ -6987,7 +7007,7 @@ function MelageEditor() {
                     setMetaCognitionNotes={setMetaCognitionNotes}
                   />
                 </div>
-              )}
+              </div>
             </div>
           </div>
         </div>
