@@ -1,5 +1,6 @@
 ﻿import { useState, useEffect, useRef, useCallback } from 'react';
 import { Plus, Settings, Trash2 } from 'lucide-react';
+import { DataSet, Network } from 'vis-network/standalone';
 
 const NODE_COLORS = {
   default: {
@@ -138,7 +139,9 @@ export default function NetworkVisualization({
   setMetaCognitionLinkArea,
   setHighlightedMetaAreas,
   clearSavedSelection,
-  onNodePositionsChange
+  onNodePositionsChange,
+  standaloneNodes,
+  onStandaloneNodesChange
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -206,9 +209,24 @@ export default function NetworkVisualization({
   const edgeMetaBadgePositionsRef = useRef<Record<string, { x: number; y: number; radius: number; areas: number[]; edgeId: any }>>({});
   const [hoveredBadgeId, setHoveredBadgeId] = useState<string | null>(null);
   const hoveredBadgeIdRef = useRef<string | null>(null);
-  const orphanNodesRef = useRef<Set<string>>(new Set());
+  const orphanNodesRef = useRef<Set<string>>(new Set(Array.isArray(standaloneNodes) ? standaloneNodes : []));
+  const standaloneNodesSnapshotRef = useRef<string[]>(Array.isArray(standaloneNodes) ? [...standaloneNodes] : []);
   const semanticDataRef = useRef(semanticData);
   const rebuildNetworkDataRef = useRef<() => void>(() => {});
+
+  const emitStandaloneNodesChange = useCallback((nextSet?: Set<string>) => {
+    if (typeof onStandaloneNodesChange !== 'function') {
+      return;
+    }
+    const sourceSet = nextSet ?? orphanNodesRef.current ?? new Set();
+    const nextList = Array.from(sourceSet);
+    const prevList = standaloneNodesSnapshotRef.current || [];
+    if (prevList.length === nextList.length && prevList.every((value, index) => value === nextList[index])) {
+      return;
+    }
+    standaloneNodesSnapshotRef.current = nextList;
+    onStandaloneNodesChange(nextList);
+  }, [onStandaloneNodesChange]);
 
   const getContextMenuPosition = useCallback((params: any) => {
     const event = params?.event?.srcEvent as MouseEvent | PointerEvent | undefined;
@@ -540,6 +558,7 @@ export default function NetworkVisualization({
         remainingOrphans.add(orphanId);
       });
       orphanNodesRef.current = remainingOrphans;
+      emitStandaloneNodesChange(remainingOrphans);
 
       console.debug('[NetworkVisualization] rebuilt nodes=', nodes.length, 'edges=', edges.length);
 
@@ -569,7 +588,7 @@ export default function NetworkVisualization({
     } catch (error) {
       console.error('[NetworkVisualization] rebuildNetworkData error:', error);
     }
-  }, [semanticData, selectedSemanticRow, updateEdgeMetaInfo, setIsLoading, emitNodePositions]);
+  }, [semanticData, selectedSemanticRow, updateEdgeMetaInfo, setIsLoading, emitNodePositions, emitStandaloneNodesChange]);
 
   useEffect(() => {
     rebuildNetworkDataRef.current = rebuildNetworkData;
@@ -578,6 +597,20 @@ export default function NetworkVisualization({
   useEffect(() => {
     rebuildNetworkData();
   }, [rebuildNetworkData]);
+
+  useEffect(() => {
+    const sanitized = Array.isArray(standaloneNodes)
+      ? standaloneNodes.filter((value) => typeof value === 'string' && value.trim() !== '')
+      : [];
+    const nextSet = new Set<string>(sanitized);
+    orphanNodesRef.current = nextSet;
+    standaloneNodesSnapshotRef.current = sanitized.slice();
+    if (typeof rebuildNetworkDataRef.current === 'function') {
+      try {
+        rebuildNetworkDataRef.current();
+      } catch (e) {}
+    }
+  }, [standaloneNodes]);
   
   // ref を常に最新の値で更新
   useEffect(() => {
@@ -631,59 +664,17 @@ export default function NetworkVisualization({
   }, [updateEdgeMetaInfo]);
   
   useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
     if (!networkRef.current) {
       return;
     }
-    // vis.jsのスクリプトを動的に読み込む
-    const loadVisJs = async () => {
-      try {
-        if ((window as any).vis) {
-          return initializeNetwork();
-        }
-
-        return await new Promise<any>((resolve, reject) => {
-          const candidates = [
-            'https://unpkg.com/vis-network@9.1.2/dist/vis-network.min.js',
-            '/vis-network.min.js',
-            '/src/vis-network.min.js'
-          ];
-
-          const tryLoad = (index: number) => {
-            if (index >= candidates.length) {
-              reject(new Error('Failed to load vis-network script from all candidates'));
-              return;
-            }
-            const src = candidates[index];
-            const script = document.createElement('script');
-            script.src = src;
-            script.async = true;
-            script.onload = () => {
-              try {
-                const cleanup = initializeNetwork();
-                resolve(cleanup);
-              } catch (err) {
-                console.error('[NetworkVisualization] initializeNetwork error:', err);
-                reject(err);
-              }
-            };
-            script.onerror = () => {
-              script.remove();
-              tryLoad(index + 1);
-            };
-            document.body.appendChild(script);
-          };
-
-          tryLoad(0);
-        });
-      } catch (err) {
-        throw err;
-      }
-    };
 
     const initializeNetwork = () => {
       try {
-        const nodesDataSet = new window.vis.DataSet([]);
-        const edgesDataSet = new window.vis.DataSet([]);
+        const nodesDataSet = new DataSet([]);
+        const edgesDataSet = new DataSet([]);
         nodesDSRef.current = nodesDataSet;
         edgesDSRef.current = edgesDataSet;
 
@@ -761,7 +752,7 @@ export default function NetworkVisualization({
         };
         
   // ネットワークを作成
-  const network = new window.vis.Network(networkRef.current, data, options);
+  const network = new Network(networkRef.current, data, options);
   networkInstanceRef.current = network;
   emitNodePositions();
         const afterDrawingHandler = (ctx: CanvasRenderingContext2D) => {
@@ -1600,18 +1591,16 @@ export default function NetworkVisualization({
         setIsLoading(false);
       }
     };
-    
-    // loadVisJs は初期化処理を行い、クリーンアップ関数を返す
-    let cleanupFn: any = null;
-    loadVisJs().then((cleanup) => {
-      cleanupFn = cleanup;
-    }).catch((err) => {
-      console.error('[NetworkVisualization] vis.js load/init error:', err);
+
+    let cleanupFn: null | (() => void) = null;
+    try {
+      cleanupFn = initializeNetwork();
+    } catch (err) {
+      console.error('[NetworkVisualization] vis.js init error:', err);
       setNetworkError(true);
       setIsLoading(false);
-    });
+    }
 
-    // effect のクリーンアップで Network のクリーンアップも行う
     return () => {
       if (typeof cleanupFn === 'function') {
         try { cleanupFn(); } catch (e) {}
@@ -1834,13 +1823,16 @@ export default function NetworkVisualization({
 
       nodesDS.add(newNode);
       emitNodePositions();
-      orphanNodesRef.current = new Set([...(orphanNodesRef.current || new Set()), sanitizedLabel]);
+      const updatedOrphans = new Set(orphanNodesRef.current || new Set());
+      updatedOrphans.add(sanitizedLabel);
+      orphanNodesRef.current = updatedOrphans;
+      emitStandaloneNodesChange(updatedOrphans);
       try { network.redraw(); } catch (e) {}
     } catch (e) {
       console.error('[NetworkVisualization] addNewNode error:', e);
       alert('ノードの追加に失敗しました');
     }
-  }, [isLoading, emitNodePositions]);
+  }, [isLoading, emitNodePositions, emitStandaloneNodesChange]);
 
   const toggleAddEdgeMode = useCallback(() => {
     const nodesDS = nodesDSRef.current;
@@ -2009,6 +2001,7 @@ export default function NetworkVisualization({
         }
       });
       orphanNodesRef.current = currentOrphans;
+      emitStandaloneNodesChange(currentOrphans);
 
       if (typeof setHighlightedSemanticRows === 'function') setHighlightedSemanticRows([]);
       if (typeof setSemanticHighlightedLines === 'function') setSemanticHighlightedLines([]);
@@ -2020,7 +2013,7 @@ export default function NetworkVisualization({
     } finally {
       setNodeContextMenu(null);
     }
-  }, [nodeContextMenu, semanticData, onSemanticChange, setHighlightedSemanticRows, setSemanticHighlightedLines, setSelectedSemanticRows, setHighlightedMetaAreas]);
+  }, [nodeContextMenu, semanticData, onSemanticChange, setHighlightedSemanticRows, setSemanticHighlightedLines, setSelectedSemanticRows, setHighlightedMetaAreas, emitStandaloneNodesChange]);
 
   const clearSlideContentSelectionState = useCallback(() => {
     try { if (typeof setSlideContentContextMenu === 'function') setSlideContentContextMenu(null); } catch (e) {}
@@ -2190,6 +2183,7 @@ export default function NetworkVisualization({
         if (neighborId) currentOrphans.add(neighborId);
       });
       orphanNodesRef.current = currentOrphans;
+      emitStandaloneNodesChange(currentOrphans);
     } catch (err) {
       console.error('[NetworkVisualization] handleDeleteEdge error:', err);
       alert('述語の削除に失敗しました');
@@ -2199,7 +2193,7 @@ export default function NetworkVisualization({
       }
       setEdgeContextMenu(null);
     }
-  }, [edgeContextMenu, semanticData, onSemanticChange, clearSlideContentSelectionState]);
+  }, [edgeContextMenu, semanticData, onSemanticChange, clearSlideContentSelectionState, emitStandaloneNodesChange]);
 
   const handleEdgeContextMenuClose = useCallback(() => {
     if (edgeContextMenu && Array.isArray(edgeContextMenu.lineRanges) && edgeContextMenu.lineRanges.length > 0) {

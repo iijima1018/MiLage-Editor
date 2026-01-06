@@ -4,6 +4,7 @@ export type EditorStateExportData = {
   semanticData: Record<string, any>;
   currentSlideIndex: number | null;
   networkNodePositions: Record<string, { x: number; y: number }>;
+  standaloneNodes: string[];
   editorVersion?: string;
 };
 
@@ -15,7 +16,8 @@ function buildPayload(data: EditorStateExportData) {
     slides: data.slides,
     semanticData: data.semanticData,
     currentSlideIndex: data.currentSlideIndex,
-    networkNodePositions: data.networkNodePositions
+    networkNodePositions: data.networkNodePositions,
+    standaloneNodes: data.standaloneNodes
   };
 }
 

@@ -349,14 +349,14 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
       icon: FileJson,
       action: typeof onExportJson === 'function' ? onExportJson : undefined,
       tooltip: 'JSON形式で保存',
-      label: 'JSON保存',
+      label: 'JSON出力',
       disabled: typeof onExportJson !== 'function'
     },
     {
       icon: FileJson,
       action: typeof onImportJson === 'function' ? onImportJson : undefined,
       tooltip: 'JSONファイルを読み込む',
-      label: 'JSON出力',
+      label: 'JSON読み込み',
       disabled: typeof onImportJson !== 'function'
     },
     { icon: Upload, action: () => {}, tooltip: 'アップロード' },

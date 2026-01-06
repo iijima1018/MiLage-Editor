@@ -116,6 +116,34 @@ const slidesToMarkdown = (slides: any[]) => {
     .join('\n\n---\n\n');
 };
 
+const normalizeStandaloneNodes = (source: any): string[] => {
+  if (!Array.isArray(source)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  source.forEach((value) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  });
+  return normalized;
+};
+
+const areStringArraysEqual = (a: string[], b: string[]) => {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+};
+
 // ==================== コンポーネント ====================
 
 // Header moved to src/components/Header.tsx
@@ -341,7 +369,9 @@ const UnifiedSemanticEditor = ({
   clearSavedSelection, // saved-selection（青色選択範囲）をクリアするため
   showTable = true,
   onToggleTable,
-  onNodePositionsChange
+  onNodePositionsChange,
+  standaloneNodes,
+  onStandaloneNodesChange
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -1196,6 +1226,8 @@ const UnifiedSemanticEditor = ({
           setHighlightedMetaAreas={setHighlightedMetaAreas}
           clearSavedSelection={clearSavedSelection}
           onNodePositionsChange={onNodePositionsChange}
+          standaloneNodes={standaloneNodes}
+          onStandaloneNodesChange={onStandaloneNodesChange}
           onNodeLabelChange={(oldLabel, newLabel) => {
             try {
               if (!oldLabel || oldLabel === newLabel) return;
@@ -2542,6 +2574,8 @@ function MelageEditor() {
         if (!isMounted || !restored) return;
         setMarkdown(restored.markdown || '');
         setSemanticData(restored.semanticData || {});
+        setStandaloneNodes(normalizeStandaloneNodes(restored.standaloneNodes));
+        setNetworkNodePositions(restored.networkNodePositions || {});
         setCurrentSlideIndex(Math.max(0, restored.currentSlideIndex || 0));
         if (restored.updatedAt) {
           const parsed = new Date(restored.updatedAt);
@@ -2569,6 +2603,7 @@ function MelageEditor() {
   const [contextMenu, setContextMenu] = useState(null);
   const [draggedSlide, setDraggedSlide] = useState(null);
   const [semanticData, setSemanticData] = useState({});
+  const [standaloneNodes, setStandaloneNodes] = useState<string[]>([]);
   const [selectedSemanticRow, setSelectedSemanticRow] = useState<number | null>(null);
   // 複数選択対応: MetaCognitionPanel の領域クリック時に複数行を選択するための配列
   const [selectedSemanticRows, setSelectedSemanticRows] = useState<number[]>([]);
@@ -3567,6 +3602,8 @@ function MelageEditor() {
       await saveEditorState({
         markdown,
         semanticData,
+        standaloneNodes,
+        networkNodePositions,
         currentSlideIndex
       });
       setLastSavedAt(new Date());
@@ -3596,13 +3633,51 @@ function MelageEditor() {
     }
 
     const normalizedSemantic = normalizeSemanticData(payload.semanticData);
+    const normalizedStandaloneNodes = normalizeStandaloneNodes(payload.standaloneNodes);
     const normalizedNodePositions = payload.networkNodePositions && typeof payload.networkNodePositions === 'object'
       ? payload.networkNodePositions
       : {};
 
+    // Reset any pending slide-edit sync so imported data is not overwritten.
+    if (editingDebounceRef.current) {
+      clearTimeout(editingDebounceRef.current);
+      editingDebounceRef.current = null;
+    }
+
+    // Release focus & clear saved selections/markers so the slide preview can refresh.
+    const editable = slideEditableRef.current;
+    if (editable) {
+      try {
+        if (document.activeElement === editable) {
+          editable.blur();
+        }
+        const markers = editable.querySelectorAll('[data-melage-selection-marker]');
+        markers.forEach((marker) => {
+          if (marker.parentNode) {
+            marker.parentNode.removeChild(marker);
+          }
+        });
+        const savedBlocks = editable.querySelectorAll('[data-saved-selection]');
+        savedBlocks.forEach((block) => {
+          block.removeAttribute('data-saved-selection');
+          if ((block as HTMLElement).getAttribute('data-semantic-highlight') === 'true') {
+            (block as HTMLElement).style.setProperty('background-color', '#fef08a', 'important');
+          } else {
+            (block as HTMLElement).style.removeProperty('background-color');
+          }
+        });
+      } catch (error) {
+        console.warn('[MelageEditor] Failed to reset editable state before importing JSON', error);
+      }
+    }
+    savedSelectionRangeRef.current = null;
+    try { delete (document as any).__melage_lastRange; } catch (e) {}
+    try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+
     setSlides(parsedSlides);
     setMarkdown(resolvedMarkdown);
     setSemanticData(normalizedSemantic);
+    setStandaloneNodes(normalizedStandaloneNodes);
     setCurrentSlideIndex(clampSlideIndex(payload.currentSlideIndex, parsedSlides.length));
     setNetworkNodePositions(normalizedNodePositions);
 
@@ -3624,9 +3699,10 @@ function MelageEditor() {
       slides,
       semanticData,
       currentSlideIndex,
-      networkNodePositions
+      networkNodePositions,
+      standaloneNodes
     });
-  }, [markdown, slides, semanticData, currentSlideIndex, networkNodePositions]);
+  }, [markdown, slides, semanticData, currentSlideIndex, networkNodePositions, standaloneNodes]);
 
   const handleOpenJsonImportDialog = useCallback(() => {
     if (jsonImportInputRef.current) {
@@ -6284,6 +6360,11 @@ function MelageEditor() {
     } catch {}
   }, [semanticData, currentSlideIndex, slides, markdown, handleSemanticChange, clearDragHover]);
 
+  const handleStandaloneNodesChange = useCallback((nextNodes: string[]) => {
+    const normalized = normalizeStandaloneNodes(nextNodes);
+    setStandaloneNodes(prev => (areStringArraysEqual(prev, normalized) ? prev : normalized));
+  }, []);
+
   const handleContextMenu = useCallback((e, index) => {
     e.preventDefault();
     setContextMenu({ x: e.clientX, y: e.clientY, slideIndex: index });
@@ -6943,6 +7024,8 @@ function MelageEditor() {
                 showTable={isSemanticTableVisible}
                 onToggleTable={handleToggleSemanticTable}
                 onNodePositionsChange={setNetworkNodePositions}
+                standaloneNodes={standaloneNodes}
+                onStandaloneNodesChange={handleStandaloneNodesChange}
               />
             </div>
           </div>

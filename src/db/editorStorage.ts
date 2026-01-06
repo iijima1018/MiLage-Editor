@@ -3,6 +3,8 @@ import initSqlJs, { Database } from 'sql.js';
 export type EditorStatePayload = {
   markdown: string;
   semanticData: Record<string, any>;
+  standaloneNodes?: string[];
+  networkNodePositions?: Record<string, { x: number; y: number }>;
   currentSlideIndex: number;
 };
 
@@ -73,12 +75,17 @@ const getDatabase = async (): Promise<Database | null> => {
 export const saveEditorState = async (payload: EditorStatePayload) => {
   const db = await getDatabase();
   if (!db) return;
+  const semanticBundle = {
+    semanticData: payload.semanticData ?? {},
+    standaloneNodes: Array.isArray(payload.standaloneNodes) ? payload.standaloneNodes : [],
+    networkNodePositions: payload.networkNodePositions ?? {}
+  };
   db.run(
     `INSERT INTO ${STATE_TABLE} (markdown, semantic_json, current_slide, created_at, updated_at)
      VALUES ($markdown, $semantic, $slide, datetime('now'), datetime('now'));`,
     {
       $markdown: payload.markdown,
-      $semantic: JSON.stringify(payload.semanticData ?? {}),
+      $semantic: JSON.stringify(semanticBundle),
       $slide: Number.isFinite(payload.currentSlideIndex) ? payload.currentSlideIndex : 0
     }
   );
@@ -93,9 +100,26 @@ export const loadLatestEditorState = async (): Promise<PersistedEditorState | nu
   let result: PersistedEditorState | null = null;
   if (stmt.step()) {
     const row = stmt.getAsObject();
+    let semanticData: Record<string, any> = {};
+    let standaloneNodes: string[] = [];
+    let networkNodePositions: Record<string, { x: number; y: number }> = {};
+    try {
+      const parsed = row.semantic_json ? JSON.parse(String(row.semantic_json)) : {};
+      if (parsed && typeof parsed === 'object' && 'semanticData' in parsed) {
+        semanticData = parsed.semanticData && typeof parsed.semanticData === 'object' ? parsed.semanticData : {};
+        standaloneNodes = Array.isArray(parsed.standaloneNodes) ? parsed.standaloneNodes : [];
+        networkNodePositions = parsed.networkNodePositions && typeof parsed.networkNodePositions === 'object' ? parsed.networkNodePositions : {};
+      } else {
+        semanticData = parsed && typeof parsed === 'object' ? parsed : {};
+      }
+    } catch (error) {
+      console.warn('[editorStorage] Failed to parse semantic payload', error);
+    }
     result = {
       markdown: typeof row.markdown === 'string' ? row.markdown : '',
-      semanticData: row.semantic_json ? JSON.parse(String(row.semantic_json)) : {},
+      semanticData,
+      standaloneNodes,
+      networkNodePositions,
       currentSlideIndex: typeof row.current_slide === 'number' ? row.current_slide : parseInt(String(row.current_slide || 0), 10) || 0,
       updatedAt: typeof row.updated_at === 'string' ? row.updated_at : new Date().toISOString()
     };
