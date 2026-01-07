@@ -7,11 +7,43 @@ export const parseMarkdown = (markdown: any) => {
   return markdown.split('---').map((slideContent: any, index: any) => {
     const raw = slideContent;
     
-    // 各行を個別に処理して、適切なHTMLタグに変換
-    const lines = raw.split('\n');
-    const processedLines = lines.map((line: string) => {
+    // インデントコメントを抽出してマッピングを作成
+    // 形式: <!-- indent:XXpx --> (次の行に適用)
+    const indentMap = new Map<number, number>();
+    const linesWithIndent = raw.split('\n');
+    // インデントコメント行を除外したインデックスマッピングを作成
+    let adjustedIdx = 0;
+    const originalToAdjusted = new Map<number, number>();
+    linesWithIndent.forEach((line: string, idx: number) => {
+      const indentMatch = line.match(/<!--\s*indent:(\d+)px\s*-->/);
+      if (indentMatch) {
+        // 次の行にインデントを適用（調整後のインデックスで）
+        if (idx + 1 < linesWithIndent.length) {
+          // 次の非コメント行のインデックスを計算
+          let nextNonCommentIdx = idx + 1;
+          while (nextNonCommentIdx < linesWithIndent.length && /<!--\s*indent:\d+px\s*-->/.test(linesWithIndent[nextNonCommentIdx])) {
+            nextNonCommentIdx++;
+          }
+          if (nextNonCommentIdx < linesWithIndent.length) {
+            indentMap.set(adjustedIdx, parseInt(indentMatch[1], 10));
+          }
+        }
+        // インデントコメント行はスキップ
+      } else {
+        originalToAdjusted.set(idx, adjustedIdx);
+        adjustedIdx++;
+      }
+    });
+    
+    // 各行を個別に処理して、適切なHTMLタグに変換（インデントコメント行を除外）
+    const lines = raw.split('\n').filter((line: string) => !/<!--\s*indent:\d+px\s*-->/.test(line));
+    const processedLines = lines.map((line: string, lineIdx: number) => {
       // 空行はそのまま保持
       if (line.trim() === '') return '';
+      
+      // この行に適用するインデント値を取得
+      const indentPx = indentMap.get(lineIdx) || 0;
+      const indentAttr = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="margin-left:${indentPx}px"` : '';
       
       let processed = line
         .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold">$1</strong>')
@@ -19,50 +51,55 @@ export const parseMarkdown = (markdown: any) => {
       
       // 見出し
       if (/^# (.+)$/.test(processed)) {
-        return processed.replace(/^# (.+)$/, '<h1 class="text-4xl font-bold mb-4 text-blue-800">$1</h1>');
+        return processed.replace(/^# (.+)$/, `<h1 class="text-4xl font-bold mb-4 text-blue-800"${indentAttr}>$1</h1>`);
       }
       if (/^## (.+)$/.test(processed)) {
-        return processed.replace(/^## (.+)$/, '<h2 class="text-3xl font-semibold mb-3 text-blue-700">$1</h2>');
+        return processed.replace(/^## (.+)$/, `<h2 class="text-3xl font-semibold mb-3 text-blue-700"${indentAttr}>$1</h2>`);
       }
       if (/^### (.+)$/.test(processed)) {
-        return processed.replace(/^### (.+)$/, '<h3 class="text-2xl font-medium mb-2 text-blue-600">$1</h3>');
+        return processed.replace(/^### (.+)$/, `<h3 class="text-2xl font-medium mb-2 text-blue-600"${indentAttr}>$1</h3>`);
       }
       
       // 順序付きリスト（括弧）
       if (/^(\d+)\)\s+(.+)$/.test(processed)) {
         return processed.replace(/^(\d+)\)\s+(.+)$/, (_m: string, num: string, txt: string) => {
-          return `<li class="mb-1 ordered-paren" data-melage-order="${num}" value="${num}">${num}) ${txt}</li>`;
+          return `<li class="mb-1 ordered-paren" data-melage-order="${num}" value="${num}"${indentAttr}>${num}) ${txt}</li>`;
         });
       }
       
       // 順序付きリスト（ドット）
       if (/^(\d+)\.\s+(.+)$/.test(processed)) {
         return processed.replace(/^(\d+)\.\s+(.+)$/, (_m: string, num: string, txt: string) => {
-          return `<li class="mb-1 ordered-dot" data-melage-order="${num}" value="${num}">${txt}</li>`;
+          return `<li class="mb-1 ordered-dot" data-melage-order="${num}" value="${num}"${indentAttr}>${txt}</li>`;
         });
       }
       
       // 順序なしリスト
       if (/^\*\s(.+)$/.test(processed)) {
-        return processed.replace(/^\*\s(.+)$/, '<li class="asterisk-item" style="list-style-type:circle">$1</li>');
+        return processed.replace(/^\*\s(.+)$/, `<li class="asterisk-item" style="list-style-type:circle"${indentAttr ? indentAttr.replace('style="', 'style="list-style-type:circle;') : ''}>$1</li>`);
       }
       if (/^\+\s(.+)$/.test(processed)) {
-        return processed.replace(/^\+\s(.+)$/, '<li class="plus-item" style="list-style-type:square">$1</li>');
+        const plusIndentStyle = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="list-style-type:square;margin-left:${indentPx}px"` : ' style="list-style-type:square"';
+        return processed.replace(/^\+\s(.+)$/, `<li class="plus-item"${plusIndentStyle}>$1</li>`);
       }
       if (/^-\s\[\s?\]\s(.+)$/.test(processed)) {
         // Checkbox unchecked
-        return processed.replace(/^-\s\[\s?\]\s(.+)$/, '<li class="checkbox-item"><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>$1</span></li>');
+        const checkboxIndentAttr = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="margin-left:${indentPx}px"` : '';
+        return processed.replace(/^-\s\[\s?\]\s(.+)$/, `<li class="checkbox-item"${checkboxIndentAttr}><input type="checkbox" disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>$1</span></li>`);
       }
       if (/^-\s\[x\]\s(.+)$/i.test(processed)) {
         // Checkbox checked
-        return processed.replace(/^-\s\[x\]\s(.+)$/i, '<li class="checkbox-item"><input type="checkbox" checked disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>$1</span></li>');
+        const checkboxIndentAttr = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="margin-left:${indentPx}px"` : '';
+        return processed.replace(/^-\s\[x\]\s(.+)$/i, `<li class="checkbox-item"${checkboxIndentAttr}><input type="checkbox" checked disabled style="margin-left:-0.5rem;margin-right:0.25rem" /> <span>$1</span></li>`);
       }
       if (/^-(\s?)(.+)$/.test(processed)) {
         return processed.replace(/^-(\s?)(.+)$/, (_m: string, maybeSpace: string, txt: string) => {
           if (maybeSpace === '') {
-            return `<li data-melage-nospace="1" style="list-style-type:&quot;-&quot;">${txt}</li>`;
+            const dashIndentStyle = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="list-style-type:&quot;-&quot;;margin-left:${indentPx}px"` : ' style="list-style-type:&quot;-&quot;"';
+            return `<li data-melage-nospace="1"${dashIndentStyle}>${txt}</li>`;
           }
-          return `<li style="list-style-type:disc">${txt}</li>`;
+          const discIndentStyle = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="list-style-type:disc;margin-left:${indentPx}px"` : ' style="list-style-type:disc"';
+          return `<li${discIndentStyle}>${txt}</li>`;
         });
       }
       
@@ -130,7 +167,8 @@ export const parseMarkdown = (markdown: any) => {
       }
       
       // 通常のテキスト行は段落に
-      return `<p class="mb-0">${processed}</p>`;
+      const pIndentAttr = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="margin-left:${indentPx}px"` : '';
+      return `<p class="mb-0"${pIndentAttr}>${processed}</p>`;
     });
     
     // 空行で区切られたグループに分割
@@ -266,9 +304,15 @@ export const htmlToMarkdown = (html: string) => {
       if ((el.getAttribute && el.getAttribute('data-melage-blank') != null) || (el.classList && el.classList.contains('slide-blank'))) {
         return '';
       }
-      if (tag === 'h1') return '# ' + Array.from(el.childNodes).map(convertNode).join('');
-      if (tag === 'h2') return '## ' + Array.from(el.childNodes).map(convertNode).join('');
-      if (tag === 'h3') return '### ' + Array.from(el.childNodes).map(convertNode).join('');
+      // 見出しタグのインデント情報
+      const getIndentPrefix = (element: HTMLElement) => {
+        const indentAttr = element.getAttribute('data-melage-indent');
+        const indentPx = indentAttr ? parseInt(indentAttr, 10) : 0;
+        return indentPx > 0 ? `<!-- indent:${indentPx}px -->\n` : '';
+      };
+      if (tag === 'h1') return getIndentPrefix(el) + '# ' + Array.from(el.childNodes).map(convertNode).join('');
+      if (tag === 'h2') return getIndentPrefix(el) + '## ' + Array.from(el.childNodes).map(convertNode).join('');
+      if (tag === 'h3') return getIndentPrefix(el) + '### ' + Array.from(el.childNodes).map(convertNode).join('');
       if (tag === 'strong' || tag === 'b') return '**' + Array.from(el.childNodes).map(convertNode).join('') + '**';
       if (tag === 'em' || tag === 'i') return '*' + Array.from(el.childNodes).map(convertNode).join('') + '*';
       if (tag === 'img') {
@@ -342,6 +386,11 @@ export const htmlToMarkdown = (html: string) => {
         const isPlusList = ulClassAttr.includes('list-plus') || ulStyleAttr.includes('list-style-type: square') || ulStyleAttr.includes('list-style-type:square');
         const isCheckboxList = ulClassAttr.includes('list-checkbox');
         
+        // インデント値を取得
+        const indentAttr = el.getAttribute('data-melage-indent');
+        const indentPx = indentAttr ? parseInt(indentAttr, 10) : 0;
+        const indentPrefix = indentPx > 0 ? `<!-- indent:${indentPx}px -->\n` : '';
+        
         Array.from(el.children).forEach(li => {
           const node = li as HTMLElement;
           const itemParts: string[] = [];
@@ -350,6 +399,11 @@ export const htmlToMarkdown = (html: string) => {
           
           const isCheckboxItem = node.classList && node.classList.contains('checkbox-item');
           const checkbox = node.querySelector('input[type="checkbox"]');
+          
+          // li要素のインデント値を取得
+          const liIndentAttr = node.getAttribute('data-melage-indent');
+          const liIndentPx = liIndentAttr ? parseInt(liIndentAttr, 10) : 0;
+          const liIndentPrefix = liIndentPx > 0 ? `<!-- indent:${liIndentPx}px -->\n` : '';
           
           Array.from(li.childNodes).forEach(child => {
             const isBlockEl = child.nodeType === Node.ELEMENT_NODE && /^(div|p|section|h1|h2|h3|h4|h5|h6|ul|ol)$/i.test((child as Element).tagName || '');
@@ -368,39 +422,52 @@ export const htmlToMarkdown = (html: string) => {
           
           if (isCheckboxList || isCheckboxItem || checkbox) {
             const checked = checkbox && (checkbox as HTMLInputElement).checked;
-            items.push(checked ? '- [x] ' + text : '- [ ] ' + text);
+            items.push(liIndentPrefix + (checked ? '- [x] ' + text : '- [ ] ' + text));
           } else if (isAsteriskList) {
-            items.push('* ' + text);
+            items.push(liIndentPrefix + '* ' + text);
           } else if (isPlusList) {
-            items.push('+ ' + text);
+            items.push(liIndentPrefix + '+ ' + text);
           } else {
             const liStyleAttr = node.getAttribute('style') || '';
             const hasLiDashStyle = liStyleAttr.includes('list-style-type:"-"') || liStyleAttr.includes('list-style-type: "-"');
             const hasDataAttr = node.getAttribute && node.getAttribute('data-melage-nospace') != null;
             
             if (isDashList || hasDataAttr || hasLiDashStyle) {
-              items.push('-' + text);
+              items.push(liIndentPrefix + '-' + text);
             } else {
-              items.push('- ' + text);
+              items.push(liIndentPrefix + '- ' + text);
             }
           }
           const afterStr = afterParts.join('').trim();
           if (afterStr) trailing.push(afterStr);
         });
-        const listMd = items.join('\n');
+        // インデントプレフィックスを含むアイテムを正しく結合
+        const listMd = items.map(item => item.trimEnd()).join('\n');
         const trailingMd = trailing.join('\n');
-        return trailingMd ? `${listMd}\n${trailingMd}` : listMd;
+        return trailingMd ? `${indentPrefix}${listMd}\n${trailingMd}` : `${indentPrefix}${listMd}`;
       }
       if (tag === 'ol') {
         const items: string[] = [];
         const trailing: string[] = [];
         const startAttr = parseInt(el.getAttribute('start') || '1', 10);
         let counter = Number.isNaN(startAttr) ? 1 : startAttr;
+        
+        // インデント値を取得
+        const indentAttr = el.getAttribute('data-melage-indent');
+        const indentPx = indentAttr ? parseInt(indentAttr, 10) : 0;
+        const indentPrefix = indentPx > 0 ? `<!-- indent:${indentPx}px -->\n` : '';
+        
         Array.from(el.children).forEach((li) => {
           const node = li as HTMLElement;
           const itemParts: string[] = [];
           const afterParts: string[] = [];
           let inAfter = false;
+          
+          // li要素のインデント値を取得
+          const liIndentAttr = node.getAttribute('data-melage-indent');
+          const liIndentPx = liIndentAttr ? parseInt(liIndentAttr, 10) : 0;
+          const liIndentPrefix = liIndentPx > 0 ? `<!-- indent:${liIndentPx}px -->\n` : '';
+          
           Array.from(li.childNodes).forEach(child => {
             const isBlockEl = child.nodeType === Node.ELEMENT_NODE && /^(div|p|section|h1|h2|h3|h4|h5|h6|ul|ol)$/i.test((child as Element).tagName || '');
             if (inAfter || (isBlockEl && itemParts.length > 0)) {
@@ -420,20 +487,25 @@ export const htmlToMarkdown = (html: string) => {
           const rawText = itemParts.join('').trim();
           const text = isParenItem ? rawText.replace(/^\d+\)\s*/, '') : rawText;
           const marker = isParenItem ? `${orderNumber})` : `${orderNumber}.`;
-          items.push(`${marker} ${text}`.trim());
+          items.push(liIndentPrefix + `${marker} ${text}`.trim());
           const afterStr = afterParts.join('').trim();
           if (afterStr) trailing.push(afterStr);
           counter = orderNumber + 1;
         });
-        const listMd = items.join('\n');
+        // インデントプレフィックスを含むアイテムを正しく結合
+        const listMd = items.map(item => item.trimEnd()).join('\n');
         const trailingMd = trailing.join('\n');
-        return trailingMd ? `${listMd}\n${trailingMd}` : listMd;
+        return trailingMd ? `${indentPrefix}${listMd}\n${trailingMd}` : `${indentPrefix}${listMd}`;
       }
 
       if (tag === 'p') {
+        // pタグのインデント情報も保存
+        const indentAttr = el.getAttribute('data-melage-indent');
+        const indentPx = indentAttr ? parseInt(indentAttr, 10) : 0;
+        const indentPrefix = indentPx > 0 ? `<!-- indent:${indentPx}px -->\n` : '';
         const inner = Array.from(el.childNodes).map(convertNode).join('');
         if (inner.trim() === '') return '';
-        return inner;
+        return indentPrefix + inner;
       }
       if (tag === 'div' || tag === 'section') {
         const segments: string[] = [];
@@ -451,11 +523,10 @@ export const htmlToMarkdown = (html: string) => {
             if (isBlockTag(ctag)) {
               flushInline();
               const blockStr = convertNode(child);
-              if (blockStr === '') {
-                segments.push('\n\n');
-              } else {
+              if (blockStr !== '') {
                 segments.push(blockStr);
               }
+              // 空のブロックは無視（余分な空行を防ぐ）
               return;
             }
           }
@@ -561,7 +632,7 @@ export const htmlToMarkdown = (html: string) => {
   }
 };
 
-const removeEmptyBlocksAdjacentToLists = (rootEl: HTMLElement | null) => {
+export const removeEmptyBlocksAdjacentToLists = (rootEl: HTMLElement | null) => {
   if (!rootEl) return;
   let scope: HTMLElement | null = rootEl;
   if (!scope.classList?.contains('slide-content')) {
@@ -624,6 +695,35 @@ const removeEmptyBlocksAdjacentToLists = (rootEl: HTMLElement | null) => {
   });
 };
 
+// 裸のテキストノードを<p>でラップする
+export const wrapBareTextNodes = (rootEl: HTMLElement | null) => {
+  if (!rootEl) return;
+  let scope: HTMLElement | null = rootEl;
+  if (!scope.classList?.contains('slide-content')) {
+    const inner = scope.querySelector?.('.slide-content') as HTMLElement | null;
+    if (inner) {
+      scope = inner;
+    }
+  }
+  if (!scope) return;
+
+  // slide-content直下の子ノードを走査
+  const childNodes = Array.from(scope.childNodes);
+  childNodes.forEach((node) => {
+    // テキストノードで、空白以外の文字を含む場合
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.nodeValue || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ');
+      if (text.trim().length > 0) {
+        // <p>でラップ
+        const p = document.createElement('p');
+        p.className = 'mb-0';
+        p.textContent = text;
+        node.parentNode?.replaceChild(p, node);
+      }
+    }
+  });
+};
+
 // ==================== Line utilities ====================
 
 export const calculateSlideStartLine = (slideIndex: any, markdown: any) => {
@@ -639,18 +739,43 @@ export const findTextPosition = (lines: any, textContent: any) => {
   
   if (!firstLine) return -1;
   
-  const exactMatchIndex = lines.findIndex((_: any, i: any) => {
-    if (i > lines.length - searchLines.length) return false;
-    return searchLines.every((searchLine: any, j: any) => 
-      lines[i + j]?.trim() === searchLine?.trim()
-    );
+  // マークダウンの行からリストマーカーや見出しマーカーを除去するヘルパー
+  const stripMarkers = (line: string): string => {
+    let stripped = line.trim();
+    // 順序付きリストマーカー (e.g., "1. ", "2) ")
+    stripped = stripped.replace(/^\d+[.)]\s+/, '');
+    // 順序なしリストマーカー (e.g., "- ", "* ", "・", "+ ")
+    stripped = stripped.replace(/^[-*・+]\s*/, '');
+    // 見出しマーカー (e.g., "# ", "## ")
+    stripped = stripped.replace(/^#{1,6}\s+/, '');
+    return stripped.trim();
+  };
+  
+  // 完全一致を優先（マーカーを除去した後の比較）
+  const exactMatchIndex = lines.findIndex((line: any) => {
+    const strippedLine = stripMarkers(line);
+    return strippedLine === firstLine;
   });
   
   if (exactMatchIndex !== -1) return exactMatchIndex;
   
-  return lines.findIndex((line: any) => 
-    line.includes(firstLine) || firstLine.includes(line.trim())
-  );
+  // 複数行の完全一致
+  const multiLineMatchIndex = lines.findIndex((_: any, i: any) => {
+    if (i > lines.length - searchLines.length) return false;
+    return searchLines.every((searchLine: any, j: any) => {
+      const strippedLine = stripMarkers(lines[i + j] || '');
+      return strippedLine === searchLine?.trim();
+    });
+  });
+  
+  if (multiLineMatchIndex !== -1) return multiLineMatchIndex;
+  
+  // 部分一致（最後の手段）- ただし、検索テキストが行のテキストを完全に含む場合のみ
+  return lines.findIndex((line: any) => {
+    const strippedLine = stripMarkers(line);
+    // 検索テキストが行のテキストを含む、または行のテキストが検索テキストと同じ
+    return strippedLine === firstLine || strippedLine.includes(firstLine);
+  });
 };
 
 export const updateRowTextContent = (row: any, slideIndex: any, slides: any[], markdown: any) => {

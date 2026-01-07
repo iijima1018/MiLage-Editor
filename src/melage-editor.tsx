@@ -39,7 +39,7 @@ import NetworkVisualization from './components/NetworkVisualization';
 // StatusBar component is now imported from src/components/StatusBar
 import StatusBar from './components/StatusBar';
 import { loadLatestEditorState, saveEditorState } from './db/editorStorage';
-import { parseMarkdown, htmlToMarkdown, calculateSlideStartLine, findTextPosition, updateRowTextContent } from './utils/markdown';
+import { parseMarkdown, htmlToMarkdown, calculateSlideStartLine, findTextPosition, updateRowTextContent, removeEmptyBlocksAdjacentToLists, wrapBareTextNodes } from './utils/markdown';
 import { exportEditorStateJson } from './utils/exportEditorState';
 
 // ==================== スタイル定数 ====================
@@ -370,7 +370,9 @@ const UnifiedSemanticEditor = ({
   onToggleTable,
   onNodePositionsChange,
   standaloneNodes,
-  onStandaloneNodesChange
+  onStandaloneNodesChange,
+  isMetaCognitionActivityMode,
+  nodePositions // ノードの位置情報
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -421,8 +423,10 @@ const UnifiedSemanticEditor = ({
     'startLine',
     'endLine',
     'subject',
+    'subjectPos',
     'predicate',
     'object',
+    'objectPos',
     'metacognition',
     'metaGoal',
     'metaMeans',
@@ -435,8 +439,10 @@ const UnifiedSemanticEditor = ({
     startLine: 80,
     endLine: 80,
     subject: 120,
+    subjectPos: 100,
     predicate: 120,
     object: 120,
+    objectPos: 100,
     metacognition: 140,
     metaGoal: 180,
     metaMeans: 180,
@@ -516,6 +522,24 @@ const UnifiedSemanticEditor = ({
       .sort((a, b) => a - b);
   }, [getRowMetaAreaIndices]);
 
+  // 他者のデータ（peerMetaNotes）を取得するヘルパー関数
+  const getPeerMetaNotesText = useCallback((row: any, field: 'goal' | 'means' | 'reason') => {
+    const indices = getRowMetaAreaIndicesForNotes(row);
+    if (!indices.length) return '';
+    const values = indices
+      .map((idx) => {
+        const peerSpecific = row?.peerMetaNotes && row.peerMetaNotes[idx] && row.peerMetaNotes[idx][field];
+        if (peerSpecific && typeof peerSpecific === 'string' && peerSpecific.trim()) {
+          return peerSpecific.trim();
+        }
+        return null;
+      })
+      .filter((text): text is string => Boolean(text && text.trim()))
+      .map((text) => text.trim());
+    return values.join(' / ');
+  }, [getRowMetaAreaIndicesForNotes]);
+
+  // 自分のデータ（metaNotes）を取得するヘルパー関数
   const getMetaNotesText = useCallback((row: any, field: 'goal' | 'means' | 'reason') => {
     const indices = getRowMetaAreaIndicesForNotes(row);
     if (!indices.length) return '';
@@ -531,6 +555,18 @@ const UnifiedSemanticEditor = ({
       .map((text) => text.trim());
     return values.join(' / ');
   }, [getRowMetaAreaIndicesForNotes]);
+
+  // 両方のデータをリスト形式で取得（メタ認知的推察活動モード用）
+  const getCombinedMetaNotesText = useCallback((row: any, field: 'goal' | 'means' | 'reason') => {
+    const peerText = getPeerMetaNotesText(row, field);
+    const myText = getMetaNotesText(row, field);
+    
+    const items: string[] = [];
+    if (peerText) items.push(`他者: ${peerText}`);
+    if (myText) items.push(`自分: ${myText}`);
+    
+    return items.join('\n');
+  }, [getPeerMetaNotesText, getMetaNotesText]);
 
   // 行番号からスライド番号を計算する関数
   const getSlideIndexFromLineNumber = useCallback((lineNumber: any, markdown: any) => {
@@ -957,7 +993,38 @@ const UnifiedSemanticEditor = ({
       case 'metaMeans':
       case 'metaReason': {
         const fieldKey = field === 'metaGoal' ? 'goal' : field === 'metaMeans' ? 'means' : 'reason';
-        const text = getMetaNotesText(row, fieldKey);
+        // メタ認知的推察活動モードの場合は両方のデータをリスト表示
+        const text = isMetaCognitionActivityMode
+          ? getCombinedMetaNotesText(row, fieldKey)
+          : getMetaNotesText(row, fieldKey);
+        
+        // リスト表示用のレンダリング
+        if (isMetaCognitionActivityMode && text) {
+          const lines = text.split('\n');
+          return (
+            <div
+              className={commonClasses}
+              style={{
+                ...commonStyle,
+                whiteSpace: 'pre-wrap',
+                overflow: 'hidden',
+                fontSize: '11px'
+              }}
+              title={text || ''}
+            >
+              {lines.map((line, i) => (
+                <div key={i} style={{ 
+                  marginBottom: i < lines.length - 1 ? '2px' : 0,
+                  color: line.startsWith('他者:') ? '#6366f1' : line.startsWith('自分:') ? '#059669' : '#374151'
+                }}>
+                  {line}
+                </div>
+              ))}
+              {!text && '—'}
+            </div>
+          );
+        }
+        
         return (
           <div
             className={commonClasses}
@@ -969,6 +1036,40 @@ const UnifiedSemanticEditor = ({
             title={text || ''}
           >
             {text || '—'}
+          </div>
+        );
+      }
+      case 'subjectPos': {
+        const pos = nodePositions?.[row.subject];
+        const posText = pos ? `(${Math.round(pos.x)}, ${Math.round(pos.y)})` : '—';
+        return (
+          <div
+            className={commonClasses}
+            style={{
+              ...commonStyle,
+              fontSize: '10px',
+              color: '#6b7280'
+            }}
+            title={pos ? `X: ${pos.x.toFixed(1)}, Y: ${pos.y.toFixed(1)}` : '位置未設定'}
+          >
+            {posText}
+          </div>
+        );
+      }
+      case 'objectPos': {
+        const pos = nodePositions?.[row.object];
+        const posText = pos ? `(${Math.round(pos.x)}, ${Math.round(pos.y)})` : '—';
+        return (
+          <div
+            className={commonClasses}
+            style={{
+              ...commonStyle,
+              fontSize: '10px',
+              color: '#6b7280'
+            }}
+            title={pos ? `X: ${pos.x.toFixed(1)}, Y: ${pos.y.toFixed(1)}` : '位置未設定'}
+          >
+            {posText}
           </div>
         );
       }
@@ -988,13 +1089,16 @@ const UnifiedSemanticEditor = ({
     onSemanticChange,
     updateTextContentForRow,
     getRowMetaAreaIndices,
-    getMetaNotesText
+    getMetaNotesText,
+    isMetaCognitionActivityMode,
+    getCombinedMetaNotesText,
+    nodePositions
   ]);
 
   const getRowBgColor = useCallback((row: any, globalIndex: any, isSelected: any, isHovered: any) => {
     // 右クリック時の強調表示が最優先
     if (highlightedSemanticRows && highlightedSemanticRows.includes(globalIndex)) {
-      return 'bg-yellow-100';
+      return 'bg-yellow-200';
     }
     if (isSelected) return styles.semantic.selected;
     if (isHovered) return styles.semantic.hovered;
@@ -1020,6 +1124,153 @@ const UnifiedSemanticEditor = ({
 
   const addRowColSpan = 2 + semanticColumns.length + 1;
 
+  // CSVエクスポート機能
+  const exportToCSV = useCallback(() => {
+    const headers = ['スライド', '主語', '主語X', '主語Y', '述語', '目的語', '目的語X', '目的語Y', '顕在性', 'メタ認知知識', 'メタ認知知識①', 'メタ認知知識②', 'メタ認知知識③'];
+    const rows = allSemanticData.map(row => {
+      const metaGoal = getMetaNotesText(row, 'goal');
+      const metaMeans = getMetaNotesText(row, 'means');
+      const metaReason = getMetaNotesText(row, 'reason');
+      const metacognition = row.metacognition || '';
+      const subjectPos = nodePositions?.[row.subject];
+      const objectPos = nodePositions?.[row.object];
+      return [
+        row.slideIndex + 1,
+        row.subject || '',
+        subjectPos ? Math.round(subjectPos.x) : '',
+        subjectPos ? Math.round(subjectPos.y) : '',
+        row.predicate || '',
+        row.object || '',
+        objectPos ? Math.round(objectPos.x) : '',
+        objectPos ? Math.round(objectPos.y) : '',
+        row.visibility || '',
+        metacognition,
+        metaGoal,
+        metaMeans,
+        metaReason
+      ].map(cell => {
+        // CSVエスケープ: ダブルクォートを含む場合は2重にし、カンマや改行を含む場合はダブルクォートで囲む
+        const str = String(cell);
+        if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      }).join(',');
+    });
+    
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n'); // BOM付きUTF-8
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `semantics_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, [allSemanticData, getMetaNotesText, nodePositions]);
+
+  // CSVインポート用のref
+  const csvImportRef = useRef<HTMLInputElement>(null);
+
+  // CSVインポート機能
+  const handleCSVImport = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = String(reader.result || '');
+        const lines = text.split('\n').filter(line => line.trim());
+        if (lines.length < 2) {
+          alert('CSVファイルにデータがありません');
+          return;
+        }
+
+        // ヘッダー行をスキップしてデータ行を処理
+        const dataLines = lines.slice(1);
+        const newSemanticData: Record<number, any[]> = {};
+
+        dataLines.forEach(line => {
+          // CSV解析（ダブルクォート対応）
+          const cells: string[] = [];
+          let current = '';
+          let inQuotes = false;
+          for (let i = 0; i < line.length; i++) {
+            const char = line[i];
+            if (char === '"') {
+              if (inQuotes && line[i + 1] === '"') {
+                current += '"';
+                i++;
+              } else {
+                inQuotes = !inQuotes;
+              }
+            } else if (char === ',' && !inQuotes) {
+              cells.push(current);
+              current = '';
+            } else {
+              current += char;
+            }
+          }
+          cells.push(current);
+
+          const slideIndex = parseInt(cells[0], 10) - 1;
+          if (isNaN(slideIndex) || slideIndex < 0) return;
+
+          const row = {
+            subject: cells[1] || '',
+            predicate: cells[2] || '',
+            object: cells[3] || '',
+            visibility: cells[4] || '',
+            metacognition: cells[5] || '',
+            metaNotes: {}
+          };
+
+          // メタ認知知識①②③をmetaNotesに変換
+          const metaGoal = cells[6] || '';
+          const metaMeans = cells[7] || '';
+          const metaReason = cells[8] || '';
+          if (metaGoal || metaMeans || metaReason) {
+            const metacogIndices = row.metacognition
+              ? String(row.metacognition).split(',').map(s => parseInt(s.trim(), 10) - 1).filter(n => !isNaN(n) && n >= 0)
+              : [0];
+            metacogIndices.forEach(idx => {
+              (row.metaNotes as any)[idx] = {
+                goal: metaGoal,
+                means: metaMeans,
+                reason: metaReason
+              };
+            });
+          }
+
+          if (!newSemanticData[slideIndex]) {
+            newSemanticData[slideIndex] = [];
+          }
+          newSemanticData[slideIndex].push(row);
+        });
+
+        // semanticDataを更新
+        Object.entries(newSemanticData).forEach(([slideIdx, rows]) => {
+          const idx = parseInt(slideIdx, 10);
+          if (typeof onSemanticChange === 'function') {
+            onSemanticChange(idx, rows);
+          }
+        });
+
+        alert('CSVファイルを読み込みました');
+      } catch (error) {
+        console.error('CSV import error:', error);
+        alert('CSVファイルの読み込みに失敗しました');
+      } finally {
+        if (csvImportRef.current) {
+          csvImportRef.current.value = '';
+        }
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+  }, [onSemanticChange]);
+
   return (
     <div 
       className="h-full flex flex-col"
@@ -1028,7 +1279,32 @@ const UnifiedSemanticEditor = ({
       {isTableVisible ? (
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-semibold">セマンティクス一覧</h3>
-          {toggleControl}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={exportToCSV}
+              className="text-sm px-3 py-1 border border-gray-300 rounded bg-white hover:bg-gray-100 text-gray-700"
+              title="CSVとしてエクスポート"
+            >
+              CSV出力
+            </button>
+            <button
+              type="button"
+              onClick={() => csvImportRef.current?.click()}
+              className="text-sm px-3 py-1 border border-gray-300 rounded bg-white hover:bg-gray-100 text-gray-700"
+              title="CSVから読み込み"
+            >
+              CSV読込
+            </button>
+            <input
+              ref={csvImportRef}
+              type="file"
+              accept=".csv"
+              onChange={handleCSVImport}
+              style={{ display: 'none' }}
+            />
+            {toggleControl}
+          </div>
         </div>
       ) : (
         toggleControl && (
@@ -1054,8 +1330,10 @@ const UnifiedSemanticEditor = ({
                   {key === 'startLine' ? '開始行' :
                    key === 'endLine' ? '終了行' :
                    key === 'subject' ? '主語' :
+                   key === 'subjectPos' ? '主語位置' :
                    key === 'predicate' ? '述語' :
                    key === 'object' ? '目的語' :
+                   key === 'objectPos' ? '目的語位置' :
                    key === 'metacognition' ? 'メタ認知知識' :
                    key === 'metaGoal' ? 'メタ認知知識①' :
                    key === 'metaMeans' ? 'メタ認知知識②' :
@@ -2057,7 +2335,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number } } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }> }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, isMetaCognitionActivityMode, peerMetaNotes }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number } } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, isMetaCognitionActivityMode?: boolean, peerMetaNotes?: Record<number, { goal: string; means: string; reason: string }> }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
@@ -2329,7 +2607,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     if (menuRequest.anchor) {
       openAreaMenu(idx, { clientX: menuRequest.anchor.x, clientY: menuRequest.anchor.y });
     }
-  }, [menuRequest, rowContextNotes]);
+  }, [menuRequest]); // rowContextNotesを依存配列から削除し、入力時に位置がリセットされないようにする
 
   const getMenuPosition = (clientX: number, clientY: number) => {
     if (typeof window === 'undefined') {
@@ -2346,6 +2624,8 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
   };
 
   const getAreaNotes = (idx: number) => {
+    // メタ認知的推察活動モードでは、自分の入力（rowContextNotes）のみを表示
+    // 他者のデータ（peerMetaNotes）は表示しない
     if (rowContextNotes && rowContextNotes[idx]) {
       return rowContextNotes[idx];
     }
@@ -2828,10 +3108,21 @@ function MelageEditor() {
       setTextStartPx(contentX);
       // 対象ブロックにインライン適用
       if (indentTargetRef.current) {
-        indentTargetRef.current.style.paddingInlineStart = `${Math.round(contentX)}px`;
+        const target = indentTargetRef.current;
+        // 全てのブロック要素にmargin-leftを適用（リスト項目も個別に）
+        target.style.marginLeft = `${Math.round(contentX)}px`;
+        target.setAttribute('data-melage-indent', String(Math.round(contentX)));
       }
     };
-    const onUp = () => setIsDraggingRuler(false);
+    const onUp = () => {
+      setIsDraggingRuler(false);
+      // ドラッグ終了時にinputイベントを発火してマークダウン同期をトリガー
+      const editable = slideEditableRef.current as HTMLElement | null;
+      if (editable) {
+        const inputEvent = new InputEvent('input', { bubbles: true });
+        editable.dispatchEvent(inputEvent);
+      }
+    };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
@@ -2877,6 +3168,18 @@ function MelageEditor() {
     }
     const row = slideRows[rowContext.rowIndex];
     return row?.metaNotes;
+  }, [metaCognitionContextMenu, semanticData]);
+  const activeRowPeerMetaNotes = useMemo(() => {
+    const rowContext = metaCognitionContextMenu?.rowContext;
+    if (!rowContext) {
+      return undefined;
+    }
+    const slideRows = semanticData[rowContext.slideIndex];
+    if (!slideRows) {
+      return undefined;
+    }
+    const row = slideRows[rowContext.rowIndex];
+    return row?.peerMetaNotes;
   }, [metaCognitionContextMenu, semanticData]);
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
   const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
@@ -3015,19 +3318,49 @@ function MelageEditor() {
     const markdownLines = currentSlideMarkdown.split('\n');
     
     // Build a map of markdown line -> block index by matching text content
+    // テキスト内容ベースでマッチングを行う
     const lineToBlockMap = new Map<number, number>();
-    let blockCount = 0;
+    
+    // Extract text content from each block for matching
+    const blockTexts = blocks.map(b => {
+      // Get text content, removing zero-width spaces and normalizing
+      return (b.textContent || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ').trim();
+    });
+    
+    // Track which blocks have been matched (for duplicate text handling)
+    const usedBlocks = new Set<number>();
+    
+    // For each markdown line, find the matching block by text content
     for (let lineIdx = 0; lineIdx < markdownLines.length; lineIdx++) {
-      const line = markdownLines[lineIdx].trim();
-      // Only count non-empty lines that will generate block elements
-      if (line && !line.startsWith('<!--') && !line.startsWith('<div class="shape')) {
-        lineToBlockMap.set(lineIdx, blockCount);
-        blockCount++;
+      const rawLine = markdownLines[lineIdx];
+      const line = rawLine.trim();
+      
+      // インデントコメント行、空行、HTMLコメント、shape要素はスキップ
+      if (!line || /^<!--\s*indent:\d+px\s*-->$/.test(line) || line.startsWith('<!--') || line.startsWith('<div class="shape')) {
+        continue;
+      }
+      
+      // Extract text content from markdown line (remove list markers, heading markers, etc.)
+      let textContent = line;
+      // Remove ordered list marker (e.g., "1. ", "2. ")
+      textContent = textContent.replace(/^\d+\.\s+/, '');
+      // Remove unordered list marker (e.g., "- ", "* ", "・")
+      textContent = textContent.replace(/^[-*・]\s*/, '');
+      // Remove heading markers (e.g., "# ", "## ")
+      textContent = textContent.replace(/^#{1,6}\s+/, '');
+      textContent = textContent.trim();
+      
+      // Find matching block by text content (skip already used blocks)
+      const matchingBlockIdx = blockTexts.findIndex((bt, idx) => !usedBlocks.has(idx) && bt === textContent);
+      if (matchingBlockIdx >= 0) {
+        lineToBlockMap.set(lineIdx, matchingBlockIdx);
+        usedBlocks.add(matchingBlockIdx);
       }
     }
     
     try {
       console.log('[slide-content highlight] lineToBlockMap:', Array.from(lineToBlockMap.entries()));
+      console.log('[slide-content highlight] blockTexts:', blockTexts.map((t, i) => `[${i}]="${t.substring(0, 15)}"`).join(', '));
     } catch {}
     
     semanticHighlightedLines.forEach(globalLineIdx => {
@@ -3166,27 +3499,8 @@ function MelageEditor() {
         return;
       }
       
-      console.log(`[saved-selection] Applying to blocks ${sel.startBlockIdx}-${sel.endBlockIdx}`);
-      blocks.forEach((b, i) => {
-        if (i >= sel.startBlockIdx && i <= sel.endBlockIdx) {
-          b.setAttribute('data-saved-selection', 'true');
-          // If semantic highlight is active, prioritize that color over saved selection
-          if (b.getAttribute('data-semantic-highlight') === 'true') {
-            b.style.setProperty('background-color', '#fef08a', 'important');
-          } else {
-            b.style.setProperty('background-color', 'rgba(59,130,246,0.18)', 'important');
-          }
-        } else {
-          if (b.hasAttribute('data-saved-selection')) {
-            b.removeAttribute('data-saved-selection');
-            if (b.getAttribute('data-semantic-highlight') === 'true') {
-              b.style.setProperty('background-color', '#fef08a', 'important');
-            } else {
-              b.style.removeProperty('background-color');
-            }
-          }
-        }
-      });
+      // 青いハイライトの視覚的表示は無効化
+      // console.log(`[saved-selection] Applying to blocks ${sel.startBlockIdx}-${sel.endBlockIdx}`);
     } catch (e) {}
   }, [currentSlideIndex, slides]);
 
@@ -3596,7 +3910,7 @@ function MelageEditor() {
                   const block = (parentEl.closest && parentEl.closest('li,h1,h2,h3,p')) as HTMLElement || null;
                   if (block && slideEditableRef.current && slideEditableRef.current.contains(block)) {
                     try {
-                      block.style.backgroundColor = 'rgba(255,241,118,0.35)'; // soft yellow
+                      block.style.setProperty('background-color', '#fef08a', 'important'); // 濃い黄色に統一
                       prevHighlightedNodesRef.current.push(block);
                     } catch (e) {}
                   }
@@ -3868,20 +4182,26 @@ function MelageEditor() {
           throw new Error('Missing editor state payload');
         }
         
-        // 他者比較の場合、metaNotesを削除してメタ認知知識①②③を空にする
+        // メタ認知的推察活動モードでは、元のmetaNotesをpeerMetaNotesとして保持
+        // 新規入力はmetaNotesに保存される（2層構造）
         if (payload.semanticData && typeof payload.semanticData === 'object') {
-          const clearedSemanticData: Record<string, any[]> = {};
+          const processedSemanticData: Record<string, any[]> = {};
           for (const [slideIdx, rows] of Object.entries(payload.semanticData)) {
             if (Array.isArray(rows)) {
-              clearedSemanticData[slideIdx] = rows.map((row: any) => {
-                const { metaNotes, ...rest } = row;
-                return rest;
+              processedSemanticData[slideIdx] = rows.map((row: any) => {
+                // 元のmetaNotesをpeerMetaNotesとして保存し、metaNotesは空にする
+                const { metaNotes, peerMetaNotes, ...rest } = row;
+                return {
+                  ...rest,
+                  peerMetaNotes: metaNotes || peerMetaNotes || {},  // 他者のデータを保持
+                  metaNotes: {}  // 自分の入力用に空にする
+                };
               });
             } else {
-              clearedSemanticData[slideIdx] = rows;
+              processedSemanticData[slideIdx] = rows as any[];
             }
           }
-          payload.semanticData = clearedSemanticData;
+          payload.semanticData = processedSemanticData;
         }
         
         applyImportedEditorState(payload);
@@ -4164,6 +4484,7 @@ function MelageEditor() {
               const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
               if (cleanupTarget) {
                 removeEmptyBlocksAdjacentToLists(cleanupTarget);
+                wrapBareTextNodes(cleanupTarget);
               }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               setEditingSlideHTML(htmlContent);
@@ -4242,6 +4563,7 @@ function MelageEditor() {
               const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
               if (cleanupTarget) {
                 removeEmptyBlocksAdjacentToLists(cleanupTarget);
+                wrapBareTextNodes(cleanupTarget);
               }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               setEditingSlideHTML(htmlContent);
@@ -4273,6 +4595,7 @@ function MelageEditor() {
                 const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
                 if (cleanupTarget) {
                   removeEmptyBlocksAdjacentToLists(cleanupTarget);
+                  wrapBareTextNodes(cleanupTarget);
                 }
                 const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
                 console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
@@ -4398,6 +4721,7 @@ function MelageEditor() {
               const cleanupTarget = (wrapper ?? container) as HTMLElement | null;
               if (cleanupTarget) {
                 removeEmptyBlocksAdjacentToLists(cleanupTarget);
+                wrapBareTextNodes(cleanupTarget);
               }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
               console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
@@ -4417,6 +4741,7 @@ function MelageEditor() {
       // best-effort sync after fallback insertion
       try {
         removeEmptyBlocksAdjacentToLists(container as HTMLElement);
+        wrapBareTextNodes(container as HTMLElement);
         const htmlContent = container.innerHTML;
         setEditingSlideHTML(htmlContent);
         const converted = htmlToMarkdown(htmlContent);
@@ -6178,6 +6503,13 @@ function MelageEditor() {
     // 2) テキストブロック(li, h1-3, p)のハイライト
     const el = (rawTarget.closest && (rawTarget.closest('li,h1,h2,h3,p') as HTMLElement)) || null;
     
+    // DEBUG: ホバー時のブロック検出ログ
+    try {
+      console.log('[hover] rawTarget:', rawTarget?.tagName, rawTarget?.textContent?.substring(0, 20));
+      console.log('[hover] el:', el?.tagName, el?.textContent?.substring(0, 20));
+      console.log('[hover] el === rawTarget:', el === rawTarget, 'el.contains(rawTarget):', el?.contains(rawTarget));
+    } catch {}
+    
     // CRITICAL FIX: Only highlight if the rawTarget itself is the block element or a direct child
     // This prevents highlighting block[0] when hovering over slide-content container margins/padding
     if (!el || (el !== rawTarget && !el.contains(rawTarget))) {
@@ -6235,8 +6567,12 @@ function MelageEditor() {
     const lines = slideContent.split('\n');
     const elementText = (el.textContent || '').trim();
 
+    console.log('[handleSlideMouseOver] elementText:', elementText);
+    console.log('[handleSlideMouseOver] markdown lines:', lines);
+
     if (elementText && elementText.length > 0) {
       const pos = findTextPosition(lines, elementText);
+      console.log('[handleSlideMouseOver] findTextPosition result:', pos, 'for text:', elementText);
       if (pos !== -1) {
         setHighlightedLines([pos]);
         return;
@@ -6910,31 +7246,7 @@ function MelageEditor() {
                               [startBlockIdx, endBlockIdx] = [endBlockIdx, startBlockIdx];
                             }
                             savedSelectionRangeRef.current = { startBlockIdx, endBlockIdx };
-                            // Apply a visual saved-selection mark so the blue selection remains visible
-                            try {
-                              const wrapper = slideEditableRef.current as HTMLElement | null;
-                              if (wrapper) {
-                                const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
-                                const searchRoot = slideContent || wrapper;
-                                const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
-                                blocks.forEach((b, i) => {
-                                  if (i >= startBlockIdx && i <= endBlockIdx) {
-                                    b.setAttribute('data-saved-selection', 'true');
-                                    b.style.setProperty('background-color', 'rgba(59,130,246,0.18)', 'important');
-                                  } else {
-                                    if (b.hasAttribute('data-saved-selection')) {
-                                      b.removeAttribute('data-saved-selection');
-                                      // restore semantic highlight if present, otherwise clear
-                                      if (b.getAttribute('data-semantic-highlight') === 'true') {
-                                        b.style.setProperty('background-color', '#fef08a', 'important');
-                                      } else {
-                                        b.style.removeProperty('background-color');
-                                      }
-                                    }
-                                  }
-                                });
-                              }
-                            } catch (e) {}
+                            // 青いハイライトの視覚的表示は無効化
                             // console.debug('[slide-content] Selection saved:', savedSelectionRangeRef.current);
                           }
                         } else {
@@ -7093,6 +7405,92 @@ function MelageEditor() {
                     onKeyDown={(e: any) => {
                       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                         (e.target as HTMLElement).blur();
+                        return;
+                      }
+                      // 順序付きリスト（ol > li）内でEnterを押したときに次の番号を挿入
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        const sel = window.getSelection();
+                        if (!sel || sel.rangeCount === 0) return;
+                        
+                        let currentLi: HTMLElement | null = null;
+                        let node: Node | null = sel.anchorNode;
+                        while (node && node !== e.target) {
+                          if (node instanceof HTMLElement && node.tagName === 'LI') {
+                            currentLi = node;
+                            break;
+                          }
+                          node = node.parentNode;
+                        }
+                        
+                        if (currentLi) {
+                          const parentList = currentLi.parentElement;
+                          if (parentList && parentList.tagName === 'OL') {
+                            // 空のリストアイテムの場合はリストを終了
+                            if (currentLi.textContent?.trim() === '') {
+                              e.preventDefault();
+                              // リストの外に新しい段落を作成
+                              const p = document.createElement('p');
+                              p.innerHTML = '<br>';
+                              parentList.insertAdjacentElement('afterend', p);
+                              // カーソルを新しい段落に移動
+                              const range = document.createRange();
+                              range.setStart(p, 0);
+                              range.collapse(true);
+                              sel.removeAllRanges();
+                              sel.addRange(range);
+                              // 空のliを削除
+                              currentLi.remove();
+                              // olが空になったら削除
+                              if (parentList.children.length === 0) {
+                                parentList.remove();
+                              }
+                              return;
+                            }
+                            
+                            e.preventDefault();
+                            // 新しいリストアイテムを作成
+                            const newLi = document.createElement('li');
+                            newLi.innerHTML = '<br>';
+                            
+                            // 現在のliの番号を取得して次の番号を設定
+                            const currentOrder = parseInt(currentLi.getAttribute('data-melage-order') || '1', 10);
+                            const nextOrder = currentOrder + 1;
+                            newLi.setAttribute('data-melage-order', String(nextOrder));
+                            newLi.setAttribute('value', String(nextOrder));
+                            // クラスをコピー
+                            if (currentLi.classList.contains('ordered-dot')) {
+                              newLi.classList.add('mb-1', 'ordered-dot');
+                            } else if (currentLi.classList.contains('ordered-paren')) {
+                              newLi.classList.add('mb-1', 'ordered-paren');
+                            }
+                            
+                            // カーソル位置以降のテキストを新しいliに移動
+                            const range = sel.getRangeAt(0);
+                            const afterRange = document.createRange();
+                            afterRange.setStart(range.endContainer, range.endOffset);
+                            afterRange.setEndAfter(currentLi.lastChild || currentLi);
+                            const afterContent = afterRange.extractContents();
+                            if (afterContent.textContent?.trim() || afterContent.querySelector('*')) {
+                              newLi.innerHTML = '';
+                              newLi.appendChild(afterContent);
+                            }
+                            
+                            // 現在のliの後に新しいliを挿入
+                            currentLi.insertAdjacentElement('afterend', newLi);
+                            
+                            // カーソルを新しいliの先頭に移動
+                            const newRange = document.createRange();
+                            newRange.setStart(newLi, 0);
+                            newRange.collapse(true);
+                            sel.removeAllRanges();
+                            sel.addRange(newRange);
+                            
+                            // 変更をトリガー
+                            const inputEvent = new InputEvent('input', { bubbles: true });
+                            e.target.dispatchEvent(inputEvent);
+                            return;
+                          }
+                        }
                       }
                     }}
                     onBlur={() => {
@@ -7193,6 +7591,8 @@ function MelageEditor() {
                     setMetaCognitionNotes={setMetaCognitionNotes}
                     onPersistAreaNote={persistMetaNoteForRow}
                     rowContextNotes={activeRowMetaNotes}
+                    isMetaCognitionActivityMode={isMetaCognitionActivityMode}
+                    peerMetaNotes={activeRowPeerMetaNotes}
                   />
                 </div>
               </div>
@@ -7232,8 +7632,10 @@ function MelageEditor() {
                 showTable={isSemanticTableVisible}
                 onToggleTable={handleToggleSemanticTable}
                 onNodePositionsChange={setNetworkNodePositions}
+                nodePositions={networkNodePositions}
                 standaloneNodes={standaloneNodes}
                 onStandaloneNodesChange={handleStandaloneNodesChange}
+                isMetaCognitionActivityMode={isMetaCognitionActivityMode}
               />
             </div>
           </div>
