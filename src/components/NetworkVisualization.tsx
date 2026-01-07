@@ -412,7 +412,6 @@ export default function NetworkVisualization({
       const nodes: any[] = [];
       const edges: any[] = [];
       const nodeMap = new Map<string, any>();
-      let fallbackEdgeCounter = 0;
 
       const selectedNodeIds = new Set<string>();
       try {
@@ -472,7 +471,8 @@ export default function NetworkVisualization({
           }
           const edgeHasEmphasis = visibility === 'explicit' || visibility === 'implicit';
           const isMetaUnused = !row.metacognition || String(row.metacognition).trim() === '';
-          const fallbackEdgeId = `edge_${slideIndex}_${rowIdx}_${fallbackEdgeCounter++}`;
+          // Generate a stable edge ID based on slide/row indices if row.id is not set
+          const fallbackEdgeId = `edge_${slideIndex}_${rowIdx}`;
           const thisEdgeId = row.id != null ? row.id : fallbackEdgeId;
           const edgeConfig = {
             id: thisEdgeId,
@@ -1234,22 +1234,71 @@ export default function NetworkVisualization({
           let foundSlideIdx: number | null = null;
           let foundLocalIdx: number | null = null;
           const semanticDataLatest = semanticDataRef.current || {};
-          Object.keys(semanticDataLatest).forEach((sKey) => {
-            if (foundSlideIdx !== null) return;
-            const slideIdx = parseInt(sKey, 10);
-            const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
-            arr.forEach((row: any, idx: number) => {
-              if (foundSlideIdx !== null) return;
-              if (!row) return;
-              if (row.id != null && row.id === edgeId) {
-                foundSlideIdx = slideIdx;
-                foundLocalIdx = idx;
-              } else if (row.subject === edge.from && row.object === edge.to) {
-                foundSlideIdx = slideIdx;
-                foundLocalIdx = idx;
+          
+          // Check if edgeId follows the fallback format (edge_slideIdx_rowIdx)
+          const fallbackMatch = typeof edgeId === 'string' && edgeId.match(/^edge_(\d+)_(\d+)$/);
+          if (fallbackMatch) {
+            const parsedSlideIdx = parseInt(fallbackMatch[1], 10);
+            const parsedRowIdx = parseInt(fallbackMatch[2], 10);
+            if (!Number.isNaN(parsedSlideIdx) && !Number.isNaN(parsedRowIdx)) {
+              const slideRows = semanticDataLatest[parsedSlideIdx];
+              if (Array.isArray(slideRows) && slideRows[parsedRowIdx]) {
+                foundSlideIdx = parsedSlideIdx;
+                foundLocalIdx = parsedRowIdx;
               }
+            }
+          }
+          
+          // First pass: exact ID match (if not already found via fallback pattern)
+          if (foundSlideIdx === null) {
+            Object.keys(semanticDataLatest).forEach((sKey) => {
+              if (foundSlideIdx !== null) return;
+              const slideIdx = parseInt(sKey, 10);
+              const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
+              arr.forEach((row: any, idx: number) => {
+                if (foundSlideIdx !== null) return;
+                if (!row) return;
+                if (row.id != null && row.id === edgeId) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                }
+              });
             });
-          });
+          }
+          
+          // Second pass: match by subject/object/predicate if ID match failed
+          if (foundSlideIdx === null) {
+            Object.keys(semanticDataLatest).forEach((sKey) => {
+              if (foundSlideIdx !== null) return;
+              const slideIdx = parseInt(sKey, 10);
+              const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
+              arr.forEach((row: any, idx: number) => {
+                if (foundSlideIdx !== null) return;
+                if (!row) return;
+                if (row.subject === edge.from && row.object === edge.to && row.predicate === edge.label) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                }
+              });
+            });
+          }
+          
+          // Third pass: match by subject/object only if predicate match also failed
+          if (foundSlideIdx === null) {
+            Object.keys(semanticDataLatest).forEach((sKey) => {
+              if (foundSlideIdx !== null) return;
+              const slideIdx = parseInt(sKey, 10);
+              const arr = Array.isArray(semanticDataLatest[slideIdx]) ? semanticDataLatest[slideIdx] : [];
+              arr.forEach((row: any, idx: number) => {
+                if (foundSlideIdx !== null) return;
+                if (!row) return;
+                if (row.subject === edge.from && row.object === edge.to) {
+                  foundSlideIdx = slideIdx;
+                  foundLocalIdx = idx;
+                }
+              });
+            });
+          }
 
           return {
             edgeId,

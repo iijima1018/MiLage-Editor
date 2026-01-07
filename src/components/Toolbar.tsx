@@ -304,7 +304,7 @@ const ListPicker = ({ onInsert }: any) => {
   );
 };
 
-const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage, onSave, isSaving, onOpenPeerComparison, onExportJson, onImportJson }: any) => {
+const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage, onSave, isSaving, onOpenPeerComparison, onExportJson, onImportJson, isPeerComparisonMode, onTogglePeerComparisonMode, isMetaCognitionActivityMode, onToggleMetaCognitionActivityMode }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -362,15 +362,48 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
     { icon: Upload, action: () => {}, tooltip: 'アップロード' },
   ];
 
-  const compareButtons = [
-    {
-      icon: Users,
-      action: typeof onOpenPeerComparison === 'function' ? onOpenPeerComparison : undefined,
-      tooltip: '現在のスライドと他者データを比較',
-      label: '他者比較',
-      disabled: typeof onOpenPeerComparison !== 'function'
-    }
-  ];
+  const metaCognitionActivityCheckbox = (
+    <label className="flex items-center space-x-1 text-xs cursor-pointer">
+      <input
+        type="checkbox"
+        checked={isMetaCognitionActivityMode || false}
+        onChange={(e) => {
+          const newChecked = e.target.checked;
+          // まずチェック状態を更新
+          if (typeof onToggleMetaCognitionActivityMode === 'function') {
+            onToggleMetaCognitionActivityMode(newChecked);
+          }
+          // メタ認知的推察活動をオンにしたらファイル選択ダイアログを開く
+          if (newChecked && typeof onOpenPeerComparison === 'function') {
+            onOpenPeerComparison();
+          }
+          // メタ認知的推察活動をオフにしたら他者比較もオフにする
+          if (!newChecked && typeof onTogglePeerComparisonMode === 'function') {
+            onTogglePeerComparisonMode(false);
+          }
+        }}
+        className="w-4 h-4 accent-blue-600"
+      />
+      <span className="whitespace-nowrap font-semibold">メタ認知的推察活動</span>
+    </label>
+  );
+
+  const peerComparisonCheckbox = (
+    <label className={`flex items-center space-x-1 ml-3 text-xs ${isMetaCognitionActivityMode ? 'cursor-pointer text-gray-900' : 'opacity-40 cursor-not-allowed text-gray-400'}`}>
+      <input
+        type="checkbox"
+        checked={isPeerComparisonMode || false}
+        onChange={(e) => {
+          if (isMetaCognitionActivityMode && typeof onTogglePeerComparisonMode === 'function') {
+            onTogglePeerComparisonMode(e.target.checked);
+          }
+        }}
+        disabled={!isMetaCognitionActivityMode}
+        className="w-4 h-4 accent-blue-600"
+      />
+      <span className="whitespace-nowrap">他者比較をする</span>
+    </label>
+  );
 
   const slideButtons = [
     { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
@@ -381,7 +414,10 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
   return (
     <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
       <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
-      <ToolbarButtonGroup buttons={compareButtons} className={'border-r border-gray-200 pr-3'} />
+      <div className="flex items-center border-r border-gray-200 pr-3 pl-2">
+        {metaCognitionActivityCheckbox}
+        {peerComparisonCheckbox}
+      </div>
       <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
       {/* Shape picker inserted here */}

@@ -33,7 +33,6 @@ import {
 import Header from './components/Header';
 import LineNumberTextarea from './components/LineNumberTextarea';
 import Toolbar from './components/Toolbar';
-import PeerComparisonModal, { PeerDataset, normalizePeerPayload } from './components/PeerComparisonModal';
 import SlidePreview from './components/SlidePreview';
 import Divider from './components/Divider';
 import NetworkVisualization from './components/NetworkVisualization';
@@ -503,8 +502,22 @@ const UnifiedSemanticEditor = ({
       .filter((idx) => !isNaN(idx) && idx >= 0);
   }, []);
 
+  const getRowMetaAreaIndicesForNotes = useCallback((row: any) => {
+    const explicit = getRowMetaAreaIndices(row);
+    if (explicit.length > 0) {
+      return explicit;
+    }
+    if (!row || !row.metaNotes) {
+      return [];
+    }
+    return Object.keys(row.metaNotes)
+      .map((key) => parseInt(key, 10))
+      .filter((idx) => !Number.isNaN(idx) && idx >= 0)
+      .sort((a, b) => a - b);
+  }, [getRowMetaAreaIndices]);
+
   const getMetaNotesText = useCallback((row: any, field: 'goal' | 'means' | 'reason') => {
-    const indices = getRowMetaAreaIndices(row);
+    const indices = getRowMetaAreaIndicesForNotes(row);
     if (!indices.length) return '';
     const values = indices
       .map((idx) => {
@@ -512,13 +525,12 @@ const UnifiedSemanticEditor = ({
         if (rowSpecific && typeof rowSpecific === 'string' && rowSpecific.trim()) {
           return rowSpecific.trim();
         }
-        const template = metaCognitionNotes?.[idx]?.[field];
-        return template && template.trim ? template.trim() : template;
+        return null;
       })
       .filter((text): text is string => Boolean(text && text.trim()))
       .map((text) => text.trim());
     return values.join(' / ');
-  }, [metaCognitionNotes, getRowMetaAreaIndices]);
+  }, [getRowMetaAreaIndicesForNotes]);
 
   // 行番号からスライド番号を計算する関数
   const getSlideIndexFromLineNumber = useCallback((lineNumber: any, markdown: any) => {
@@ -2045,7 +2057,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onEnsureAreaLinked, onPersistAreaNote }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number } } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onEnsureAreaLinked?: (areaIndex: number, rowContext?: { slideIndex: number; rowIndex: number }) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number } } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }> }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
@@ -2286,6 +2298,9 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     }
   }, [highlightedIndices]);
 
+  // Track the current row context to detect edge changes
+  const [currentRowContext, setCurrentRowContext] = useState<{ slideIndex: number; rowIndex: number } | null>(null);
+
   useEffect(() => {
     if (!menuRequest || typeof menuRequest.areaIndex !== 'number') {
       return;
@@ -2294,6 +2309,17 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     if (idx < 0 || idx >= areas.length) {
       return;
     }
+    
+    // Check if the row context has changed (different edge selected)
+    const newRowContext = menuRequest.rowContext || null;
+    const contextChanged = 
+      (currentRowContext?.slideIndex !== newRowContext?.slideIndex) ||
+      (currentRowContext?.rowIndex !== newRowContext?.rowIndex);
+    
+    if (contextChanged) {
+      setCurrentRowContext(newRowContext);
+    }
+    
     if (!menuRequest.suppressHighlight) {
       setSelectedIndices([idx]);
       if (onAreaClick) onAreaClick(idx);
@@ -2303,7 +2329,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     if (menuRequest.anchor) {
       openAreaMenu(idx, { clientX: menuRequest.anchor.x, clientY: menuRequest.anchor.y });
     }
-  }, [menuRequest]);
+  }, [menuRequest, rowContextNotes]);
 
   const getMenuPosition = (clientX: number, clientY: number) => {
     if (typeof window === 'undefined') {
@@ -2320,27 +2346,15 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
   };
 
   const getAreaNotes = (idx: number) => {
-    return metaCognitionNotes[idx] || { goal: '', means: '', reason: '' };
+    if (rowContextNotes && rowContextNotes[idx]) {
+      return rowContextNotes[idx];
+    }
+    return { goal: '', means: '', reason: '' };
   };
 
   const handleNoteChange = (idx: number, field: 'goal' | 'means' | 'reason', value: string) => {
-    setMetaCognitionNotes((prev: Record<number, { goal: string; means: string; reason: string }> = {}) => {
-      const current = prev[idx] || { goal: '', means: '', reason: '' };
-      return {
-        ...prev,
-        [idx]: {
-          ...current,
-          [field]: value
-        }
-      };
-    });
-    const trimmed = value?.trim();
-    const contextMatchesArea = menuRequest && menuRequest.areaIndex === idx;
-    if (trimmed && typeof onEnsureAreaLinked === 'function' && contextMatchesArea) {
-      onEnsureAreaLinked(idx, menuRequest?.rowContext);
-    }
-    if (typeof onPersistAreaNote === 'function' && contextMatchesArea) {
-      onPersistAreaNote(idx, field, value, menuRequest?.rowContext);
+    if (typeof onPersistAreaNote === 'function' && menuRequest?.rowContext) {
+      onPersistAreaNote(idx, field, value, menuRequest.rowContext);
     }
   };
 
@@ -2852,12 +2866,24 @@ function MelageEditor() {
   const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number } } | null>(null);
   const [metaCognitionLinkArea, setMetaCognitionLinkArea] = useState<number | null>(null);
   const [metaCognitionNotes, setMetaCognitionNotes] = useState<Record<number, { goal: string; means: string; reason: string }>>({});
+  const activeRowMetaNotes = useMemo(() => {
+    const rowContext = metaCognitionContextMenu?.rowContext;
+    if (!rowContext) {
+      return undefined;
+    }
+    const slideRows = semanticData[rowContext.slideIndex];
+    if (!slideRows) {
+      return undefined;
+    }
+    const row = slideRows[rowContext.rowIndex];
+    return row?.metaNotes;
+  }, [metaCognitionContextMenu, semanticData]);
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
   const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
   const [selectedRange, setSelectedRange] = useState<any>(null);
   const [networkNodePositions, setNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
-  const [isPeerComparisonOpen, setIsPeerComparisonOpen] = useState(false);
-  const [peerComparisonData, setPeerComparisonData] = useState<PeerDataset | null>(null);
+  const [isPeerComparisonMode, setIsPeerComparisonMode] = useState(false);
+  const [isMetaCognitionActivityMode, setIsMetaCognitionActivityMode] = useState(false);
   const jsonImportInputRef = useRef<HTMLInputElement | null>(null);
   const peerComparisonInputRef = useRef<HTMLInputElement | null>(null);
   const DIVIDER_HEIGHT = 8;
@@ -3820,12 +3846,8 @@ function MelageEditor() {
     if (peerComparisonInputRef.current) {
       peerComparisonInputRef.current.value = '';
       peerComparisonInputRef.current.click();
-      return;
     }
-    if (peerComparisonData) {
-      setIsPeerComparisonOpen(true);
-    }
-  }, [peerComparisonData]);
+  }, []);
 
   const handlePeerComparisonFileChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -3841,21 +3863,32 @@ function MelageEditor() {
           throw new Error('Empty file');
         }
         const parsed = JSON.parse(rawText);
-        let normalized = normalizePeerPayload(parsed);
-        if (!normalized) {
-          const payload = extractEditorStatePayload(parsed);
-          normalized = normalizePeerPayload(payload);
+        const payload = extractEditorStatePayload(parsed);
+        if (!payload) {
+          throw new Error('Missing editor state payload');
         }
-        if (!normalized) {
-          throw new Error('Missing slides/semanticData');
+        
+        // 他者比較の場合、metaNotesを削除してメタ認知知識①②③を空にする
+        if (payload.semanticData && typeof payload.semanticData === 'object') {
+          const clearedSemanticData: Record<string, any[]> = {};
+          for (const [slideIdx, rows] of Object.entries(payload.semanticData)) {
+            if (Array.isArray(rows)) {
+              clearedSemanticData[slideIdx] = rows.map((row: any) => {
+                const { metaNotes, ...rest } = row;
+                return rest;
+              });
+            } else {
+              clearedSemanticData[slideIdx] = rows;
+            }
+          }
+          payload.semanticData = clearedSemanticData;
         }
-
-        setPeerComparisonData(normalized);
-        setIsPeerComparisonOpen(true);
-        setMetaCognitionNotes({});
+        
+        applyImportedEditorState(payload);
+        // 「他者比較をする」はユーザーが手動でオンにするまでオフのまま
       } catch (error) {
         console.error('[MelageEditor] Failed to import peer comparison JSON', error);
-        alert('他者比較用のJSONファイルを読み込めませんでした。slides と semanticData を含む形式をご利用ください。');
+        alert('JSONファイルの読み込みに失敗しました。正しい形式のファイルをご利用ください。');
       } finally {
         if (peerComparisonInputRef.current) {
           peerComparisonInputRef.current.value = '';
@@ -3870,7 +3903,7 @@ function MelageEditor() {
       }
     };
     reader.readAsText(file, 'utf-8');
-  }, [setMetaCognitionNotes]);
+  }, [applyImportedEditorState]);
 
 
   const handleInsert = useCallback((text) => {
@@ -6320,34 +6353,6 @@ function MelageEditor() {
     }));
   }, [getCurrentSlideStartLine]);
 
-  const ensureMetaAreaAssociation = useCallback((areaIndex: number, rowContext?: { slideIndex: number; rowIndex: number }) => {
-    if (!rowContext || typeof areaIndex !== 'number' || areaIndex < 0) {
-      return;
-    }
-    const { slideIndex, rowIndex } = rowContext;
-    const slideRows = Array.isArray(semanticData[slideIndex]) ? [...semanticData[slideIndex]] : [];
-    if (!slideRows[rowIndex]) {
-      return;
-    }
-
-    const updatedRow = { ...slideRows[rowIndex] };
-    const normalizedAreas = String(updatedRow.metacognition || '')
-      .split(',')
-      .map((value: string) => parseInt(value.trim(), 10))
-      .filter((num: number) => !Number.isNaN(num) && num > 0);
-    const targetArea = areaIndex + 1;
-    if (normalizedAreas.includes(targetArea)) {
-      return;
-    }
-
-    normalizedAreas.push(targetArea);
-    normalizedAreas.sort((a, b) => a - b);
-    updatedRow.metacognition = normalizedAreas.join(',');
-
-    slideRows[rowIndex] = updatedRow;
-    handleSemanticChange(slideIndex, slideRows);
-  }, [semanticData, handleSemanticChange]);
-
   const persistMetaNoteForRow = useCallback((areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => {
     if (!rowContext || typeof areaIndex !== 'number' || areaIndex < 0) {
       return;
@@ -6358,6 +6363,7 @@ function MelageEditor() {
       return;
     }
     const updatedRow = { ...slideRows[rowIndex] };
+
     const metaNotes = { ...(updatedRow.metaNotes || {}) };
     const existing = metaNotes[areaIndex] || { goal: '', means: '', reason: '' };
     metaNotes[areaIndex] = {
@@ -6731,6 +6737,10 @@ function MelageEditor() {
         onOpenPeerComparison={handleOpenPeerComparisonDialog}
         onExportJson={handleExportEditorStateJson}
         onImportJson={handleOpenJsonImportDialog}
+        isPeerComparisonMode={isPeerComparisonMode}
+        onTogglePeerComparisonMode={setIsPeerComparisonMode}
+        isMetaCognitionActivityMode={isMetaCognitionActivityMode}
+        onToggleMetaCognitionActivityMode={setIsMetaCognitionActivityMode}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -7162,6 +7172,7 @@ function MelageEditor() {
               >
                 <div className="h-full overflow-auto">
                   <MetaCognitionPanel
+                    key={metaCognitionContextMenu?.rowContext ? `${metaCognitionContextMenu.rowContext.slideIndex}-${metaCognitionContextMenu.rowContext.rowIndex}` : 'no-context'}
                     highlightedIndices={highlightedMetaAreas}
                     onAreaClick={handleMetaAreaClick}
                     onAreaContextMenu={(index) => {
@@ -7180,8 +7191,8 @@ function MelageEditor() {
                     menuRequest={metaCognitionContextMenu}
                     metaCognitionNotes={metaCognitionNotes}
                     setMetaCognitionNotes={setMetaCognitionNotes}
-                    onEnsureAreaLinked={ensureMetaAreaAssociation}
                     onPersistAreaNote={persistMetaNoteForRow}
+                    rowContextNotes={activeRowMetaNotes}
                   />
                 </div>
               </div>
@@ -7259,17 +7270,6 @@ function MelageEditor() {
           onAttachExisting={attachToExistingSemantic}
           selectedRange={selectedRange}
           hasSelectedSemantic={selectedSemanticRow !== null}
-        />
-      )}
-
-      {isPeerComparisonOpen && (
-        <PeerComparisonModal
-          onClose={() => setIsPeerComparisonOpen(false)}
-          slides={slides}
-          semanticData={semanticData}
-          currentSlideIndex={currentSlideIndex}
-          peerData={peerComparisonData}
-          onImportPeerData={setPeerComparisonData}
         />
       )}
       
