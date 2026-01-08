@@ -145,6 +145,7 @@ export type TripleRecord = {
   predicate: string;
   object: string;
   objectPosition: number;
+  visibility?: 'explicit' | 'implicit' | '';
   metaCognition: string;
   metaCognition1?: string;
   metaCognition2?: string;
@@ -154,6 +155,10 @@ export type TripleRecord = {
 };
 
 const TRIPLE_TABLE = 'triple_records';
+
+const normalizeVisibility = (value: unknown): 'explicit' | 'implicit' | '' => {
+  return value === 'explicit' || value === 'implicit' ? value : '';
+};
 
 const initTripleTable = async (db: Database) => {
   db.run(`CREATE TABLE IF NOT EXISTS ${TRIPLE_TABLE} (
@@ -167,6 +172,7 @@ const initTripleTable = async (db: Database) => {
     predicate TEXT,
     object TEXT,
     object_position INTEGER,
+    visibility TEXT,
     meta_cognition TEXT,
     meta_cognition_1 TEXT,
     meta_cognition_2 TEXT,
@@ -175,6 +181,16 @@ const initTripleTable = async (db: Database) => {
     updated_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (username, triple_id)
   );`);
+  try {
+    const result = db.exec(`PRAGMA table_info(${TRIPLE_TABLE});`);
+    const hasColumn = result.some((table) => Array.isArray(table.values) && table.values.some((row) => row[1] === 'visibility'));
+    if (!hasColumn) {
+      db.run(`ALTER TABLE ${TRIPLE_TABLE} ADD COLUMN visibility TEXT;`);
+      persistDatabase(db);
+    }
+  } catch (error) {
+    console.warn('[editorStorage] Failed to ensure visibility column', error);
+  }
 };
 
 export const saveTripleRecord = async (record: TripleRecord) => {
@@ -185,9 +201,9 @@ export const saveTripleRecord = async (record: TripleRecord) => {
     db.run(
       `INSERT OR REPLACE INTO ${TRIPLE_TABLE} 
        (username, triple_id, slide_index, start_line, end_line, subject, subject_position, 
-        predicate, object, object_position, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at)
+        predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at)
        VALUES ($username, $tripleId, $slideIndex, $startLine, $endLine, $subject, $subjectPosition, 
-               $predicate, $object, $objectPosition, $metaCognition, $meta1, $meta2, $meta3, datetime('now'), datetime('now'));`,
+               $predicate, $object, $objectPosition, $visibility, $metaCognition, $meta1, $meta2, $meta3, datetime('now'), datetime('now'));`,
       {
         $username: record.username,
         $tripleId: record.tripleId,
@@ -199,6 +215,7 @@ export const saveTripleRecord = async (record: TripleRecord) => {
         $predicate: record.predicate,
         $object: record.object,
         $objectPosition: record.objectPosition,
+        $visibility: record.visibility ?? null,
         $metaCognition: record.metaCognition,
         $meta1: record.metaCognition1 ?? null,
         $meta2: record.metaCognition2 ?? null,
@@ -218,7 +235,7 @@ export const loadTripleRecords = async (username: string): Promise<TripleRecord[
   try {
     const stmt = db.prepare(
       `SELECT username, triple_id, slide_index, start_line, end_line, subject, subject_position, 
-              predicate, object, object_position, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, 
+              predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, 
               created_at, updated_at 
        FROM ${TRIPLE_TABLE} 
        WHERE username = $username
@@ -240,6 +257,7 @@ export const loadTripleRecords = async (username: string): Promise<TripleRecord[
         predicate: String(row.predicate) || '',
         object: String(row.object) || '',
         objectPosition: Number(row.object_position) || 0,
+        visibility: normalizeVisibility(row.visibility),
         metaCognition: String(row.meta_cognition) || '',
         metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
         metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,

@@ -328,11 +328,8 @@ const Toolbar = ({
   onOpenComparisonUserSelector,
   comparisonActivityUser,
   isComparisonUserLoading,
-  isPeerMetaCognitionMode,
-  onTogglePeerMetaCognitionMode,
-  onOpenPeerMetaCognitionModal,
-  peerMetaCognitionUser,
-  isPeerMetaCognitionLoading
+  isPeerMetaKnowledgeDisplayMode,
+  onTogglePeerMetaKnowledgeDisplayMode
 }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
@@ -412,6 +409,15 @@ const Toolbar = ({
     }
     if (checked && typeof onOpenComparisonUserSelector === 'function') {
       onOpenComparisonUserSelector();
+    }
+  };
+
+  const handlePeerMetaKnowledgeDisplayToggle = (checked: boolean) => {
+    if (!isComparisonActivityMode) {
+      return;
+    }
+    if (typeof onTogglePeerMetaKnowledgeDisplayMode === 'function') {
+      onTogglePeerMetaKnowledgeDisplayMode(checked);
     }
   };
 
@@ -509,60 +515,32 @@ const Toolbar = ({
     </div>
   );
 
-  const handlePeerMetaCognitionActivityToggle = (checked: boolean) => {
-    if (typeof onTogglePeerMetaCognitionMode === 'function') {
-      onTogglePeerMetaCognitionMode(checked);
-    }
-    if (checked && typeof onOpenPeerMetaCognitionModal === 'function') {
-      onOpenPeerMetaCognitionModal();
-    }
-  };
-
-  const peerMetaCognitionControls = (
-    <div className="flex items-center space-x-1 ml-3 text-xs border-l border-gray-200 pl-3">
-      <label className={`flex items-center space-x-1 ${isPeerMetaCognitionMode ? 'text-purple-700' : 'text-gray-700'}`}>
+  const peerMetaKnowledgeControls = (
+    <div className="flex items-center space-x-1 ml-3 text-xs">
+      <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-400 opacity-60'}`}>
         <input
           type="radio"
-          name="peer-metacognition-mode"
-          checked={isPeerMetaCognitionMode || false}
-          onChange={(e) => handlePeerMetaCognitionActivityToggle(e.target.checked)}
-          className="w-4 h-4 accent-purple-600"
+          name="peer-metaknowledge-display"
+          checked={Boolean(isPeerMetaKnowledgeDisplayMode && isComparisonActivityMode)}
+          onChange={(e) => handlePeerMetaKnowledgeDisplayToggle(e.target.checked)}
+          disabled={!isComparisonActivityMode}
+          className="w-4 h-4 accent-blue-600"
         />
-        <span className="whitespace-nowrap font-semibold">他者のメタ認知的推察活動</span>
+        <span className="whitespace-nowrap font-semibold">他者の発揮したメタ認知知識の表示</span>
       </label>
-      <button
-        type="button"
-        onClick={() => {
-          if (!isPeerMetaCognitionMode && typeof onTogglePeerMetaCognitionMode === 'function') {
-            onTogglePeerMetaCognitionMode(true);
-          }
-          if (typeof onOpenPeerMetaCognitionModal === 'function') {
-            onOpenPeerMetaCognitionModal();
-          }
-        }}
-        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100"
-      >
-        ユーザー選択
-      </button>
-      {peerMetaCognitionUser && (
-        <span className="text-[11px] text-purple-600 truncate max-w-[120px]" title={`表示中: ${peerMetaCognitionUser}`}>
-          表示中: {peerMetaCognitionUser}
-        </span>
-      )}
-      {isPeerMetaCognitionLoading && (
-        <span className="text-[11px] text-purple-600">読み込み中...</span>
-      )}
-      {isPeerMetaCognitionMode && (
+      {isPeerMetaKnowledgeDisplayMode && isComparisonActivityMode && (
         <button
           type="button"
           className="text-[11px] text-gray-500 underline decoration-dotted"
-          onClick={() => handlePeerMetaCognitionActivityToggle(false)}
+          onClick={() => handlePeerMetaKnowledgeDisplayToggle(false)}
         >
           解除
         </button>
       )}
     </div>
   );
+
+  
 
   const slideButtons = [
     { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
@@ -578,7 +556,7 @@ const Toolbar = ({
         {metaCognitionDatabaseButton}
         {peerComparisonCheckbox}
         {comparisonActivityControls}
-        {peerMetaCognitionControls}
+        {peerMetaKnowledgeControls}
       </div>
       <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />

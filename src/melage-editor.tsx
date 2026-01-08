@@ -430,6 +430,7 @@ const UnifiedSemanticEditor = ({
     'predicate',
     'object',
     'objectPos',
+    'visibility',
     'metacognition',
     'metaGoal',
     'metaMeans',
@@ -446,6 +447,7 @@ const UnifiedSemanticEditor = ({
     predicate: 120,
     object: 120,
     objectPos: 100,
+    visibility: 80,
     metacognition: 140,
     metaGoal: 180,
     metaMeans: 180,
@@ -1076,6 +1078,36 @@ const UnifiedSemanticEditor = ({
           </div>
         );
       }
+      case 'visibility': {
+        const visibility = row.visibility;
+        let displayText = '—';
+        let bgColor = '';
+        let textColor = '#374151';
+        if (visibility === 'explicit') {
+          displayText = '明示';
+          bgColor = '#86efac'; // green
+          textColor = '#166534';
+        } else if (visibility === 'implicit') {
+          displayText = '暗黙';
+          bgColor = '#7dd3fc'; // cyan
+          textColor = '#0c4a6e';
+        }
+        return (
+          <div
+            className={commonClasses}
+            style={{
+              ...commonStyle,
+              backgroundColor: bgColor,
+              color: textColor,
+              fontWeight: visibility ? 500 : 400,
+              textAlign: 'center'
+            }}
+            title={visibility === 'explicit' ? '明示的（緑色エッジ）' : visibility === 'implicit' ? '暗黙的（水色エッジ）' : '未設定'}
+          >
+            {displayText}
+          </div>
+        );
+      }
       default:
         return (
           <div className={commonClasses} style={commonStyle} onClick={() => startEditing(globalIndex, field)}>{value}</div>
@@ -1337,11 +1369,12 @@ const UnifiedSemanticEditor = ({
                    key === 'predicate' ? '述語' :
                    key === 'object' ? '目的語' :
                    key === 'objectPos' ? '目的語位置' :
+                   key === 'visibility' ? '顕在性' :
                    key === 'metacognition' ? 'メタ認知知識' :
                    key === 'metaGoal' ? 'メタ認知知識①' :
                    key === 'metaMeans' ? 'メタ認知知識②' :
                    key === 'metaReason' ? 'メタ認知知識③' :
-                   '顕在性'}
+                   key}
                   <ColumnResizer columnKey={key} columnWidths={columnWidths} onResize={handleColumnResize} />
                 </th>
               ))}
@@ -3207,6 +3240,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [isMetaCognitionActivityMode, setIsMetaCognitionActivityMode] = useState(false);
   const [isComparisonActivityMode, setIsComparisonActivityMode] = useState(false);
   const [comparisonActivityUser, setComparisonActivityUser] = useState<string | null>(null);
+  const [isPeerMetaKnowledgeDisplayMode, setIsPeerMetaKnowledgeDisplayMode] = useState(false);
   const [isComparisonUserModalOpen, setIsComparisonUserModalOpen] = useState(false);
   const [isComparisonUserLoading, setIsComparisonUserLoading] = useState(false);
   // 他者のメタ認知的推察活動用の状態
@@ -3248,8 +3282,28 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     } else {
       setComparisonActivityUser(null);
       setIsComparisonUserModalOpen(false);
+      setIsPeerMetaKnowledgeDisplayMode(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (comparisonActivityUser && !isComparisonActivityMode) {
+      setIsComparisonActivityMode(true);
+    }
+  }, [comparisonActivityUser, isComparisonActivityMode]);
+
+  useEffect(() => {
+    if (!isComparisonActivityMode && isPeerMetaKnowledgeDisplayMode) {
+      setIsPeerMetaKnowledgeDisplayMode(false);
+    }
+  }, [isComparisonActivityMode, isPeerMetaKnowledgeDisplayMode]);
+
+  const handlePeerMetaKnowledgeDisplayToggle = useCallback((checked: boolean) => {
+    if (!isComparisonActivityMode) {
+      return;
+    }
+    setIsPeerMetaKnowledgeDisplayMode(checked);
+  }, [isComparisonActivityMode]);
 
   const applyImportedEditorState = useCallback((payload: any) => {
     if (!payload || typeof payload !== 'object') {
@@ -3342,10 +3396,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               return row;
             }
             const { metaNotes, peerMetaNotes, ...rest } = row;
+            const normalizedMetaNotes = (metaNotes && typeof metaNotes === 'object') ? metaNotes : {};
+            const normalizedPeerMetaNotes = (peerMetaNotes && typeof peerMetaNotes === 'object')
+              ? peerMetaNotes
+              : normalizedMetaNotes;
             return {
               ...rest,
-              peerMetaNotes: metaNotes || peerMetaNotes || {},
-              metaNotes: {}
+              peerMetaNotes: normalizedPeerMetaNotes,
+              metaNotes: normalizedMetaNotes
             };
           });
         } else {
@@ -6805,7 +6863,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }));
   }, [getCurrentSlideStartLine]);
 
-  const persistMetaNoteForRow = useCallback((areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => {
+  const persistMetaNoteForRow = useCallback(async (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => {
     if (!rowContext || typeof areaIndex !== 'number' || areaIndex < 0) {
       return;
     }
@@ -6825,7 +6883,47 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     updatedRow.metaNotes = metaNotes;
     slideRows[rowIndex] = updatedRow;
     handleSemanticChange(slideIndex, slideRows);
-  }, [semanticData, handleSemanticChange]);
+
+    // 比較活動モードの場合、他者のデータとしてサーバーに保存
+    if (isComparisonActivityMode && comparisonActivityUser) {
+      try {
+        // 他者の最新データを取得
+        const peerState = await loadEditorStateApi(comparisonActivityUser);
+        if (peerState && peerState.semanticData) {
+          const peerSemanticData = { ...peerState.semanticData };
+          const peerSlideRows = Array.isArray(peerSemanticData[slideIndex]) 
+            ? [...peerSemanticData[slideIndex]] 
+            : [];
+          
+          if (peerSlideRows[rowIndex]) {
+            const peerUpdatedRow = { ...peerSlideRows[rowIndex] };
+            const peerMetaNotes = { ...(peerUpdatedRow.metaNotes || {}) };
+            const peerExisting = peerMetaNotes[areaIndex] || { goal: '', means: '', reason: '' };
+            peerMetaNotes[areaIndex] = {
+              ...peerExisting,
+              [field]: value
+            };
+            peerUpdatedRow.metaNotes = peerMetaNotes;
+            peerSlideRows[rowIndex] = peerUpdatedRow;
+            peerSemanticData[slideIndex] = peerSlideRows;
+
+            // 他者のデータとして保存
+            await saveEditorStateApi({
+              username: comparisonActivityUser,
+              markdown: peerState.markdown || '',
+              semanticData: peerSemanticData,
+              standaloneNodes: peerState.standaloneNodes || [],
+              networkNodePositions: peerState.networkNodePositions || {},
+              currentSlideIndex: peerState.currentSlideIndex || 0
+            });
+            console.log('[MelageEditor] Saved meta note to comparison user:', comparisonActivityUser);
+          }
+        }
+      } catch (error) {
+        console.error('[MelageEditor] Failed to save to comparison user:', error);
+      }
+    }
+  }, [semanticData, handleSemanticChange, isComparisonActivityMode, comparisonActivityUser]);
 
   const handleSlideAction = useCallback((action) => {
     const slideMarkdowns = markdown.split('---');
@@ -7198,11 +7296,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         onOpenComparisonUserSelector={openComparisonUserModal}
         comparisonActivityUser={comparisonActivityUser}
         isComparisonUserLoading={isComparisonUserLoading}
-        isPeerMetaCognitionMode={isPeerMetaCognitionMode}
-        onTogglePeerMetaCognitionMode={handlePeerMetaCognitionToggle}
-        onOpenPeerMetaCognitionModal={openPeerMetaCognitionModal}
-        peerMetaCognitionUser={peerMetaCognitionUser}
-        isPeerMetaCognitionLoading={isPeerMetaCognitionLoading}
+        
+        isPeerMetaKnowledgeDisplayMode={isPeerMetaKnowledgeDisplayMode}
+        onTogglePeerMetaKnowledgeDisplayMode={handlePeerMetaKnowledgeDisplayToggle}
       />
       
       <div className="flex flex-1 overflow-hidden">
