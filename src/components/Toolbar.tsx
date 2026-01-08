@@ -343,7 +343,7 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
   ];
 
   const fileButtons = [
-    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', disabled: !onSave || isSaving },
+    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', label: '保存', disabled: !onSave || isSaving },
     { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
     {
       icon: FileJson,

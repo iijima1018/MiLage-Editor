@@ -38,7 +38,7 @@ import Divider from './components/Divider';
 import NetworkVisualization from './components/NetworkVisualization';
 // StatusBar component is now imported from src/components/StatusBar
 import StatusBar from './components/StatusBar';
-import { loadLatestEditorState, saveEditorState } from './db/editorStorage';
+import { saveEditorStateApi, loadEditorStateApi } from './db/apiClient';
 import { parseMarkdown, htmlToMarkdown, calculateSlideStartLine, findTextPosition, updateRowTextContent, removeEmptyBlocksAdjacentToLists, wrapBareTextNodes } from './utils/markdown';
 import { exportEditorStateJson } from './utils/exportEditorState';
 
@@ -2869,7 +2869,11 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
 };
 
 // ==================== メインコンポーネント ====================
-function MelageEditor() {
+type MelageEditorProps = {
+  username?: string;
+};
+
+function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   // メタ認知知識パネル外クリックでハイライト解除
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -2928,31 +2932,6 @@ function MelageEditor() {
     };
     document.addEventListener('contextmenu', handleContextMenu);
     return () => document.removeEventListener('contextmenu', handleContextMenu);
-  }, []);
-  useEffect(() => {
-    let isMounted = true;
-    (async () => {
-      try {
-        const restored = await loadLatestEditorState();
-        if (!isMounted || !restored) return;
-        setMarkdown(restored.markdown || '');
-        setSemanticData(restored.semanticData || {});
-        setStandaloneNodes(normalizeStandaloneNodes(restored.standaloneNodes));
-        setNetworkNodePositions(restored.networkNodePositions || {});
-        setCurrentSlideIndex(Math.max(0, restored.currentSlideIndex || 0));
-        if (restored.updatedAt) {
-          const parsed = new Date(restored.updatedAt);
-          if (!Number.isNaN(parsed.getTime())) {
-            setLastSavedAt(parsed);
-          }
-        }
-      } catch (error) {
-        console.warn('[MelageEditor] Failed to load saved editor state', error);
-      }
-    })();
-    return () => {
-      isMounted = false;
-    };
   }, []);
   // メタ認知知識の複数ハイライト用
   const [highlightedMetaAreas, setHighlightedMetaAreas] = useState<number[]>([]);
@@ -3013,6 +2992,45 @@ function MelageEditor() {
   
   // slide-content上の選択範囲を保存（semantic rowのドラッグ時に使用）
   const savedSelectionRangeRef = useRef<{ startBlockIdx: number; endBlockIdx: number } | null>(null);
+
+  // ログイン時に保存されたエディター状態を復元
+  useEffect(() => {
+    let isMounted = true;
+    const loadSavedState = async () => {
+      if (!username) return;
+      try {
+        console.log('[MelageEditor] Loading saved state for user:', username);
+        const restored = await loadEditorStateApi(username);
+        if (!isMounted) return;
+        if (restored) {
+          console.log('[MelageEditor] Restored editor state:', {
+            markdownLength: restored.markdown?.length || 0,
+            semanticDataKeys: Object.keys(restored.semanticData || {}),
+            currentSlideIndex: restored.currentSlideIndex
+          });
+          setMarkdown(restored.markdown || '');
+          setSemanticData(restored.semanticData || {});
+          setStandaloneNodes(normalizeStandaloneNodes(restored.standaloneNodes));
+          setNetworkNodePositions(restored.networkNodePositions || {});
+          setCurrentSlideIndex(Math.max(0, restored.currentSlideIndex || 0));
+          if (restored.updatedAt) {
+            const parsed = new Date(restored.updatedAt);
+            if (!Number.isNaN(parsed.getTime())) {
+              setLastSavedAt(parsed);
+            }
+          }
+        } else {
+          console.log('[MelageEditor] No saved state found for user:', username);
+        }
+      } catch (error) {
+        console.warn('[MelageEditor] Failed to load saved editor state', error);
+      }
+    };
+    loadSavedState();
+    return () => {
+      isMounted = false;
+    };
+  }, [username]);
 
   // Initialize / keep slides in sync with markdown. Avoid clobbering while user edits the slide
   // directly because the editable div effect below checks document.activeElement.
@@ -4009,20 +4027,28 @@ function MelageEditor() {
     if (isSaving) return;
     setIsSaving(true);
     try {
-      await saveEditorState({
+      const result = await saveEditorStateApi({
+        username: username,
         markdown,
         semanticData,
         standaloneNodes,
         networkNodePositions,
         currentSlideIndex
       });
-      setLastSavedAt(new Date());
+      if (result.success) {
+        setLastSavedAt(new Date());
+        console.log('[MelageEditor] Saved editor state successfully');
+      } else {
+        console.error('[MelageEditor] Failed to save editor state:', result.error);
+        alert('保存に失敗しました: ' + (result.error || ''));
+      }
     } catch (error) {
       console.error('[MelageEditor] Failed to save editor state', error);
+      alert('保存に失敗しました');
     } finally {
       setIsSaving(false);
     }
-  }, [isSaving, markdown, semanticData, currentSlideIndex]);
+  }, [isSaving, username, markdown, semanticData, standaloneNodes, networkNodePositions, currentSlideIndex]);
 
   const applyImportedEditorState = useCallback((payload: any) => {
     if (!payload || typeof payload !== 'object') {
@@ -7401,6 +7427,17 @@ function MelageEditor() {
                       } catch (err) {
                         console.error('failed to apply slide edit', err);
                       }
+                      // Clean up orphaned selection markers when focus leaves the slide
+                      // to prevent stale markers from causing unwanted blue highlighting
+                      try {
+                        const el = slideEditableRef.current;
+                        if (el) {
+                          const markers = el.querySelectorAll('[data-melage-selection-marker]');
+                          markers.forEach(m => {
+                            try { if (m.parentNode) m.parentNode.removeChild(m); } catch (e) {}
+                          });
+                        }
+                      } catch (e) {}
                     }}
                     onKeyDown={(e: any) => {
                       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -7492,19 +7529,6 @@ function MelageEditor() {
                           }
                         }
                       }
-                    }}
-                    onBlur={() => {
-                      // Clean up orphaned selection markers when focus leaves the slide
-                      // to prevent stale markers from causing unwanted blue highlighting
-                      try {
-                        const el = slideEditableRef.current;
-                        if (el) {
-                          const markers = el.querySelectorAll('[data-melage-selection-marker]');
-                          markers.forEach(m => {
-                            try { if (m.parentNode) m.parentNode.removeChild(m); } catch (e) {}
-                          });
-                        }
-                      } catch (e) {}
                     }}
                     // 初期表示はスライドのプレーンテキスト（content）を innerText として入れる
                     ref={slideEditableRef}

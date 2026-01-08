@@ -1,0 +1,115 @@
+// APIサーバーのベースURL
+// 本番環境では環境変数から取得するか、同じホストを使用
+const getApiBaseUrl = (): string => {
+  // 現在のホストからAPIサーバーのURLを構築（ポート3001）
+  const protocol = window.location.protocol;
+  const hostname = window.location.hostname;
+  return `${protocol}//${hostname}:3001`;
+};
+
+const API_BASE_URL = getApiBaseUrl();
+
+// ========== ユーザー認証API ==========
+
+export const registerUserApi = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Register error:', error);
+    return { success: false, error: 'サーバーに接続できません' };
+  }
+};
+
+export const authenticateUserApi = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Login error:', error);
+    return { success: false, error: 'サーバーに接続できません' };
+  }
+};
+
+// ========== エディター状態API ==========
+
+export type EditorStatePayload = {
+  username: string;
+  markdown: string;
+  semanticData: Record<string, any>;
+  standaloneNodes?: string[];
+  networkNodePositions?: Record<string, { x: number; y: number }>;
+  currentSlideIndex: number;
+};
+
+export type PersistedEditorState = EditorStatePayload & {
+  updatedAt: string;
+};
+
+export const saveEditorStateApi = async (payload: EditorStatePayload): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/editor/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Save error:', error);
+    return { success: false, error: '保存に失敗しました' };
+  }
+};
+
+export const loadEditorStateApi = async (username: string): Promise<PersistedEditorState | null> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/editor/load/${encodeURIComponent(username)}`);
+    const data = await response.json();
+    if (data.success && data.data) {
+      return data.data;
+    }
+    return null;
+  } catch (error) {
+    console.error('[API] Load error:', error);
+    return null;
+  }
+};
+
+// ヘルスチェック（サーバーが起動しているか確認）
+export const checkServerHealth = async (): Promise<boolean> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/health`);
+    const data = await response.json();
+    return data.status === 'ok';
+  } catch (error) {
+    return false;
+  }
+};
+
+// ========== ユーザー一覧API ==========
+
+export type UserInfo = {
+  username: string;
+  createdAt: string;
+};
+
+export const getUsersApi = async (): Promise<{ success: boolean; users?: UserInfo[]; error?: string }> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/users`);
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Get users error:', error);
+    return { success: false, error: 'サーバーに接続できません' };
+  }
+};

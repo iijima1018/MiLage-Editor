@@ -1,0 +1,247 @@
+import initSqlJs, { Database } from 'sql.js';
+
+export type TripleRecord = {
+  tripleId: string;              // UUID
+  username: string;
+  slideIndex: number;
+  startLine: number;
+  endLine: number;
+  subject: string;
+  subjectPosition: number;
+  predicate: string;
+  object: string;
+  objectPosition: number;
+  metaCognition: string;
+  metaCognition1?: string;
+  metaCognition2?: string;
+  metaCognition3?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+const STORAGE_KEY = 'melage-editor/triple-db';
+const TRIPLE_TABLE = 'triple_records';
+let dbPromise: Promise<Database> | null = null;
+
+const hasWindow = typeof window !== 'undefined';
+
+const uint8ToBase64 = (bytes: Uint8Array) => {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+};
+
+const base64ToUint8 = (base64: string) => {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+};
+
+const persistDatabase = (db: Database) => {
+  if (!hasWindow) return;
+  try {
+    const data = db.export();
+    const encoded = uint8ToBase64(data);
+    window.localStorage.setItem(STORAGE_KEY, encoded);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to persist database', error);
+  }
+};
+
+const getDatabase = async (): Promise<Database | null> => {
+  if (!hasWindow) return null;
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      const SQL = await initSqlJs({
+        locateFile: (file) => `${import.meta.env.BASE_URL}${file}`
+      });
+      const stored = window.localStorage.getItem(STORAGE_KEY);
+      const db = stored ? new SQL.Database(base64ToUint8(stored)) : new SQL.Database();
+      db.run(`CREATE TABLE IF NOT EXISTS ${TRIPLE_TABLE} (
+        username TEXT NOT NULL,
+        triple_id TEXT NOT NULL,
+        slide_index INTEGER,
+        start_line INTEGER,
+        end_line INTEGER,
+        subject TEXT,
+        subject_position INTEGER,
+        predicate TEXT,
+        object TEXT,
+        object_position INTEGER,
+        meta_cognition TEXT,
+        meta_cognition_1 TEXT,
+        meta_cognition_2 TEXT,
+        meta_cognition_3 TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (username, triple_id)
+      );`);
+      return db;
+    })();
+  }
+  return dbPromise;
+};
+
+export const saveTripleRecord = async (record: TripleRecord) => {
+  const db = await getDatabase();
+  if (!db) return;
+
+  try {
+    db.run(
+      `INSERT OR REPLACE INTO ${TRIPLE_TABLE} 
+       (username, triple_id, slide_index, start_line, end_line, subject, subject_position, 
+        predicate, object, object_position, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at)
+       VALUES ($username, $tripleId, $slideIndex, $startLine, $endLine, $subject, $subjectPosition, 
+               $predicate, $object, $objectPosition, $metaCognition, $meta1, $meta2, $meta3, datetime('now'), datetime('now'));`,
+      {
+        $username: record.username,
+        $tripleId: record.tripleId,
+        $slideIndex: record.slideIndex,
+        $startLine: record.startLine,
+        $endLine: record.endLine,
+        $subject: record.subject,
+        $subjectPosition: record.subjectPosition,
+        $predicate: record.predicate,
+        $object: record.object,
+        $objectPosition: record.objectPosition,
+        $metaCognition: record.metaCognition,
+        $meta1: record.metaCognition1 ?? null,
+        $meta2: record.metaCognition2 ?? null,
+        $meta3: record.metaCognition3 ?? null
+      }
+    );
+    persistDatabase(db);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to save triple record', error);
+  }
+};
+
+export const loadTripleRecords = async (username: string): Promise<TripleRecord[]> => {
+  const db = await getDatabase();
+  if (!db) return [];
+
+  try {
+    const stmt = db.prepare(
+      `SELECT username, triple_id, slide_index, start_line, end_line, subject, subject_position, 
+              predicate, object, object_position, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, 
+              created_at, updated_at 
+       FROM ${TRIPLE_TABLE} 
+       WHERE username = $username
+       ORDER BY created_at DESC;`
+    );
+    stmt.bind({ $username: username });
+
+    const records: TripleRecord[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      records.push({
+        tripleId: String(row.triple_id),
+        username: String(row.username),
+        slideIndex: Number(row.slide_index) || 0,
+        startLine: Number(row.start_line) || 0,
+        endLine: Number(row.end_line) || 0,
+        subject: String(row.subject) || '',
+        subjectPosition: Number(row.subject_position) || 0,
+        predicate: String(row.predicate) || '',
+        object: String(row.object) || '',
+        objectPosition: Number(row.object_position) || 0,
+        metaCognition: String(row.meta_cognition) || '',
+        metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
+        metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
+        metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at)
+      });
+    }
+    stmt.free();
+    return records;
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to load triple records', error);
+    return [];
+  }
+};
+
+export const deleteTripleRecord = async (username: string, tripleId: string) => {
+  const db = await getDatabase();
+  if (!db) return;
+
+  try {
+    db.run(
+      `DELETE FROM ${TRIPLE_TABLE} WHERE username = $username AND triple_id = $tripleId;`,
+      {
+        $username: username,
+        $tripleId: tripleId
+      }
+    );
+    persistDatabase(db);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to delete triple record', error);
+  }
+};
+
+export const deleteAllTripleRecords = async (username: string) => {
+  const db = await getDatabase();
+  if (!db) return;
+
+  try {
+    db.run(
+      `DELETE FROM ${TRIPLE_TABLE} WHERE username = $username;`,
+      { $username: username }
+    );
+    persistDatabase(db);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to delete all triple records', error);
+  }
+};
+
+export const getTripleRecord = async (username: string, tripleId: string): Promise<TripleRecord | null> => {
+  const db = await getDatabase();
+  if (!db) return null;
+
+  try {
+    const stmt = db.prepare(
+      `SELECT username, triple_id, slide_index, start_line, end_line, subject, subject_position, 
+              predicate, object, object_position, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, 
+              created_at, updated_at 
+       FROM ${TRIPLE_TABLE} 
+       WHERE username = $username AND triple_id = $tripleId;`
+    );
+    stmt.bind({ $username: username, $tripleId: tripleId });
+
+    if (stmt.step()) {
+      const row = stmt.getAsObject();
+      stmt.free();
+      return {
+        tripleId: String(row.triple_id),
+        username: String(row.username),
+        slideIndex: Number(row.slide_index) || 0,
+        startLine: Number(row.start_line) || 0,
+        endLine: Number(row.end_line) || 0,
+        subject: String(row.subject) || '',
+        subjectPosition: Number(row.subject_position) || 0,
+        predicate: String(row.predicate) || '',
+        object: String(row.object) || '',
+        objectPosition: Number(row.object_position) || 0,
+        metaCognition: String(row.meta_cognition) || '',
+        metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
+        metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
+        metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at)
+      };
+    }
+    stmt.free();
+    return null;
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to get triple record', error);
+    return null;
+  }
+};
