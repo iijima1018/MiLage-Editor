@@ -1,6 +1,6 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Upload, Plus, Copy, Trash2, Palette, Play, Settings, Users, FileJson } from 'lucide-react';
+import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Upload, Plus, Copy, Trash2, Palette, Users, FileJson } from 'lucide-react';
 
 const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   <div className={`flex items-center space-x-1 ${className}`}>
@@ -304,7 +304,36 @@ const ListPicker = ({ onInsert }: any) => {
   );
 };
 
-const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction, onExportSlide, isMetaPanelVisible, onToggleMetaPanel, onInsertImage, onSave, isSaving, onOpenPeerComparison, onExportJson, onImportJson, isPeerComparisonMode, onTogglePeerComparisonMode, isMetaCognitionActivityMode, onToggleMetaCognitionActivityMode }: any) => {
+const Toolbar = ({
+  onInsert,
+  onInsertList,
+  onFormat,
+  currentSlide,
+  onSlideAction,
+  onExportSlide,
+  isMetaPanelVisible,
+  onToggleMetaPanel,
+  onInsertImage,
+  onSave,
+  isSaving,
+  onOpenPeerComparison,
+  onExportJson,
+  onImportJson,
+  isPeerComparisonMode,
+  onTogglePeerComparisonMode,
+  isMetaCognitionActivityMode,
+  onToggleMetaCognitionActivityMode,
+  isComparisonActivityMode,
+  onToggleComparisonActivityMode,
+  onOpenComparisonUserSelector,
+  comparisonActivityUser,
+  isComparisonUserLoading,
+  isPeerMetaCognitionMode,
+  onTogglePeerMetaCognitionMode,
+  onOpenPeerMetaCognitionModal,
+  peerMetaCognitionUser,
+  isPeerMetaCognitionLoading
+}: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
@@ -362,30 +391,59 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
     { icon: Upload, action: () => {}, tooltip: 'アップロード' },
   ];
 
+  const handleMetaCognitionActivityToggle = (newChecked: boolean) => {
+    if (typeof onToggleMetaCognitionActivityMode === 'function') {
+      onToggleMetaCognitionActivityMode(newChecked);
+    }
+    if (newChecked) {
+      if (typeof onOpenPeerComparison === 'function') {
+        onOpenPeerComparison();
+      }
+      return;
+    }
+    if (typeof onTogglePeerComparisonMode === 'function') {
+      onTogglePeerComparisonMode(false);
+    }
+  };
+
+  const handleComparisonActivityToggle = (checked: boolean) => {
+    if (typeof onToggleComparisonActivityMode === 'function') {
+      onToggleComparisonActivityMode(checked);
+    }
+    if (checked && typeof onOpenComparisonUserSelector === 'function') {
+      onOpenComparisonUserSelector();
+    }
+  };
+
   const metaCognitionActivityCheckbox = (
     <label className="flex items-center space-x-1 text-xs cursor-pointer">
       <input
         type="checkbox"
         checked={isMetaCognitionActivityMode || false}
-        onChange={(e) => {
-          const newChecked = e.target.checked;
-          // まずチェック状態を更新
-          if (typeof onToggleMetaCognitionActivityMode === 'function') {
-            onToggleMetaCognitionActivityMode(newChecked);
-          }
-          // メタ認知的推察活動をオンにしたらファイル選択ダイアログを開く
-          if (newChecked && typeof onOpenPeerComparison === 'function') {
-            onOpenPeerComparison();
-          }
-          // メタ認知的推察活動をオフにしたら他者比較もオフにする
-          if (!newChecked && typeof onTogglePeerComparisonMode === 'function') {
-            onTogglePeerComparisonMode(false);
-          }
-        }}
+        onChange={(e) => handleMetaCognitionActivityToggle(e.target.checked)}
         className="w-4 h-4 accent-blue-600"
       />
       <span className="whitespace-nowrap font-semibold">メタ認知的推察活動</span>
     </label>
+  );
+
+  const metaCognitionDatabaseButton = (
+    <button
+      type="button"
+      className={`ml-3 px-3 py-1 text-xs font-semibold rounded border transition focus:outline-none ${
+        isMetaCognitionActivityMode
+          ? 'border-blue-600 text-blue-600 bg-blue-50'
+          : 'border-gray-300 text-gray-700 hover:bg-gray-100'
+      }`}
+      onClick={() => {
+        if (!isMetaCognitionActivityMode) {
+          handleMetaCognitionActivityToggle(true);
+        }
+      }}
+      aria-pressed={isMetaCognitionActivityMode ? 'true' : 'false'}
+    >
+      メタ認知的推察活動（データベース）
+    </button>
   );
 
   const peerComparisonCheckbox = (
@@ -405,6 +463,107 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
     </label>
   );
 
+  const comparisonActivityControls = (
+    <div className="flex items-center space-x-1 ml-3 text-xs">
+      <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-700'}`}>
+        <input
+          type="radio"
+          name="comparison-activity-mode"
+          checked={isComparisonActivityMode || false}
+          onChange={(e) => handleComparisonActivityToggle(e.target.checked)}
+          className="w-4 h-4 accent-blue-600"
+        />
+        <span className="whitespace-nowrap font-semibold">比較活動</span>
+      </label>
+      <button
+        type="button"
+        onClick={() => {
+          if (!isComparisonActivityMode && typeof onToggleComparisonActivityMode === 'function') {
+            onToggleComparisonActivityMode(true);
+          }
+          if (typeof onOpenComparisonUserSelector === 'function') {
+            onOpenComparisonUserSelector();
+          }
+        }}
+        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100"
+      >
+        ユーザー選択
+      </button>
+      {comparisonActivityUser && (
+        <span className="text-[11px] text-gray-500 truncate max-w-[120px]" title={`比較中: ${comparisonActivityUser}`}>
+          比較中: {comparisonActivityUser}
+        </span>
+      )}
+      {isComparisonUserLoading && (
+        <span className="text-[11px] text-blue-600">読み込み中...</span>
+      )}
+      {isComparisonActivityMode && (
+        <button
+          type="button"
+          className="text-[11px] text-gray-500 underline decoration-dotted"
+          onClick={() => handleComparisonActivityToggle(false)}
+        >
+          解除
+        </button>
+      )}
+    </div>
+  );
+
+  const handlePeerMetaCognitionActivityToggle = (checked: boolean) => {
+    if (typeof onTogglePeerMetaCognitionMode === 'function') {
+      onTogglePeerMetaCognitionMode(checked);
+    }
+    if (checked && typeof onOpenPeerMetaCognitionModal === 'function') {
+      onOpenPeerMetaCognitionModal();
+    }
+  };
+
+  const peerMetaCognitionControls = (
+    <div className="flex items-center space-x-1 ml-3 text-xs border-l border-gray-200 pl-3">
+      <label className={`flex items-center space-x-1 ${isPeerMetaCognitionMode ? 'text-purple-700' : 'text-gray-700'}`}>
+        <input
+          type="radio"
+          name="peer-metacognition-mode"
+          checked={isPeerMetaCognitionMode || false}
+          onChange={(e) => handlePeerMetaCognitionActivityToggle(e.target.checked)}
+          className="w-4 h-4 accent-purple-600"
+        />
+        <span className="whitespace-nowrap font-semibold">他者のメタ認知的推察活動</span>
+      </label>
+      <button
+        type="button"
+        onClick={() => {
+          if (!isPeerMetaCognitionMode && typeof onTogglePeerMetaCognitionMode === 'function') {
+            onTogglePeerMetaCognitionMode(true);
+          }
+          if (typeof onOpenPeerMetaCognitionModal === 'function') {
+            onOpenPeerMetaCognitionModal();
+          }
+        }}
+        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100"
+      >
+        ユーザー選択
+      </button>
+      {peerMetaCognitionUser && (
+        <span className="text-[11px] text-purple-600 truncate max-w-[120px]" title={`表示中: ${peerMetaCognitionUser}`}>
+          表示中: {peerMetaCognitionUser}
+        </span>
+      )}
+      {isPeerMetaCognitionLoading && (
+        <span className="text-[11px] text-purple-600">読み込み中...</span>
+      )}
+      {isPeerMetaCognitionMode && (
+        <button
+          type="button"
+          className="text-[11px] text-gray-500 underline decoration-dotted"
+          onClick={() => handlePeerMetaCognitionActivityToggle(false)}
+        >
+          解除
+        </button>
+      )}
+    </div>
+  );
+
   const slideButtons = [
     { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
     { icon: Copy, action: () => onSlideAction('copy'), tooltip: 'スライドをコピー' },
@@ -416,7 +575,10 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
       <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
       <div className="flex items-center border-r border-gray-200 pr-3 pl-2">
         {metaCognitionActivityCheckbox}
+        {metaCognitionDatabaseButton}
         {peerComparisonCheckbox}
+        {comparisonActivityControls}
+        {peerMetaCognitionControls}
       </div>
       <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
@@ -464,12 +626,6 @@ const Toolbar = ({ onInsert, onInsertList, onFormat, currentSlide, onSlideAction
             }} />
           )}
         </div>
-        <button onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="プレゼンテーション開始">
-          <Play size={16} />
-        </button>
-        <button onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; document.dispatchEvent(new CustomEvent('melage-save-selection')); }} className={'p-2 hover:bg-gray-100 rounded tooltip'} title="設定">
-          <Settings size={16} />
-        </button>
       </div>
     </div>
   );

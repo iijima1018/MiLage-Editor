@@ -121,6 +121,76 @@ const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibil
   </div>
 );
 
+// 他者のネットワークをプレビュー表示するコンポーネント
+const PeerNetworkPreview = ({ peerSemanticData, peerNetworkNodePositions }: { 
+  peerSemanticData: Record<number, any[]>; 
+  peerNetworkNodePositions?: Record<string, { x: number; y: number }>;
+}) => {
+  // 他者のセマンティックデータからノードとエッジを抽出
+  const { nodes, edges } = (() => {
+    const nodeSet = new Set<string>();
+    const edgeList: Array<{ from: string; to: string; label: string }> = [];
+    
+    Object.values(peerSemanticData || {}).forEach((slideRows) => {
+      if (!Array.isArray(slideRows)) return;
+      slideRows.forEach((row: any) => {
+        if (!row) return;
+        const subject = (row.subject || '').trim();
+        const object = (row.object || '').trim();
+        const predicate = (row.predicate || row.relation || '').trim();
+        if (subject) nodeSet.add(subject);
+        if (object) nodeSet.add(object);
+        if (subject && object) {
+          edgeList.push({ from: subject, to: object, label: predicate || '関係' });
+        }
+      });
+    });
+    
+    return {
+      nodes: Array.from(nodeSet),
+      edges: edgeList
+    };
+  })();
+
+  if (nodes.length === 0) {
+    return (
+      <div className="text-sm text-gray-500 text-center py-4">
+        他者のネットワークデータがありません
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-purple-50 rounded p-3 max-h-64 overflow-auto">
+      <div className="mb-2">
+        <span className="text-xs text-purple-600 font-semibold">ノード ({nodes.length}件)</span>
+        <div className="flex flex-wrap gap-1 mt-1">
+          {nodes.map((node, idx) => (
+            <span key={idx} className="text-xs bg-purple-200 text-purple-800 px-2 py-0.5 rounded">
+              {node}
+            </span>
+          ))}
+        </div>
+      </div>
+      <div>
+        <span className="text-xs text-purple-600 font-semibold">エッジ ({edges.length}件)</span>
+        <div className="mt-1 space-y-1">
+          {edges.slice(0, 20).map((edge, idx) => (
+            <div key={idx} className="text-xs text-gray-700">
+              <span className="font-medium">{edge.from}</span>
+              <span className="mx-1 text-purple-500">→ {edge.label} →</span>
+              <span className="font-medium">{edge.to}</span>
+            </div>
+          ))}
+          {edges.length > 20 && (
+            <div className="text-xs text-gray-400">...他 {edges.length - 20} 件</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export default function NetworkVisualization({
   semanticData,
   currentSlideIndex,
@@ -143,7 +213,11 @@ export default function NetworkVisualization({
   clearSavedSelection,
   onNodePositionsChange,
   standaloneNodes,
-  onStandaloneNodesChange
+  onStandaloneNodesChange,
+  isPeerMetaCognitionMode,
+  peerSemanticData,
+  peerNetworkNodePositions,
+  peerMetaCognitionUser
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -2631,6 +2705,18 @@ export default function NetworkVisualization({
           />
         )}
       </div>
+      {/* 他者のメタ認知的推察活動モード時: 他者のネットワークを並列表示 */}
+      {isPeerMetaCognitionMode && peerSemanticData && (
+        <div className="border-t-2 border-purple-300 mt-2 pt-2">
+          <div className="text-sm text-purple-700 font-semibold mb-2 px-2">
+            🔗 {peerMetaCognitionUser || '他者'}さんのネットワーク
+          </div>
+          <PeerNetworkPreview 
+            peerSemanticData={peerSemanticData}
+            peerNetworkNodePositions={peerNetworkNodePositions}
+          />
+        </div>
+      )}
     </div>
   );
 }

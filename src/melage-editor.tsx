@@ -18,14 +18,12 @@ import {
   AlignRight,
   Palette,
   Settings,
-  Play,
   Save,
   Download,
   Upload,
   Search,
   ZoomIn,
-  ZoomOut,
-  Pause
+  ZoomOut
 } from 'lucide-react';
 
 // Use shared components from src/components/ to keep this file focused on
@@ -33,6 +31,7 @@ import {
 import Header from './components/Header';
 import LineNumberTextarea from './components/LineNumberTextarea';
 import Toolbar from './components/Toolbar';
+import ComparisonUserModal from './components/ComparisonUserModal';
 import SlidePreview from './components/SlidePreview';
 import Divider from './components/Divider';
 import NetworkVisualization from './components/NetworkVisualization';
@@ -372,7 +371,11 @@ const UnifiedSemanticEditor = ({
   standaloneNodes,
   onStandaloneNodesChange,
   isMetaCognitionActivityMode,
-  nodePositions // ノードの位置情報
+  nodePositions, // ノードの位置情報
+  isPeerMetaCognitionMode,
+  peerSemanticData,
+  peerNetworkNodePositions,
+  peerMetaCognitionUser
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -1525,6 +1528,10 @@ const UnifiedSemanticEditor = ({
           onNodePositionsChange={onNodePositionsChange}
           standaloneNodes={standaloneNodes}
           onStandaloneNodesChange={onStandaloneNodesChange}
+          isPeerMetaCognitionMode={isPeerMetaCognitionMode}
+          peerSemanticData={peerSemanticData}
+          peerNetworkNodePositions={peerNetworkNodePositions}
+          peerMetaCognitionUser={peerMetaCognitionUser}
           onNodeLabelChange={(oldLabel, newLabel) => {
             try {
               if (!oldLabel || oldLabel === newLabel) return;
@@ -1803,7 +1810,6 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-  const [isSimulating, setIsSimulating] = useState(true);
   const [nodePositions, setNodePositions] = useState({});
   const [nodeVelocities, setNodeVelocities] = useState({});
   const [isSidebarVisible, setIsSidebarVisible] = useState(true);
@@ -1999,22 +2005,27 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 
   // シミュレーションループ
   useEffect(() => {
-    if (isSimulating && filteredConcepts.length > 0) {
-      const animate = () => {
-        calculateForces();
-        animationFrameRef.current = requestAnimationFrame(animate);
-      };
-      animationFrameRef.current = requestAnimationFrame(animate);
-    } else if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
+    if (filteredConcepts.length === 0) {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
+      return;
     }
+
+    const animate = () => {
+      calculateForces();
+      animationFrameRef.current = requestAnimationFrame(animate);
+    };
+    animationFrameRef.current = requestAnimationFrame(animate);
 
     return () => {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
       }
     };
-  }, [isSimulating, filteredConcepts.length]);
+  }, [filteredConcepts.length]);
 
   // Canvas描画処理
   useEffect(() => {
@@ -2229,17 +2240,6 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
               <p className="text-gray-600">関係数: {filteredRelations.length} / {data.metadata.relationCount}</p>
             </div>
           )}
-
-          {/* シミュレーション制御 */}
-          <div className="mb-4">
-            <button
-              onClick={() => setIsSimulating(!isSimulating)}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded transition"
-            >
-              {isSimulating ? <Pause size={16} /> : <Play size={16} />}
-              {isSimulating ? 'シミュレーション停止' : 'シミュレーション開始'}
-            </button>
-          </div>
 
           {/* 選択された概念の詳細 */}
           {selectedConcept && (
@@ -3205,6 +3205,18 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [networkNodePositions, setNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const [isPeerComparisonMode, setIsPeerComparisonMode] = useState(false);
   const [isMetaCognitionActivityMode, setIsMetaCognitionActivityMode] = useState(false);
+  const [isComparisonActivityMode, setIsComparisonActivityMode] = useState(false);
+  const [comparisonActivityUser, setComparisonActivityUser] = useState<string | null>(null);
+  const [isComparisonUserModalOpen, setIsComparisonUserModalOpen] = useState(false);
+  const [isComparisonUserLoading, setIsComparisonUserLoading] = useState(false);
+  // 他者のメタ認知的推察活動用の状態
+  const [isPeerMetaCognitionMode, setIsPeerMetaCognitionMode] = useState(false);
+  const [peerMetaCognitionUser, setPeerMetaCognitionUser] = useState<string | null>(null);
+  const [isPeerMetaCognitionModalOpen, setIsPeerMetaCognitionModalOpen] = useState(false);
+  const [isPeerMetaCognitionLoading, setIsPeerMetaCognitionLoading] = useState(false);
+  const [peerSlides, setPeerSlides] = useState<any[]>([]);
+  const [peerSemanticData, setPeerSemanticData] = useState<Record<number, any[]>>({});
+  const [peerNetworkNodePositions, setPeerNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const jsonImportInputRef = useRef<HTMLInputElement | null>(null);
   const peerComparisonInputRef = useRef<HTMLInputElement | null>(null);
   const DIVIDER_HEIGHT = 8;
@@ -3216,6 +3228,210 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
   const handleToggleSemanticTable = useCallback(() => {
     setIsSemanticTableVisible(prev => !prev);
+  }, []);
+
+  const openComparisonUserModal = useCallback(() => {
+    setIsComparisonUserModalOpen(true);
+  }, []);
+
+  const closeComparisonUserModal = useCallback(() => {
+    setIsComparisonUserModalOpen(false);
+    if (!comparisonActivityUser) {
+      setIsComparisonActivityMode(false);
+    }
+  }, [comparisonActivityUser]);
+
+  const handleComparisonActivityToggle = useCallback((checked: boolean) => {
+    setIsComparisonActivityMode(checked);
+    if (checked) {
+      setIsComparisonUserModalOpen(true);
+    } else {
+      setComparisonActivityUser(null);
+      setIsComparisonUserModalOpen(false);
+    }
+  }, []);
+
+  const applyImportedEditorState = useCallback((payload: any) => {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('Invalid editor state payload');
+    }
+
+    const importedMarkdown = typeof payload.markdown === 'string' ? payload.markdown : '';
+    const importedSlides = Array.isArray(payload.slides) ? payload.slides : [];
+    const resolvedMarkdown = importedMarkdown && importedMarkdown.length > 0
+      ? importedMarkdown
+      : slidesToMarkdown(importedSlides);
+
+    let parsedSlides: any[] = [];
+    try {
+      parsedSlides = parseMarkdown(resolvedMarkdown || '');
+    } catch (e) {
+      parsedSlides = [];
+    }
+
+    const normalizedSemantic = normalizeSemanticData(payload.semanticData);
+    const normalizedStandaloneNodes = normalizeStandaloneNodes(payload.standaloneNodes);
+    const normalizedNodePositions = payload.networkNodePositions && typeof payload.networkNodePositions === 'object'
+      ? payload.networkNodePositions
+      : {};
+
+    if (editingDebounceRef.current) {
+      clearTimeout(editingDebounceRef.current);
+      editingDebounceRef.current = null;
+    }
+
+    const editable = slideEditableRef.current;
+    if (editable) {
+      try {
+        if (document.activeElement === editable) {
+          editable.blur();
+        }
+        const markers = editable.querySelectorAll('[data-melage-selection-marker]');
+        markers.forEach((marker) => {
+          if (marker.parentNode) {
+            marker.parentNode.removeChild(marker);
+          }
+        });
+        const savedBlocks = editable.querySelectorAll('[data-saved-selection]');
+        savedBlocks.forEach((block) => {
+          block.removeAttribute('data-saved-selection');
+          if ((block as HTMLElement).getAttribute('data-semantic-highlight') === 'true') {
+            (block as HTMLElement).style.setProperty('background-color', '#fef08a', 'important');
+          } else {
+            (block as HTMLElement).style.removeProperty('background-color');
+          }
+        });
+      } catch (error) {
+        console.warn('[MelageEditor] Failed to reset editable state before importing JSON', error);
+      }
+    }
+    savedSelectionRangeRef.current = null;
+    try { delete (document as any).__melage_lastRange; } catch (e) {}
+    try { delete (document as any).__melage_saved_markerId; } catch (e) {}
+
+    setSlides(parsedSlides);
+    setMarkdown(resolvedMarkdown);
+    setSemanticData(normalizedSemantic);
+    setStandaloneNodes(normalizedStandaloneNodes);
+    setCurrentSlideIndex(clampSlideIndex(payload.currentSlideIndex, parsedSlides.length));
+    setNetworkNodePositions(normalizedNodePositions);
+
+    setSelectedSemanticRow(null);
+    setSelectedSemanticRows([]);
+    setHighlightedSemanticRows([]);
+    setSemanticHighlightedLines([]);
+    setHighlightedMetaAreas([]);
+    setSlideContentContextMenu(null);
+    setMetaCognitionContextMenu(null);
+    setMetaCognitionLinkArea(null);
+    setSelectedRange(null);
+  }, [setSlides, setMarkdown, setSemanticData, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
+
+  const handlePeerDatasetImport = useCallback((payload: any) => {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('無効なデータです');
+    }
+
+    let processedPayload = payload;
+    if (payload.semanticData && typeof payload.semanticData === 'object') {
+      const processedSemanticData: Record<string, any[]> = {};
+      Object.entries(payload.semanticData).forEach(([slideIdx, rows]) => {
+        if (Array.isArray(rows)) {
+          processedSemanticData[slideIdx] = rows.map((row: any) => {
+            if (!row || typeof row !== 'object') {
+              return row;
+            }
+            const { metaNotes, peerMetaNotes, ...rest } = row;
+            return {
+              ...rest,
+              peerMetaNotes: metaNotes || peerMetaNotes || {},
+              metaNotes: {}
+            };
+          });
+        } else {
+          processedSemanticData[slideIdx] = rows as any[];
+        }
+      });
+      processedPayload = { ...payload, semanticData: processedSemanticData };
+    }
+
+    applyImportedEditorState(processedPayload);
+  }, [applyImportedEditorState]);
+
+  const handleComparisonUserSelect = useCallback(async (targetUsername: string) => {
+    setIsComparisonUserLoading(true);
+    try {
+      const peerState = await loadEditorStateApi(targetUsername);
+      if (!peerState) {
+        throw new Error('ユーザーデータが見つかりません');
+      }
+
+      handlePeerDatasetImport({
+        markdown: peerState.markdown || '',
+        semanticData: peerState.semanticData || {},
+        standaloneNodes: peerState.standaloneNodes || [],
+        networkNodePositions: peerState.networkNodePositions || {},
+        currentSlideIndex: typeof peerState.currentSlideIndex === 'number' ? peerState.currentSlideIndex : 0
+      });
+
+      setComparisonActivityUser(targetUsername);
+      setIsComparisonActivityMode(true);
+      setIsComparisonUserModalOpen(false);
+    } catch (error: any) {
+      console.error('[MelageEditor] Failed to load comparison user', error);
+      throw new Error(error?.message || 'ユーザーの読み込みに失敗しました');
+    } finally {
+      setIsComparisonUserLoading(false);
+    }
+  }, [handlePeerDatasetImport]);
+
+  // 他者のメタ認知的推察活動モード用のハンドラ
+  const openPeerMetaCognitionModal = useCallback(() => {
+    setIsPeerMetaCognitionModalOpen(true);
+  }, []);
+
+  const closePeerMetaCognitionModal = useCallback(() => {
+    setIsPeerMetaCognitionModalOpen(false);
+    if (!peerMetaCognitionUser) {
+      setIsPeerMetaCognitionMode(false);
+    }
+  }, [peerMetaCognitionUser]);
+
+  const handlePeerMetaCognitionToggle = useCallback((checked: boolean) => {
+    setIsPeerMetaCognitionMode(checked);
+    if (checked) {
+      setIsPeerMetaCognitionModalOpen(true);
+    } else {
+      setPeerMetaCognitionUser(null);
+      setPeerSlides([]);
+      setPeerSemanticData({});
+      setPeerNetworkNodePositions({});
+    }
+  }, []);
+
+  const handlePeerMetaCognitionUserSelect = useCallback(async (targetUsername: string) => {
+    setIsPeerMetaCognitionLoading(true);
+    try {
+      const peerState = await loadEditorStateApi(targetUsername);
+      if (!peerState) {
+        throw new Error('ユーザーデータが見つかりません');
+      }
+
+      // 他者のデータを別の状態として保存（自分のデータは変更しない）
+      const peerMarkdown = peerState.markdown || '';
+      const parsedPeerSlides = parseMarkdown(peerMarkdown);
+      setPeerSlides(parsedPeerSlides);
+      setPeerSemanticData(peerState.semanticData || {});
+      setPeerNetworkNodePositions(peerState.networkNodePositions || {});
+      setPeerMetaCognitionUser(targetUsername);
+      setIsPeerMetaCognitionMode(true);
+      setIsPeerMetaCognitionModalOpen(false);
+    } catch (error: any) {
+      console.error('[MelageEditor] Failed to load peer metacognition user', error);
+      throw new Error(error?.message || 'ユーザーの読み込みに失敗しました');
+    } finally {
+      setIsPeerMetaCognitionLoading(false);
+    }
   }, []);
  
 
@@ -3811,10 +4027,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     };
   }, [slideEditableRef.current, slides, currentSlideIndex]);
 
-  // メタ認知パネルで領域をクリックしたときに、該当するセマンティクス行を選択する
+  // メタ認知パネル領域クリック時に該当行を選択・ハイライトする
   const handleMetaAreaClick = useCallback((areaIndex0: number) => {
-    setMetaCognitionLinkArea(null);
-    // -1 が渡された場合はハイライトと関連選択をすべて解除
     if (areaIndex0 === -1) {
       setHighlightedMetaAreas([]);
       setSelectedSemanticRows([]);
@@ -3823,46 +4037,43 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       setMetaCognitionContextMenu(null);
       return;
     }
-    
-    // areaIndex0 は 0-based。データ中の metacognition は 1-based の数字で保存されているはず。
-    // 全スライドを走査して、該当領域を持つ行のグローバルインデックスを全て集める
+
     const matches: number[] = [];
-    let global = 0;
+    let globalIndex = 0;
     for (let s = 0; s < slides.length; s++) {
       const slideData = semanticData[s] || [];
       for (let r = 0; r < slideData.length; r++) {
         const row = slideData[r];
-        const areas = String(row.metacognition || '').split(',').map((v: any) => parseInt(v)).filter((n: any) => !isNaN(n));
+        const areas = String(row.metacognition || '')
+          .split(',')
+          .map((value) => parseInt(value, 10))
+          .filter((n) => !isNaN(n));
         if (areas.includes(areaIndex0 + 1)) {
-          matches.push(global);
+          matches.push(globalIndex);
         }
-        global++;
+        globalIndex++;
       }
     }
 
     if (matches.length > 0) {
-      // 見つかった行を全て選択状態にする
       setSelectedSemanticRows(matches);
       setSelectedSemanticRow(matches[0]);
       setHighlightedMetaAreas([areaIndex0]);
     } else {
-      // 見つからなければ選択解除して領域だけハイライト
       setSelectedSemanticRows([]);
       setSelectedSemanticRow(null);
       setHighlightedMetaAreas([areaIndex0]);
     }
-  }, [slides, semanticData, setSelectedSemanticRows, setSelectedSemanticRow, setSemanticHighlightedLines, setMetaCognitionContextMenu, setMetaCognitionLinkArea]);
+  }, [slides, semanticData, setSelectedSemanticRows, setSelectedSemanticRow, setSemanticHighlightedLines, setMetaCognitionContextMenu]);
 
   // マークダウンのハイライト行に合わせてスライドプレビュー内の対応要素をハイライトする
   useEffect(() => {
     try {
-      // combined highlighted lines for current slide: highlightedLines (relative) + semanticHighlightedLines filtered to current slide
       const el = slideEditableRef.current;
       if (!el) return;
 
-      // clear previous highlights
-      (prevHighlightedNodesRef.current || []).forEach(n => {
-        try { n.style.backgroundColor = ''; } catch (e) {}
+      (prevHighlightedNodesRef.current || []).forEach((n) => {
+        try { n.style.removeProperty('background-color'); } catch (e) {}
       });
       prevHighlightedNodesRef.current = [];
 
@@ -3871,49 +4082,31 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const lines = slideContent.split('\n');
       if (lines.length === 0) return;
 
-      const slideStart = calculateSlideStartLine(currentSlideIndex, markdown); // 0-based global start line
-
-      // start with relative highlightedLines (already relative to current slide)
-      const relativeSet = new Set<number>((highlightedLines || []).map((n: number) => Number(n)).filter((n: any) => !isNaN(n)));
-
-      // DON'T add semanticHighlightedLines here - they are handled by a separate useEffect
-      // that applies stronger highlighting with data-semantic-highlight attribute
-      // (semanticHighlightedLines || []).forEach((absIdx: number) => {
-      //   const idx = Number(absIdx);
-      //   if (isNaN(idx)) return;
-      //   // convert to relative index within current slide
-      //   if (idx >= slideStart && idx < slideStart + lines.length) {
-      //     relativeSet.add(idx - slideStart);
-      //   }
-      // });
+      const relativeSet = new Set<number>((highlightedLines || [])
+        .map((n: number) => Number(n))
+        .filter((n) => !isNaN(n)));
 
       if (relativeSet.size === 0) return;
 
-      // helper: normalize markdown line -> plain snippet (remove leading markers like '# ', '- ', list numbers, bold/italic)
       const normalize = (s: string) => {
         if (!s) return '';
         let t = String(s).trim();
-        // remove heading markers and block markers
         t = t.replace(/^\s*#{1,6}\s*/, '');
         t = t.replace(/^\s*>\s*/, '');
         t = t.replace(/^\s*[-*+]\s*/, '');
         t = t.replace(/^\s*\d+\.\s*/, '');
-        // remove emphasis markers
         t = t.replace(/\*\*(.+?)\*\*/g, '$1');
         t = t.replace(/\*(.+?)\*/g, '$1');
         t = t.replace(/`(.+?)`/g, '$1');
-        // collapse whitespace
         t = t.replace(/\s+/g, ' ').trim();
         return t;
       };
 
-      // For each relative index, find a node in editable that contains that line text and highlight its block ancestor
       relativeSet.forEach((relIdx) => {
-        const rawLine = (lines[relIdx] || '');
+        const rawLine = lines[relIdx] || '';
         const text = normalize(rawLine);
         if (!text) return;
 
-        // search for a text node containing a snippet of the normalized line (first 20 chars)
         const snippet = text.substring(0, 20);
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null as any);
         let node: Node | null = walker.nextNode();
@@ -3923,15 +4116,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           if (nv && (nv.includes(snippet) || snippet.includes(nv))) {
             const parentEl = (node.parentElement || node.parentNode) as HTMLElement | null;
             if (parentEl) {
-              // find a block-level ancestor to highlight
-                  // prefer specific block elements only; avoid highlighting a generic div (slide root)
-                  const block = (parentEl.closest && parentEl.closest('li,h1,h2,h3,p')) as HTMLElement || null;
-                  if (block && slideEditableRef.current && slideEditableRef.current.contains(block)) {
-                    try {
-                      block.style.setProperty('background-color', '#fef08a', 'important'); // 濃い黄色に統一
-                      prevHighlightedNodesRef.current.push(block);
-                    } catch (e) {}
-                  }
+              const block = (parentEl.closest && parentEl.closest('li,h1,h2,h3,p')) as HTMLElement | null;
+              if (block && slideEditableRef.current && slideEditableRef.current.contains(block)) {
+                try {
+                  block.style.setProperty('background-color', '#fef08a', 'important');
+                  prevHighlightedNodesRef.current.push(block);
+                } catch (e) {}
+              }
               break;
             }
           }
@@ -3941,10 +4132,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     } catch (err) {
       // ignore
     }
-    // cleanup on unmount: clear highlights
     return () => {
       try {
-        (prevHighlightedNodesRef.current || []).forEach(n => { try { n.style.backgroundColor = ''; } catch (e) {} });
+        (prevHighlightedNodesRef.current || []).forEach(n => { try { n.style.removeProperty('background-color'); } catch (e) {} });
         prevHighlightedNodesRef.current = [];
       } catch (e) {}
     };
@@ -4050,84 +4240,6 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
   }, [isSaving, username, markdown, semanticData, standaloneNodes, networkNodePositions, currentSlideIndex]);
 
-  const applyImportedEditorState = useCallback((payload: any) => {
-    if (!payload || typeof payload !== 'object') {
-      throw new Error('Invalid editor state payload');
-    }
-
-    const importedMarkdown = typeof payload.markdown === 'string' ? payload.markdown : '';
-    const importedSlides = Array.isArray(payload.slides) ? payload.slides : [];
-    const resolvedMarkdown = importedMarkdown && importedMarkdown.length > 0
-      ? importedMarkdown
-      : slidesToMarkdown(importedSlides);
-
-    let parsedSlides: any[] = [];
-    try {
-      parsedSlides = parseMarkdown(resolvedMarkdown || '');
-    } catch (e) {
-      parsedSlides = [];
-    }
-
-    const normalizedSemantic = normalizeSemanticData(payload.semanticData);
-    const normalizedStandaloneNodes = normalizeStandaloneNodes(payload.standaloneNodes);
-    const normalizedNodePositions = payload.networkNodePositions && typeof payload.networkNodePositions === 'object'
-      ? payload.networkNodePositions
-      : {};
-
-    // Reset any pending slide-edit sync so imported data is not overwritten.
-    if (editingDebounceRef.current) {
-      clearTimeout(editingDebounceRef.current);
-      editingDebounceRef.current = null;
-    }
-
-    // Release focus & clear saved selections/markers so the slide preview can refresh.
-    const editable = slideEditableRef.current;
-    if (editable) {
-      try {
-        if (document.activeElement === editable) {
-          editable.blur();
-        }
-        const markers = editable.querySelectorAll('[data-melage-selection-marker]');
-        markers.forEach((marker) => {
-          if (marker.parentNode) {
-            marker.parentNode.removeChild(marker);
-          }
-        });
-        const savedBlocks = editable.querySelectorAll('[data-saved-selection]');
-        savedBlocks.forEach((block) => {
-          block.removeAttribute('data-saved-selection');
-          if ((block as HTMLElement).getAttribute('data-semantic-highlight') === 'true') {
-            (block as HTMLElement).style.setProperty('background-color', '#fef08a', 'important');
-          } else {
-            (block as HTMLElement).style.removeProperty('background-color');
-          }
-        });
-      } catch (error) {
-        console.warn('[MelageEditor] Failed to reset editable state before importing JSON', error);
-      }
-    }
-    savedSelectionRangeRef.current = null;
-    try { delete (document as any).__melage_lastRange; } catch (e) {}
-    try { delete (document as any).__melage_saved_markerId; } catch (e) {}
-
-    setSlides(parsedSlides);
-    setMarkdown(resolvedMarkdown);
-    setSemanticData(normalizedSemantic);
-    setStandaloneNodes(normalizedStandaloneNodes);
-    setCurrentSlideIndex(clampSlideIndex(payload.currentSlideIndex, parsedSlides.length));
-    setNetworkNodePositions(normalizedNodePositions);
-
-    setSelectedSemanticRow(null);
-    setSelectedSemanticRows([]);
-    setHighlightedSemanticRows([]);
-    setSemanticHighlightedLines([]);
-    setHighlightedMetaAreas([]);
-    setSlideContentContextMenu(null);
-    setMetaCognitionContextMenu(null);
-    setMetaCognitionLinkArea(null);
-    setSelectedRange(null);
-  }, [setSlides, setMarkdown, setSemanticData, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
-
   const handleExportEditorStateJson = useCallback(() => {
     exportEditorStateJson({
       editorVersion: 'v1',
@@ -4208,29 +4320,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           throw new Error('Missing editor state payload');
         }
         
-        // メタ認知的推察活動モードでは、元のmetaNotesをpeerMetaNotesとして保持
-        // 新規入力はmetaNotesに保存される（2層構造）
-        if (payload.semanticData && typeof payload.semanticData === 'object') {
-          const processedSemanticData: Record<string, any[]> = {};
-          for (const [slideIdx, rows] of Object.entries(payload.semanticData)) {
-            if (Array.isArray(rows)) {
-              processedSemanticData[slideIdx] = rows.map((row: any) => {
-                // 元のmetaNotesをpeerMetaNotesとして保存し、metaNotesは空にする
-                const { metaNotes, peerMetaNotes, ...rest } = row;
-                return {
-                  ...rest,
-                  peerMetaNotes: metaNotes || peerMetaNotes || {},  // 他者のデータを保持
-                  metaNotes: {}  // 自分の入力用に空にする
-                };
-              });
-            } else {
-              processedSemanticData[slideIdx] = rows as any[];
-            }
-          }
-          payload.semanticData = processedSemanticData;
-        }
-        
-        applyImportedEditorState(payload);
+        handlePeerDatasetImport(payload);
         // 「他者比較をする」はユーザーが手動でオンにするまでオフのまま
       } catch (error) {
         console.error('[MelageEditor] Failed to import peer comparison JSON', error);
@@ -7103,6 +7193,16 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         onTogglePeerComparisonMode={setIsPeerComparisonMode}
         isMetaCognitionActivityMode={isMetaCognitionActivityMode}
         onToggleMetaCognitionActivityMode={setIsMetaCognitionActivityMode}
+        isComparisonActivityMode={isComparisonActivityMode}
+        onToggleComparisonActivityMode={handleComparisonActivityToggle}
+        onOpenComparisonUserSelector={openComparisonUserModal}
+        comparisonActivityUser={comparisonActivityUser}
+        isComparisonUserLoading={isComparisonUserLoading}
+        isPeerMetaCognitionMode={isPeerMetaCognitionMode}
+        onTogglePeerMetaCognitionMode={handlePeerMetaCognitionToggle}
+        onOpenPeerMetaCognitionModal={openPeerMetaCognitionModal}
+        peerMetaCognitionUser={peerMetaCognitionUser}
+        isPeerMetaCognitionLoading={isPeerMetaCognitionLoading}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -7122,6 +7222,22 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               onSlideMouseOver={handleSlideMouseOver}
               onSlideMouseOut={handleSlideMouseOut}
             />
+            {/* 他者のメタ認知的推察活動モード時は他者のスライドも表示 */}
+            {isPeerMetaCognitionMode && peerSlides.length > 0 && (
+              <div className="mt-4 border-t border-purple-300 pt-4">
+                <div className="text-sm text-purple-700 font-semibold mb-2">
+                  📋 {peerMetaCognitionUser}さんのスライド
+                </div>
+                <SlidePreview 
+                  currentSlideIndex={currentSlideIndex}
+                  slides={peerSlides}
+                  onPrevSlide={() => {}}
+                  onNextSlide={() => {}}
+                  onSlideMouseOver={() => {}}
+                  onSlideMouseOut={() => {}}
+                />
+              </div>
+            )}
             <div className="flex flex-col justify-start items-center gap-2 pt-2 h-full">
                 {/* スライド外ルーラー */}
                 <div
@@ -7660,6 +7776,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 standaloneNodes={standaloneNodes}
                 onStandaloneNodesChange={handleStandaloneNodesChange}
                 isMetaCognitionActivityMode={isMetaCognitionActivityMode}
+                isPeerMetaCognitionMode={isPeerMetaCognitionMode}
+                peerSemanticData={peerSemanticData}
+                peerNetworkNodePositions={peerNetworkNodePositions}
+                peerMetaCognitionUser={peerMetaCognitionUser}
               />
             </div>
           </div>
@@ -7696,6 +7816,22 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           onAttachExisting={attachToExistingSemantic}
           selectedRange={selectedRange}
           hasSelectedSemantic={selectedSemanticRow !== null}
+        />
+      )}
+
+      {isComparisonUserModalOpen && (
+        <ComparisonUserModal
+          onClose={closeComparisonUserModal}
+          onSelectUser={handleComparisonUserSelect}
+          initialSelectedUser={comparisonActivityUser}
+        />
+      )}
+
+      {isPeerMetaCognitionModalOpen && (
+        <ComparisonUserModal
+          onClose={closePeerMetaCognitionModal}
+          onSelectUser={handlePeerMetaCognitionUserSelect}
+          initialSelectedUser={peerMetaCognitionUser}
         />
       )}
       
