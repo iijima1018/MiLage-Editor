@@ -41,8 +41,11 @@ const NodeContextMenu = ({ x, y, onClose, onDelete, onStartEdge }: { x: number; 
       <div className="border-t border-gray-200 my-1" />
     )}
     <button
-      onClick={onDelete}
-      className="w-full text-left px-4 py-2 hover:bg-red-50 text-sm text-red-600 flex items-center gap-2"
+      onClick={typeof onDelete === 'function' ? onDelete : undefined}
+      disabled={typeof onDelete !== 'function'}
+      className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${
+        typeof onDelete === 'function' ? 'hover:bg-red-50 text-red-600' : 'text-gray-400 cursor-not-allowed opacity-70'
+      }`}
     >
       <span className="inline-block h-3 w-3 rounded-full bg-red-500" aria-hidden />
       主語/目的語の削除
@@ -106,8 +109,11 @@ const EdgeContextMenu = ({ x, y, showVisibilityOptions, onClose, onSelectVisibil
     </button>
     <div className="border-t border-gray-200 my-1" />
     <button
-      onClick={onDelete}
-      className="w-full text-left px-4 py-2 hover:bg-red-50 text-sm text-red-600 flex items-center gap-2"
+      onClick={typeof onDelete === 'function' ? onDelete : undefined}
+      disabled={typeof onDelete !== 'function'}
+      className={`w-full text-left px-4 py-2 text-sm flex items-center gap-2 ${
+        typeof onDelete === 'function' ? 'hover:bg-red-50 text-sm text-red-600' : 'text-gray-400 cursor-not-allowed opacity-70'
+      }`}
     >
       <Trash2 size={14} />
       述語の削除
@@ -217,7 +223,8 @@ export default function NetworkVisualization({
   isPeerMetaCognitionMode,
   peerSemanticData,
   peerNetworkNodePositions,
-  peerMetaCognitionUser
+  peerMetaCognitionUser,
+  isComparisonActivityMode
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -1161,6 +1168,10 @@ export default function NetworkVisualization({
           
           try {
             // ノードが優先：ノードがクリックされた場合は、ノードラベルを編集
+            // 比較モード中は編集操作を受け付けない
+            if (isComparisonActivityMode) {
+              return;
+            }
             if (params.nodes && params.nodes.length > 0) {
               const nodeId = params.nodes[0];
               const nodesDS = nodesDSRef.current;
@@ -1198,6 +1209,8 @@ export default function NetworkVisualization({
                 const label = (edge && edge.label) ? edge.label : '';
                 const left = params.pointer && params.pointer.DOM ? (params.pointer.DOM.x || 0) : 0;
                 const top = params.pointer && params.pointer.DOM ? (params.pointer.DOM.y || 0) : 0;
+                // 編集不可モードのときはラベル編集を開始しない
+                if (isComparisonActivityMode) return;
                 setEditingEdgeIdRef.current(edgeId);
                 setEditingEdgeValueRef.current(label);
                 setEditingEdgeStyleRef.current({ left: left - 60, top: top - 12 });
@@ -1778,6 +1791,11 @@ export default function NetworkVisualization({
 
   const commitNodeEdit = useCallback(() => {
     if (!editingNodeId) return;
+    if (isComparisonActivityMode) {
+      setEditingNodeId(null);
+      setEditingNodeValue('');
+      return;
+    }
     const newLabel = (editingNodeValue || '').trim();
     const oldId = editingNodeId;
     try {
@@ -1803,6 +1821,11 @@ export default function NetworkVisualization({
 
   const commitEdgeEdit = useCallback(() => {
     if (editingEdgeId == null) return;
+    if (isComparisonActivityMode) {
+      setEditingEdgeId(null);
+      setEditingEdgeValue('');
+      return;
+    }
     const newLabel = (editingEdgeValue || '').trim();
     const thisEdgeId = editingEdgeId;
     try {
@@ -1829,6 +1852,7 @@ export default function NetworkVisualization({
   }, []);
 
   const addNewNode = useCallback(() => {
+    if (isComparisonActivityMode) return;
     const nodeLabel = prompt('新しいノードのラベルを入力してください:');
     if (!nodeLabel || nodeLabel.trim() === '') return;
     
@@ -2015,6 +2039,12 @@ export default function NetworkVisualization({
   }, []);
 
   const completeAddEdge = useCallback((fromNodeId: string, toNodeId: string) => {
+    if (isComparisonActivityMode) {
+      setIsAddingEdge(false);
+      setAddEdgeFromNode(null);
+      setAddEdgeToNode(null);
+      return;
+    }
     const predicate = prompt('述語を入力してください:');
     if (!predicate || predicate.trim() === '') {
       setIsAddingEdge(false);
@@ -2075,6 +2105,10 @@ export default function NetworkVisualization({
   }, []);
 
   const handleDeleteNode = useCallback(() => {
+    if (isComparisonActivityMode) {
+      setNodeContextMenu(null);
+      return;
+    }
     if (!nodeContextMenu) return;
     const nodeId = nodeContextMenu.nodeId;
     const nodesDS = nodesDSRef.current;
@@ -2183,6 +2217,10 @@ export default function NetworkVisualization({
   }, [onSemanticChange, setMetaCognitionLinkArea, setMetaCognitionContextMenu, setHighlightedMetaAreas]);
 
   const handleEdgeVisibilitySelection = useCallback((mode: 'explicit' | 'implicit') => {
+    if (isComparisonActivityMode) {
+      setEdgeContextMenu(null);
+      return;
+    }
     if (!edgeContextMenu) {
       setEdgeContextMenu(null);
       return;
@@ -2244,6 +2282,10 @@ export default function NetworkVisualization({
   }, [edgeContextMenu, semanticData, onSemanticChange, clearSlideContentSelectionState, setMetaCognitionContextMenu, setHighlightedMetaAreas, setMetaCognitionLinkArea]);
 
   const handleDeleteEdge = useCallback(() => {
+    if (isComparisonActivityMode) {
+      setEdgeContextMenu(null);
+      return;
+    }
     if (!edgeContextMenu) return;
     const { edgeId } = edgeContextMenu;
     if (edgeId == null) {
@@ -2651,6 +2693,7 @@ export default function NetworkVisualization({
             <div className="text-gray-600">ネットワークを読み込み中...</div>
           </div>
         )}
+        {!isComparisonActivityMode && (
         <div className="absolute top-2 left-2 z-10 flex gap-2">
           <button
             onClick={addNewNode}
@@ -2671,6 +2714,7 @@ export default function NetworkVisualization({
             {isAddingEdge ? '追加モード解除' : '述語追加'}
           </button>
         </div>
+        )}
         <div className="absolute top-2 right-2 z-10 flex flex-col gap-2 items-end">
           <button
             onClick={reorganizeLayout}
@@ -2688,9 +2732,9 @@ export default function NetworkVisualization({
           <EdgeContextMenu
             x={edgeContextMenu.x}
             y={edgeContextMenu.y}
-            showVisibilityOptions={Boolean(edgeContextMenu.hasAssociation || (edgeContextMenu.lineRanges && edgeContextMenu.lineRanges.length > 0))}
-            onSelectVisibility={handleEdgeVisibilitySelection}
-            onDelete={handleDeleteEdge}
+            showVisibilityOptions={Boolean(edgeContextMenu.hasAssociation || (edgeContextMenu.lineRanges && edgeContextMenu.lineRanges.length > 0)) && !isComparisonActivityMode}
+            onSelectVisibility={isComparisonActivityMode ? undefined : handleEdgeVisibilitySelection}
+            onDelete={isComparisonActivityMode ? undefined : handleDeleteEdge}
             onClose={handleEdgeContextMenuClose}
             onMetaCognition={handleEdgeOpenMetaCognition}
           />
@@ -2700,8 +2744,8 @@ export default function NetworkVisualization({
             x={nodeContextMenu.x}
             y={nodeContextMenu.y}
             onClose={() => setNodeContextMenu(null)}
-            onDelete={handleDeleteNode}
-            onStartEdge={() => beginAddEdgeFromNode(nodeContextMenu.nodeId)}
+            onDelete={isComparisonActivityMode ? undefined : handleDeleteNode}
+            onStartEdge={isComparisonActivityMode ? undefined : () => beginAddEdgeFromNode(nodeContextMenu.nodeId)}
           />
         )}
       </div>
