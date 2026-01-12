@@ -434,7 +434,7 @@ const Toolbar = ({
     <div className="flex items-center space-x-1 ml-3 text-xs">
       <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-700'}`}>
         <input
-          type="radio"
+          type="checkbox"
           name="comparison-activity-mode"
           checked={isComparisonActivityMode || false}
           onChange={(e) => handleComparisonActivityToggle(e.target.checked)}
@@ -486,7 +486,7 @@ const Toolbar = ({
     <div className="flex items-center space-x-1 ml-3 text-xs">
       <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-400 opacity-60'}`}>
         <input
-          type="radio"
+          type="checkbox"
           name="peer-metaknowledge-display"
           checked={Boolean(isPeerMetaKnowledgeDisplayMode && isComparisonActivityMode)}
           onChange={(e) => handlePeerMetaKnowledgeDisplayToggle(e.target.checked)}

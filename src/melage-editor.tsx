@@ -2650,7 +2650,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, isMetaCognitionActivityMode, activeRowContext }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, isMetaCognitionActivityMode?: boolean, activeRowContext?: { slideIndex: number; rowIndex: number } | null }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, peerRowContextNotes, showPeerNotes, isMetaCognitionActivityMode, activeRowContext }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerRowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, showPeerNotes?: boolean, isMetaCognitionActivityMode?: boolean, activeRowContext?: { slideIndex: number; rowIndex: number } | null }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
@@ -2945,6 +2945,14 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     return notesForArea ? { ...empty, ...notesForArea } : empty;
   };
 
+  const getPeerAreaNotes = (idx: number) => {
+    const empty = { goal: '', means: '', reason: '' };
+    const notesForArea = peerRowContextNotes && peerRowContextNotes[idx] ? peerRowContextNotes[idx] : null;
+    return notesForArea ? { ...empty, ...notesForArea } : empty;
+  };
+
+  const shouldShowPeerNotes = Boolean(showPeerNotes && peerRowContextNotes);
+
   const handleNoteChange = (idx: number, field: 'goal' | 'means' | 'reason', value: string) => {
     const targetRowContext = menuRequest?.rowContext || activeRowContext;
     if (typeof onPersistAreaNote === 'function' && targetRowContext) {
@@ -3071,10 +3079,11 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
       <div className="px-4 py-3 space-y-3">
         {(() => {
           const notes = getAreaNotes(areaMenu.index);
+          const peerNotes = shouldShowPeerNotes ? getPeerAreaNotes(areaMenu.index) : { goal: '', means: '', reason: '' };
           return (
             <>
               {/* Goal field with inline form */}
-              <div className="space-y-1">
+              <div className={`space-y-1 ${shouldShowPeerNotes ? 'md:space-y-0 md:grid md:grid-cols-2 md:gap-3' : ''}`}>
                 <div className="text-xs font-semibold text-gray-600 flex items-center gap-1 flex-wrap">
                   <span className="text-blue-600 text-sm font-bold">①</span>
                   <span>テキストに書かれていなくても</span>
@@ -3087,36 +3096,73 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                   />
                   <span>を読み取れるようにする</span>
                 </div>
+                {shouldShowPeerNotes && (
+                  <div className="text-xs text-purple-800 bg-purple-50 border border-purple-100 rounded-md px-2 py-2">
+                    <div className="flex items-center gap-1 font-semibold">
+                      <span>他者の記録</span>
+                      <span className="text-[10px] text-purple-500 font-normal">閲覧のみ</span>
+                    </div>
+                    <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[28px]">
+                      {peerNotes.goal && peerNotes.goal.trim() ? peerNotes.goal : '未入力'}
+                    </div>
+                  </div>
+                )}
               </div>
               
               {/* Means field */}
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
-                  <span className="text-blue-600 text-sm font-bold">②</span>
-                  <span>目的を達成するための考え方 (手段)</span>
+              <div className={`space-y-1 ${shouldShowPeerNotes ? 'md:space-y-0 md:grid md:grid-cols-2 md:gap-3' : ''}`}>
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                    <span className="text-blue-600 text-sm font-bold">②</span>
+                    <span>目的を達成するための考え方 (手段)</span>
+                  </div>
+                  <textarea
+                    value={notes.means}
+                    onChange={(e) => handleNoteChange(areaMenu.index, 'means', e.target.value)}
+                    placeholder="例：代案の比較や条件の整理"
+                    className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    rows={3}
+                  />
                 </div>
-                <textarea
-                  value={notes.means}
-                  onChange={(e) => handleNoteChange(areaMenu.index, 'means', e.target.value)}
-                  placeholder="例：代案の比較や条件の整理"
-                  className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
-                  rows={3}
-                />
+                {shouldShowPeerNotes && (
+                  <div className="text-xs text-purple-800 bg-purple-50 border border-purple-100 rounded-md px-2 py-2">
+                    <div className="flex items-center gap-1 font-semibold">
+                      <span>他者の手段</span>
+                      <span className="text-[10px] text-purple-500 font-normal">閲覧のみ</span>
+                    </div>
+                    <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[48px]">
+                      {peerNotes.means && peerNotes.means.trim() ? peerNotes.means : '未入力'}
+                    </div>
+                  </div>
+                )}
               </div>
               
               {/* Reason field */}
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
-                  <span className="text-blue-600 text-sm font-bold">③</span>
-                  <span>②が有効な理由</span>
+              <div className={`space-y-1 ${shouldShowPeerNotes ? 'md:space-y-0 md:grid md:grid-cols-2 md:gap-3' : ''}`}>
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                    <span className="text-blue-600 text-sm font-bold">③</span>
+                    <span>②が有効な理由</span>
+                  </div>
+                  <textarea
+                    value={notes.reason}
+                    onChange={(e) => handleNoteChange(areaMenu.index, 'reason', e.target.value)}
+                    placeholder="例：意思決定を追体験できるため"
+                    className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    rows={2}
+                  />
                 </div>
-                <textarea
-                  value={notes.reason}
-                  onChange={(e) => handleNoteChange(areaMenu.index, 'reason', e.target.value)}
-                  placeholder="例：意思決定を追体験できるため"
-                  className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
-                  rows={2}
-                />
+                {shouldShowPeerNotes && (
+                  <div className="text-xs text-purple-800 bg-purple-50 border border-purple-100 rounded-md px-2 py-2">
+                    <div className="flex items-center gap-1 font-semibold">
+                      <span>他者の理由</span>
+                      <span className="text-[10px] text-purple-500 font-normal">閲覧のみ</span>
+                    </div>
+                    <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[40px]">
+                      {peerNotes.reason && peerNotes.reason.trim() ? peerNotes.reason : '未入力'}
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           );
@@ -3639,6 +3685,24 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     metaInferenceNoteByTriple,
     metaCognitionContextMenu
   ]);
+
+  const activeRowPeerMetaNotes = useMemo(() => {
+    if (!isViewingPeerMetaKnowledge) {
+      return undefined;
+    }
+    if (!activeRowContext) {
+      return undefined;
+    }
+    const slideRows = semanticData[activeRowContext.slideIndex];
+    if (!Array.isArray(slideRows)) {
+      return undefined;
+    }
+    const targetRow = slideRows[activeRowContext.rowIndex];
+    if (!targetRow || !targetRow.peerMetaNotes) {
+      return undefined;
+    }
+    return targetRow.peerMetaNotes as Record<number, { goal: string; means: string; reason: string }>;
+  }, [isViewingPeerMetaKnowledge, activeRowContext, semanticData]);
   const jsonImportInputRef = useRef<HTMLInputElement | null>(null);
   const peerComparisonInputRef = useRef<HTMLInputElement | null>(null);
   const DIVIDER_HEIGHT = 8;
@@ -8629,6 +8693,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                     setMetaCognitionNotes={setMetaCognitionNotes}
                     onPersistAreaNote={persistMetaNoteForRow}
                     rowContextNotes={activeRowMetaNotes}
+                    peerRowContextNotes={activeRowPeerMetaNotes}
+                    showPeerNotes={isViewingPeerMetaKnowledge}
                     isMetaCognitionActivityMode={isMetaCognitionActivityMode}
                     activeRowContext={activeRowContext}
                   />
