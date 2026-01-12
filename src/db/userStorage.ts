@@ -6,51 +6,10 @@ export type User = {
   createdAt: string;
 };
 
-const STORAGE_KEY = 'melage-editor/user-db';
 const USER_TABLE = 'users';
 let dbPromise: Promise<Database> | null = null;
 
 const hasWindow = typeof window !== 'undefined';
-
-const uint8ToBase64 = (bytes: Uint8Array) => {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-};
-
-const base64ToUint8 = (base64: string) => {
-  const binaryString = atob(base64);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return bytes;
-};
-
-const persistDatabase = (db: Database) => {
-  if (!hasWindow) {
-    console.log('[userStorage] persistDatabase: no window');
-    return;
-  }
-  try {
-    const data = db.export();
-    console.log('[userStorage] persistDatabase: exporting', data.length, 'bytes');
-    const encoded = uint8ToBase64(data);
-    console.log('[userStorage] persistDatabase: encoded length', encoded.length);
-    window.localStorage.setItem(STORAGE_KEY, encoded);
-    console.log('[userStorage] persistDatabase: saved to localStorage');
-    // 確認
-    const check = window.localStorage.getItem(STORAGE_KEY);
-    console.log('[userStorage] persistDatabase: verification', check ? 'OK' : 'FAILED');
-  } catch (error) {
-    console.warn('[userStorage] Failed to persist database', error);
-  }
-};
 
 const getDatabase = async (): Promise<Database | null> => {
   if (!hasWindow) return null;
@@ -59,10 +18,7 @@ const getDatabase = async (): Promise<Database | null> => {
       const SQL = await initSqlJs({
         locateFile: (file) => `${import.meta.env.BASE_URL}${file}`
       });
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      console.log('[userStorage] getDatabase: stored data exists?', stored !== null, stored ? stored.length : 0);
-      const db = stored ? new SQL.Database(base64ToUint8(stored)) : new SQL.Database();
-      console.log('[userStorage] getDatabase: database created from', stored ? 'localStorage' : 'scratch');
+      const db = new SQL.Database();
       db.run(`CREATE TABLE IF NOT EXISTS ${USER_TABLE} (
         username TEXT PRIMARY KEY,
         password_hash TEXT NOT NULL,
@@ -120,7 +76,6 @@ export const registerUser = async (username: string, password: string): Promise<
         $passwordHash: passwordHash
       }
     );
-    persistDatabase(db);
     return { success: true };
   } catch (error) {
     console.warn('[userStorage] Failed to register user', error);

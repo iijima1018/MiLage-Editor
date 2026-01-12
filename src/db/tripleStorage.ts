@@ -24,9 +24,9 @@ export type PeerTripleRecord = {
   ownUsername: string;
   peerUsername: string;
   tripleId: string; // UUID
-  slideIndex: number;
-  startLine: number;
-  endLine: number;
+  slideIndex?: number;
+  startLine?: number;
+  endLine?: number;
   subject: string;
   subjectPosition: number;
   predicate: string;
@@ -39,9 +39,9 @@ export type PeerTripleRecord = {
   metaCognition3?: string;
   createdAt?: string;
   updatedAt?: string;
+  isInference?: boolean;
 };
 
-const STORAGE_KEY = 'melage-editor/triple-db';
 const TRIPLE_TABLE = 'triple_records';
 const PEER_TRIPLE_TABLE = 'peer_triple_records';
 let dbPromise: Promise<Database> | null = null;
@@ -52,47 +52,39 @@ const normalizeVisibility = (value: unknown): 'explicit' | 'implicit' | '' => {
 
 const hasWindow = typeof window !== 'undefined';
 
-const uint8ToBase64 = (bytes: Uint8Array) => {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-};
-
-const base64ToUint8 = (base64: string) => {
-  const binaryString = atob(base64);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return bytes;
-};
-
-const persistDatabase = (db: Database) => {
-  if (!hasWindow) return;
-  try {
-    const data = db.export();
-    const encoded = uint8ToBase64(data);
-    window.localStorage.setItem(STORAGE_KEY, encoded);
-  } catch (error) {
-    console.warn('[tripleStorage] Failed to persist database', error);
-  }
-};
-
 const ensureVisibilityColumn = (db: Database) => {
   try {
     const result = db.exec(`PRAGMA table_info(${TRIPLE_TABLE});`);
     const hasColumn = result.some((table) => Array.isArray(table.values) && table.values.some((row) => row[1] === 'visibility'));
     if (!hasColumn) {
       db.run(`ALTER TABLE ${TRIPLE_TABLE} ADD COLUMN visibility TEXT;`);
-      persistDatabase(db);
     }
   } catch (error) {
     console.warn('[tripleStorage] Failed to ensure visibility column', error);
+  }
+};
+
+const ensurePeerInferenceFlagColumn = (db: Database) => {
+  try {
+    const result = db.exec(`PRAGMA table_info(${PEER_TRIPLE_TABLE});`);
+    const hasColumn = result.some((table) => Array.isArray(table.values) && table.values.some((row) => row[1] === 'is_inference'));
+    if (!hasColumn) {
+      db.run(`ALTER TABLE ${PEER_TRIPLE_TABLE} ADD COLUMN is_inference INTEGER DEFAULT 0;`);
+    }
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to ensure peer inference flag column', error);
+  }
+};
+
+const ensurePeerMetaCognitionColumn = (db: Database) => {
+  try {
+    const result = db.exec(`PRAGMA table_info(${PEER_TRIPLE_TABLE});`);
+    const hasColumn = result.some((table) => Array.isArray(table.values) && table.values.some((row) => row[1] === 'meta_cognition'));
+    if (!hasColumn) {
+      db.run(`ALTER TABLE ${PEER_TRIPLE_TABLE} ADD COLUMN meta_cognition TEXT;`);
+    }
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to ensure peer meta_cognition column', error);
   }
 };
 
@@ -103,8 +95,7 @@ const getDatabase = async (): Promise<Database | null> => {
       const SQL = await initSqlJs({
         locateFile: (file) => `${import.meta.env.BASE_URL}${file}`
       });
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      const db = stored ? new SQL.Database(base64ToUint8(stored)) : new SQL.Database();
+      const db = new SQL.Database();
       db.run(`CREATE TABLE IF NOT EXISTS ${TRIPLE_TABLE} (
         username TEXT NOT NULL,
         triple_id TEXT NOT NULL,
@@ -139,6 +130,7 @@ const getDatabase = async (): Promise<Database | null> => {
         object TEXT,
         object_position INTEGER,
         visibility TEXT,
+        meta_cognition TEXT,
         meta_cognition_1 TEXT,
         meta_cognition_2 TEXT,
         meta_cognition_3 TEXT,
@@ -147,6 +139,8 @@ const getDatabase = async (): Promise<Database | null> => {
         PRIMARY KEY (own_username, peer_username, triple_id)
       );`);
       ensureVisibilityColumn(db);
+      ensurePeerInferenceFlagColumn(db);
+      ensurePeerMetaCognitionColumn(db);
       return db;
     })();
   }
@@ -157,29 +151,106 @@ export const savePeerTripleRecord = async (record: PeerTripleRecord) => {
   const db = await getDatabase();
   if (!db) return;
   try {
-    db.run(
-      `INSERT OR REPLACE INTO ${PEER_TRIPLE_TABLE}
-       (own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at)
-       VALUES ($own, $peer, $tripleId, $slideIndex, $startLine, $endLine, $subject, $subjectPosition, $predicate, $object, $objectPosition, $visibility, $meta1, $meta2, $meta3, datetime('now'), datetime('now'));`,
-      {
-        $own: record.ownUsername,
-        $peer: record.peerUsername,
-        $tripleId: record.tripleId,
-        $slideIndex: record.slideIndex,
-        $startLine: record.startLine,
-        $endLine: record.endLine,
-        $subject: record.subject,
-        $subjectPosition: record.subjectPosition,
-        $predicate: record.predicate,
-        $object: record.object,
-        $objectPosition: record.objectPosition,
-        $visibility: record.visibility ?? null,
-        $meta1: record.metaCognition1 ?? null,
-        $meta2: record.metaCognition2 ?? null,
-        $meta3: record.metaCognition3 ?? null
+    // 既存のレコードを取得して、undefinedの値は既存の値を保持する
+    let existingRecord: any = null;
+    try {
+      const stmt = db.prepare(
+        `SELECT slide_index, start_line, end_line, visibility, created_at, meta_cognition FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`
+      );
+      stmt.bind({ $own: record.ownUsername, $peer: record.peerUsername, $tripleId: record.tripleId });
+      if (stmt.step()) {
+        existingRecord = stmt.getAsObject();
       }
-    );
-    persistDatabase(db);
+      stmt.free();
+    } catch (e) {
+      // 既存レコードの取得に失敗しても続行
+    }
+
+    // 渡された値がundefinedの場合は既存の値を使用、既存もなければnull
+    const resolvedSlideIndex = record.slideIndex !== undefined
+      ? record.slideIndex
+      : (existingRecord?.slide_index ?? null);
+    const resolvedStartLine = record.startLine !== undefined
+      ? record.startLine
+      : (existingRecord?.start_line ?? null);
+    const resolvedEndLine = record.endLine !== undefined
+      ? record.endLine
+      : (existingRecord?.end_line ?? null);
+    const resolvedVisibility = record.visibility !== undefined
+      ? record.visibility
+      : (existingRecord?.visibility ?? null);
+    const resolvedMetaCognition = record.metaCognition !== undefined
+      ? record.metaCognition
+      : (existingRecord?.meta_cognition ?? null);
+    const resolvedCreatedAt = existingRecord?.created_at ?? null;
+
+    if (resolvedCreatedAt) {
+      // 既存レコードがある場合はUPDATE
+      db.run(
+        `UPDATE ${PEER_TRIPLE_TABLE} SET
+          slide_index = $slideIndex,
+          start_line = $startLine,
+          end_line = $endLine,
+          subject = $subject,
+          subject_position = $subjectPosition,
+          predicate = $predicate,
+          object = $object,
+          object_position = $objectPosition,
+          visibility = $visibility,
+          meta_cognition = $meta,
+          meta_cognition_1 = $meta1,
+          meta_cognition_2 = $meta2,
+          meta_cognition_3 = $meta3,
+          is_inference = $isInference,
+          updated_at = datetime('now')
+        WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`,
+        {
+          $own: record.ownUsername,
+          $peer: record.peerUsername,
+          $tripleId: record.tripleId,
+          $slideIndex: resolvedSlideIndex,
+          $startLine: resolvedStartLine,
+          $endLine: resolvedEndLine,
+          $subject: record.subject,
+          $subjectPosition: record.subjectPosition,
+          $predicate: record.predicate,
+          $object: record.object,
+          $objectPosition: record.objectPosition,
+          $visibility: resolvedVisibility,
+          $meta: resolvedMetaCognition ?? null,
+          $meta1: record.metaCognition1 ?? null,
+          $meta2: record.metaCognition2 ?? null,
+          $meta3: record.metaCognition3 ?? null,
+          $isInference: record.isInference === false ? 0 : 1
+        }
+      );
+    } else {
+      // 新規レコードの場合はINSERT
+      db.run(
+        `INSERT INTO ${PEER_TRIPLE_TABLE}
+         (own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, is_inference, created_at, updated_at)
+         VALUES ($own, $peer, $tripleId, $slideIndex, $startLine, $endLine, $subject, $subjectPosition, $predicate, $object, $objectPosition, $visibility, $meta, $meta1, $meta2, $meta3, $isInference, datetime('now'), datetime('now'));`,
+        {
+          $own: record.ownUsername,
+          $peer: record.peerUsername,
+          $tripleId: record.tripleId,
+          $slideIndex: resolvedSlideIndex,
+          $startLine: resolvedStartLine,
+          $endLine: resolvedEndLine,
+          $subject: record.subject,
+          $subjectPosition: record.subjectPosition,
+          $predicate: record.predicate,
+          $object: record.object,
+          $objectPosition: record.objectPosition,
+          $visibility: resolvedVisibility,
+          $meta: resolvedMetaCognition ?? null,
+          $meta1: record.metaCognition1 ?? null,
+          $meta2: record.metaCognition2 ?? null,
+          $meta3: record.metaCognition3 ?? null,
+          $isInference: record.isInference === false ? 0 : 1
+        }
+      );
+    }
   } catch (error) {
     console.warn('[tripleStorage] Failed to save peer triple record', error);
   }
@@ -189,12 +260,13 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
   const db = await getDatabase();
   if (!db) return [];
   try {
-    let query = `SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own`;
+    let query = `SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, is_inference, created_at, updated_at FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own`;
     const params: any = { $own: ownUsername };
     if (peerUsername) {
       query += ` AND peer_username = $peer`;
       params.$peer = peerUsername;
     }
+    query += ` AND is_inference = 1`;
     query += ` ORDER BY created_at DESC;`;
     const stmt = db.prepare(query);
     stmt.bind(params);
@@ -214,9 +286,11 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
         object: String(row.object) || '',
         objectPosition: Number(row.object_position) || 0,
         visibility: normalizeVisibility(row.visibility),
+        metaCognition: row.meta_cognition ? String(row.meta_cognition) : undefined,
         metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
         metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
         metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
+        isInference: row.is_inference ? Boolean(row.is_inference) : false,
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at)
       });
@@ -237,7 +311,6 @@ export const deletePeerTripleRecord = async (ownUsername: string, peerUsername: 
       `DELETE FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`,
       { $own: ownUsername, $peer: peerUsername, $tripleId: tripleId }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[tripleStorage] Failed to delete peer triple record', error);
   }
@@ -251,7 +324,6 @@ export const deleteAllPeerTripleRecordsForPair = async (ownUsername: string, pee
       `DELETE FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer;`,
       { $own: ownUsername, $peer: peerUsername }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[tripleStorage] Failed to delete peer triple records for pair', error);
   }
@@ -286,7 +358,6 @@ export const saveTripleRecord = async (record: TripleRecord) => {
         $meta3: record.metaCognition3 ?? null
       }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[tripleStorage] Failed to save triple record', error);
   }
@@ -350,7 +421,6 @@ export const deleteTripleRecord = async (username: string, tripleId: string) => 
         $tripleId: tripleId
       }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[tripleStorage] Failed to delete triple record', error);
   }
@@ -365,7 +435,6 @@ export const deleteAllTripleRecords = async (username: string) => {
       `DELETE FROM ${TRIPLE_TABLE} WHERE username = $username;`,
       { $username: username }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[tripleStorage] Failed to delete all triple records', error);
   }

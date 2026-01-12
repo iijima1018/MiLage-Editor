@@ -224,7 +224,12 @@ export default function NetworkVisualization({
   peerSemanticData,
   peerNetworkNodePositions,
   peerMetaCognitionUser,
-  isComparisonActivityMode
+  isComparisonActivityMode,
+  isMetaCognitionActivityMode,
+  metaInferenceAttributesByTriple,
+  metaInferenceMetaByTriple,
+  onPersistMetaInferenceVisibility,
+  onPersistMetaInferenceMetacognition
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -258,6 +263,7 @@ export default function NetworkVisualization({
     lineRanges?: Array<{ start: number; end: number }>;
     hasAssociation: boolean;
     metacognitionAreaIndex?: number;
+    tripleId?: string | null;
   } | null>(null);
   const [nodeContextMenu, setNodeContextMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null);
   const semanticNodeColorOverrides = useRef<Record<string, 'default' | 'orange'>>({});
@@ -288,14 +294,77 @@ export default function NetworkVisualization({
   const slideContentContextMenuRef = useRef<any>(null);
   const metaCognitionContextMenuRef = useRef<any>(null);
   const metaCognitionLinkAreaRef = useRef<number | null>(null);
-  const edgeMetaInfoRef = useRef<Record<string, { label: string; areas: number[] }>>({});
-  const edgeMetaBadgePositionsRef = useRef<Record<string, { x: number; y: number; radius: number; areas: number[]; edgeId: any }>>({});
+  const edgeMetaInfoRef = useRef<Record<string, { label: string; areas: number[]; slideIndex?: number; rowIndex?: number; tripleId?: string | null }>>({});
+  const edgeMetaBadgePositionsRef = useRef<Record<string, { x: number; y: number; radius: number; areas: number[]; edgeId: any; rowContext?: { slideIndex: number; rowIndex: number } | null; tripleId?: string | null }>>({});
   const [hoveredBadgeId, setHoveredBadgeId] = useState<string | null>(null);
   const hoveredBadgeIdRef = useRef<string | null>(null);
   const orphanNodesRef = useRef<Set<string>>(new Set(Array.isArray(standaloneNodes) ? standaloneNodes : []));
   const standaloneNodesSnapshotRef = useRef<string[]>(Array.isArray(standaloneNodes) ? [...standaloneNodes] : []);
   const semanticDataRef = useRef(semanticData);
   const rebuildNetworkDataRef = useRef<() => void>(() => {});
+  const getRowTripleId = useCallback((row: any, slideIndex: number, rowIndex: number) => {
+    if (!row) {
+      return `${slideIndex}-${rowIndex}`;
+    }
+    return String(row.tripleId ?? row.triple_id ?? row.id ?? `${slideIndex}-${rowIndex}`);
+  }, []);
+  const canPersistInferenceVisibility = Boolean(
+    isComparisonActivityMode &&
+    isMetaCognitionActivityMode &&
+    typeof onPersistMetaInferenceVisibility === 'function'
+  );
+  const shouldApplyInferenceVisibility = Boolean(
+    isComparisonActivityMode &&
+    isMetaCognitionActivityMode &&
+    metaInferenceAttributesByTriple instanceof Map
+  );
+  const shouldUseMetaInferenceMeta = Boolean(
+    isComparisonActivityMode &&
+    isMetaCognitionActivityMode &&
+    metaInferenceMetaByTriple instanceof Map
+  );
+  const canPersistMetaAssociation = Boolean(
+    isComparisonActivityMode &&
+    isMetaCognitionActivityMode &&
+    typeof onPersistMetaInferenceMetacognition === 'function'
+  );
+  const metaInferenceAttributesRef = useRef(metaInferenceAttributesByTriple);
+  useEffect(() => {
+    metaInferenceAttributesRef.current = metaInferenceAttributesByTriple;
+  }, [metaInferenceAttributesByTriple]);
+  const metaInferenceMetaRef = useRef(metaInferenceMetaByTriple);
+  useEffect(() => {
+    metaInferenceMetaRef.current = metaInferenceMetaByTriple;
+  }, [metaInferenceMetaByTriple]);
+  const shouldApplyInferenceVisibilityRef = useRef(shouldApplyInferenceVisibility);
+  useEffect(() => {
+    shouldApplyInferenceVisibilityRef.current = shouldApplyInferenceVisibility;
+  }, [shouldApplyInferenceVisibility]);
+  const shouldUseMetaInferenceMetaRef = useRef(shouldUseMetaInferenceMeta);
+  useEffect(() => {
+    shouldUseMetaInferenceMetaRef.current = shouldUseMetaInferenceMeta;
+  }, [shouldUseMetaInferenceMeta]);
+  const getInferenceRangesForTriple = useCallback((tripleId: string | null | undefined) => {
+    if (!tripleId) {
+      return [] as Array<{ start: number; end: number }>;
+    }
+    const map = metaInferenceAttributesRef.current;
+    if (!map || typeof map.get !== 'function') {
+      return [];
+    }
+    const attrs = map.get(tripleId);
+    if (!attrs) {
+      return [];
+    }
+    const start = typeof attrs.startLine === 'number' ? attrs.startLine : undefined;
+    const end = typeof attrs.endLine === 'number' ? attrs.endLine : undefined;
+    if (start == null || end == null) {
+      return [];
+    }
+    const normalizedStart = Math.min(start, end);
+    const normalizedEnd = Math.max(start, end);
+    return [{ start: normalizedStart, end: normalizedEnd }];
+  }, []);
 
   const emitStandaloneNodesChange = useCallback((nextSet?: Set<string>) => {
     if (typeof onStandaloneNodesChange !== 'function') {
@@ -378,12 +447,17 @@ export default function NetworkVisualization({
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(info.label, baseX, baseY);
+        const rowContext = (typeof info.slideIndex === 'number' && typeof info.rowIndex === 'number')
+          ? { slideIndex: info.slideIndex, rowIndex: info.rowIndex }
+          : null;
         edgeMetaBadgePositionsRef.current[String(edge.id)] = {
           x: baseX,
           y: baseY,
           radius,
           areas: Array.isArray(info.areas) ? info.areas : [],
-          edgeId: edge.id
+          edgeId: edge.id,
+          rowContext,
+          tripleId: typeof info.tripleId === 'string' ? info.tripleId : (info.tripleId ?? null)
         };
         ctx.restore();
       } catch (err) {
@@ -411,11 +485,25 @@ export default function NetworkVisualization({
     if (!edgesDS) return;
 
     const slideData = Array.isArray(semanticData?.[currentSlideIndex]) ? semanticData[currentSlideIndex] : [];
-    const metaMap: Record<string, { label: string; areas: number[] }> = {};
+    const metaMap: Record<string, { label: string; areas: number[]; slideIndex?: number; rowIndex?: number; tripleId?: string | null }> = {};
 
-    slideData.forEach((row: any) => {
-      if (!row || !row.metacognition) return;
-      const metaNumbers = String(row.metacognition)
+    slideData.forEach((row: any, rowIndex: number) => {
+      if (!row) return;
+      const tripleId = getRowTripleId(row, currentSlideIndex, rowIndex);
+      const metaSource = (() => {
+        if (shouldUseMetaInferenceMetaRef.current) {
+          const map = metaInferenceMetaRef.current;
+          if (map && typeof map.get === 'function') {
+            const override = map.get(tripleId);
+            if (override && String(override).trim() !== '') {
+              return String(override);
+            }
+          }
+        }
+        return row.metacognition;
+      })();
+      if (!metaSource) return;
+      const metaNumbers = String(metaSource)
         .split(',')
         .map((v: any) => parseInt(String(v).trim(), 10))
         .filter((n: number) => !Number.isNaN(n) && n > 0);
@@ -425,7 +513,13 @@ export default function NetworkVisualization({
         .map((n: number) => n - 1)
         .filter((n: number) => n >= 0);
       if (areaIndices.length === 0) return;
-      const info = { label, areas: areaIndices };
+      const info = {
+        label,
+        areas: areaIndices,
+        slideIndex: currentSlideIndex,
+        rowIndex,
+        tripleId
+      };
 
       if (row.id != null) {
         metaMap[row.id] = info;
@@ -448,7 +542,7 @@ export default function NetworkVisualization({
     if (network) {
       try { network.redraw(); } catch (e) {}
     }
-  }, [semanticData, currentSlideIndex]);
+  }, [semanticData, currentSlideIndex, getRowTripleId, shouldUseMetaInferenceMeta]);
 
   const getBaseNodeColor = useCallback((nodeId: string) => {
     const preferred = semanticNodeColorOverrides.current?.[nodeId];
@@ -528,6 +622,7 @@ export default function NetworkVisualization({
       };
 
       Object.entries((semanticData as any) || {}).forEach(([slideIndex, slideData]: any) => {
+        const numericSlideIndex = Number(slideIndex);
         slideData?.forEach((row: any, rowIdx: number) => {
           if (!row?.subject || !row?.object) return;
           const predicateLabel = row.predicate || '';
@@ -535,7 +630,29 @@ export default function NetworkVisualization({
           ensureNodeExists(row.subject);
           ensureNodeExists(row.object);
 
-          const visibility = row.visibility;
+          const tripleId = getRowTripleId(row, Number.isNaN(numericSlideIndex) ? 0 : numericSlideIndex, rowIdx);
+          let visibility = row.visibility;
+          if (shouldApplyInferenceVisibility) {
+            visibility = '';
+            if (metaInferenceAttributesByTriple instanceof Map) {
+              const overrides = metaInferenceAttributesByTriple.get(tripleId);
+              if (overrides && overrides.visibility) {
+                visibility = overrides.visibility;
+              }
+            }
+          }
+          const metaSource = (() => {
+            if (shouldUseMetaInferenceMeta) {
+              const map = metaInferenceMetaByTriple as Map<string, string> | undefined;
+              if (map && typeof map.get === 'function') {
+                const override = map.get(tripleId);
+                if (override && String(override).trim() !== '') {
+                  return override;
+                }
+              }
+            }
+            return row.metacognition;
+          })();
           const edgeColor = {
             color: '#000000',
             highlight: '#000000',
@@ -551,7 +668,7 @@ export default function NetworkVisualization({
             edgeColor.hover = '#0ea5e9';
           }
           const edgeHasEmphasis = visibility === 'explicit' || visibility === 'implicit';
-          const isMetaUnused = !row.metacognition || String(row.metacognition).trim() === '';
+          const isMetaUnused = !metaSource || String(metaSource).trim() === '';
           // Generate a stable edge ID based on slide/row indices if row.id is not set
           const fallbackEdgeId = `edge_${slideIndex}_${rowIdx}`;
           const thisEdgeId = row.id != null ? row.id : fallbackEdgeId;
@@ -671,7 +788,19 @@ export default function NetworkVisualization({
     } catch (error) {
       console.error('[NetworkVisualization] rebuildNetworkData error:', error);
     }
-  }, [semanticData, selectedSemanticRow, updateEdgeMetaInfo, setIsLoading, emitNodePositions, emitStandaloneNodesChange]);
+  }, [
+    semanticData,
+    selectedSemanticRow,
+    updateEdgeMetaInfo,
+    setIsLoading,
+    emitNodePositions,
+    emitStandaloneNodesChange,
+    getRowTripleId,
+    metaInferenceAttributesByTriple,
+    shouldApplyInferenceVisibility,
+    metaInferenceMetaByTriple,
+    shouldUseMetaInferenceMeta
+  ]);
 
   useEffect(() => {
     rebuildNetworkDataRef.current = rebuildNetworkData;
@@ -894,7 +1023,12 @@ export default function NetworkVisualization({
                     }
                     const anchor = getContextMenuPosition(params);
                     if (typeof setMetaCognitionContextMenu === 'function') {
-                      setMetaCognitionContextMenu({ areaIndex: badge.areas[0], anchor });
+                      setMetaCognitionContextMenu({
+                        areaIndex: badge.areas[0],
+                        anchor,
+                        rowContext: badge.rowContext || undefined,
+                        tripleId: badge.tripleId ?? undefined
+                      });
                     }
                     if (typeof setMetaCognitionLinkArea === 'function') {
                       setMetaCognitionLinkArea(null);
@@ -970,19 +1104,35 @@ export default function NetworkVisualization({
                         if ((row.id != null && row.id === edgeId) || 
                             (row.subject === edge.from && row.object === edge.to)) {
                           matchingRows.push(globalRowCounter);
-                          // lineRangesから行番号を取得
-                          if (Array.isArray(row.lineRanges)) {
-                            row.lineRanges.forEach((range: any) => {
-                              if (range && typeof range.start === 'number' && typeof range.end === 'number') {
-                                for (let i = range.start; i <= range.end; i++) {
-                                  lineIndicesToHighlight.push(i);
+                          const tripleIdForRow = getRowTripleId(row, slideIdx, idx);
+                          const applyInferenceLines = shouldApplyInferenceVisibilityRef.current;
+                          const rangesToUse = applyInferenceLines
+                            ? getInferenceRangesForTriple(tripleIdForRow)
+                            : (Array.isArray(row.lineRanges) ? row.lineRanges : []);
+                          rangesToUse.forEach((range: any) => {
+                            if (range && typeof range.start === 'number' && typeof range.end === 'number') {
+                              const startLine = Math.min(range.start, range.end);
+                              const endLine = Math.max(range.start, range.end);
+                              for (let i = startLine; i <= endLine; i++) {
+                                lineIndicesToHighlight.push(i);
+                              }
+                            }
+                          });
+                          // metacognitionフィールドからMetaCognitionPanel領域をハイライト
+                          const resolvedMeta = (() => {
+                            if (shouldUseMetaInferenceMetaRef.current) {
+                              const map = metaInferenceMetaRef.current;
+                              if (map && typeof map.get === 'function') {
+                                const override = map.get(tripleIdForRow);
+                                if (override && String(override).trim() !== '') {
+                                  return String(override);
                                 }
                               }
-                            });
-                          }
-                          // metacognitionフィールドからMetaCognitionPanel領域をハイライト
-                          if (row?.metacognition) {
-                            String(row.metacognition)
+                            }
+                            return row?.metacognition;
+                          })();
+                          if (resolvedMeta) {
+                            String(resolvedMeta)
                               .split(',')
                               .map((v: any) => parseInt(v, 10))
                               .filter((n: number) => !isNaN(n) && n > 0)
@@ -1387,14 +1537,28 @@ export default function NetworkVisualization({
             });
           }
 
+          let resolvedRow = (foundSlideIdx != null && foundLocalIdx != null && Array.isArray(semanticDataLatest?.[foundSlideIdx]))
+            ? semanticDataLatest[foundSlideIdx][foundLocalIdx]
+            : null;
+          const tripleId = (resolvedRow && typeof foundSlideIdx === 'number' && typeof foundLocalIdx === 'number')
+            ? getRowTripleId(resolvedRow, foundSlideIdx, foundLocalIdx)
+            : null;
+          if (shouldApplyInferenceVisibilityRef.current) {
+            const inferenceRanges = getInferenceRangesForTriple(tripleId);
+            if (resolvedRow) {
+              resolvedRow = { ...resolvedRow, lineRanges: inferenceRanges };
+            } else if (inferenceRanges.length > 0) {
+              resolvedRow = { lineRanges: inferenceRanges };
+            }
+          }
+
           return {
             edgeId,
             edge,
             slideIndex: foundSlideIdx,
             rowIndex: foundLocalIdx,
-            row: (foundSlideIdx != null && foundLocalIdx != null && Array.isArray(semanticDataLatest?.[foundSlideIdx]))
-              ? semanticDataLatest[foundSlideIdx][foundLocalIdx]
-              : null
+            row: resolvedRow,
+            tripleId
           };
         };
         
@@ -1500,7 +1664,11 @@ export default function NetworkVisualization({
                 edgeId: edgeContextInfo.edgeId,
                 slideIndex: edgeContextInfo.slideIndex ?? null,
                 rowIndex: edgeContextInfo.rowIndex ?? null,
-                hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0
+                lineRanges: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0
+                  ? edgeContextInfo.row.lineRanges
+                  : undefined,
+                hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0,
+                tripleId: edgeContextInfo.tripleId ?? null
               });
             } else {
               setNodeContextMenu(null);
@@ -1567,7 +1735,8 @@ export default function NetworkVisualization({
                 rowIndex: edgeContextInfo.rowIndex,
                 lineRanges: lineRangesToAdd,
                 edgeId: edgeContextInfo.edgeId,
-                hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0
+                hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0,
+                tripleId: edgeContextInfo.tripleId ?? null
               });
               return; // wait for explicit/implicit selection via context menu
 
@@ -1678,8 +1847,19 @@ export default function NetworkVisualization({
                 return;
               }
 
+              const slideRowsForTriple =
+                typeof foundSlideIdx === 'number' && Array.isArray(semanticDataRef.current?.[foundSlideIdx])
+                  ? (semanticDataRef.current?.[foundSlideIdx] as any[])
+                  : undefined;
+              const tripleIdForRow =
+                typeof foundSlideIdx === 'number' &&
+                typeof foundLocalIdx === 'number' &&
+                Array.isArray(slideRowsForTriple) &&
+                slideRowsForTriple[foundLocalIdx]
+                  ? getRowTripleId(slideRowsForTriple[foundLocalIdx], foundSlideIdx, foundLocalIdx)
+                  : null;
               setNodeContextMenu(null);
-              applyMetaLinkToEdge(foundSlideIdx, foundLocalIdx, pendingMetaLinkIndex);
+              applyMetaLinkToEdge(foundSlideIdx, foundLocalIdx, pendingMetaLinkIndex, tripleIdForRow);
 
               const networkInstance = networkInstanceRef.current;
               if (networkInstance && edgeId != null) {
@@ -2180,33 +2360,45 @@ export default function NetworkVisualization({
     try { if (typeof clearSavedSelection === 'function') clearSavedSelection(); } catch (e) {}
   }, [setSlideContentContextMenu, setHighlightedSemanticRows, clearSavedSelection]);
 
-  const applyMetaLinkToEdge = useCallback((slideIndex: number | null, rowIndex: number | null, areaIndex: number | null) => {
+  const applyMetaLinkToEdge = useCallback((
+    slideIndex: number | null,
+    rowIndex: number | null,
+    areaIndex: number | null,
+    tripleIdOverride?: string | null
+  ) => {
     if (slideIndex == null || rowIndex == null || areaIndex == null) {
       return false;
     }
 
     const latestSemantic = semanticDataRef.current || {};
     const sourceRows = Array.isArray(latestSemantic?.[slideIndex]) ? latestSemantic[slideIndex] : [];
-    const slideRows = [...sourceRows];
-    if (!slideRows[rowIndex]) {
+    if (!sourceRows[rowIndex]) {
       return false;
     }
 
-    const updatedRow = { ...slideRows[rowIndex] };
-    const normalizedAreas = String(updatedRow.metacognition || '')
-      .split(',')
-      .map((value: string) => parseInt(value.trim(), 10))
-      .filter((num: number) => !Number.isNaN(num) && num > 0);
-    const targetArea = areaIndex + 1;
-    if (!normalizedAreas.includes(targetArea)) {
-      normalizedAreas.push(targetArea);
-    }
-    normalizedAreas.sort((a, b) => a - b);
-    updatedRow.metacognition = normalizedAreas.join(',');
+    const targetRow = sourceRows[rowIndex];
+    const tripleId = tripleIdOverride || getRowTripleId(targetRow, slideIndex, rowIndex);
 
-    slideRows[rowIndex] = updatedRow;
-    if (typeof onSemanticChange === 'function') {
-      onSemanticChange(slideIndex, slideRows);
+    if (canPersistMetaAssociation && typeof onPersistMetaInferenceMetacognition === 'function') {
+      onPersistMetaInferenceMetacognition({ slideIndex, rowIndex, areaIndex, tripleId });
+    } else {
+      const slideRows = [...sourceRows];
+      const updatedRow = { ...slideRows[rowIndex] };
+      const normalizedAreas = String(updatedRow.metacognition || '')
+        .split(',')
+        .map((value: string) => parseInt(value.trim(), 10))
+        .filter((num: number) => !Number.isNaN(num) && num > 0);
+      const targetArea = areaIndex + 1;
+      if (!normalizedAreas.includes(targetArea)) {
+        normalizedAreas.push(targetArea);
+      }
+      normalizedAreas.sort((a, b) => a - b);
+      updatedRow.metacognition = normalizedAreas.join(',');
+
+      slideRows[rowIndex] = updatedRow;
+      if (typeof onSemanticChange === 'function') {
+        onSemanticChange(slideIndex, slideRows);
+      }
     }
 
     setEdgeContextMenu(null);
@@ -2214,10 +2406,19 @@ export default function NetworkVisualization({
     if (typeof setMetaCognitionContextMenu === 'function') setMetaCognitionContextMenu(null);
     if (typeof setHighlightedMetaAreas === 'function') setHighlightedMetaAreas([areaIndex]);
     return true;
-  }, [onSemanticChange, setMetaCognitionLinkArea, setMetaCognitionContextMenu, setHighlightedMetaAreas]);
+  }, [
+    canPersistMetaAssociation,
+    onPersistMetaInferenceMetacognition,
+    getRowTripleId,
+    onSemanticChange,
+    setMetaCognitionLinkArea,
+    setMetaCognitionContextMenu,
+    setHighlightedMetaAreas
+  ]);
 
   const handleEdgeVisibilitySelection = useCallback((mode: 'explicit' | 'implicit') => {
-    if (isComparisonActivityMode) {
+    const allowInferencePersistence = canPersistInferenceVisibility;
+    if (isComparisonActivityMode && !allowInferencePersistence) {
       setEdgeContextMenu(null);
       return;
     }
@@ -2228,6 +2429,20 @@ export default function NetworkVisualization({
 
     const { slideIndex, rowIndex, lineRanges = [], metacognitionAreaIndex } = edgeContextMenu;
     if (slideIndex == null || rowIndex == null) {
+      setEdgeContextMenu(null);
+      return;
+    }
+
+    if (allowInferencePersistence && typeof onPersistMetaInferenceVisibility === 'function') {
+      onPersistMetaInferenceVisibility(mode, {
+        slideIndex,
+        rowIndex,
+        lineRanges,
+        tripleId: edgeContextMenu.tripleId || null
+      });
+      if (lineRanges.length > 0) {
+        clearSlideContentSelectionState();
+      }
       setEdgeContextMenu(null);
       return;
     }
@@ -2279,7 +2494,17 @@ export default function NetworkVisualization({
     }
 
     setEdgeContextMenu(null);
-  }, [edgeContextMenu, semanticData, onSemanticChange, clearSlideContentSelectionState, setMetaCognitionContextMenu, setHighlightedMetaAreas, setMetaCognitionLinkArea]);
+  }, [
+    edgeContextMenu,
+    semanticData,
+    onSemanticChange,
+    clearSlideContentSelectionState,
+    setMetaCognitionContextMenu,
+    setHighlightedMetaAreas,
+    setMetaCognitionLinkArea,
+    canPersistInferenceVisibility,
+    onPersistMetaInferenceVisibility
+  ]);
 
   const handleDeleteEdge = useCallback(() => {
     if (isComparisonActivityMode) {
@@ -2423,8 +2648,22 @@ export default function NetworkVisualization({
         const targetRow = Array.isArray(slideRows)
           ? slideRows[edgeContextMenu.rowIndex]
           : undefined;
-        if (targetRow?.metacognition) {
-          targetAreas = String(targetRow.metacognition)
+        const resolvedMeta = (() => {
+          if (shouldUseMetaInferenceMetaRef.current) {
+            const map = metaInferenceMetaRef.current;
+            if (map && typeof map.get === 'function') {
+              const fromMap = map.get(edgeContextMenu.tripleId || '') || map.get(
+                targetRow ? getRowTripleId(targetRow, edgeContextMenu.slideIndex as number, edgeContextMenu.rowIndex as number) : ''
+              );
+              if (fromMap && String(fromMap).trim() !== '') {
+                return String(fromMap);
+              }
+            }
+          }
+          return targetRow?.metacognition;
+        })();
+        if (resolvedMeta) {
+          targetAreas = String(resolvedMeta)
             .split(',')
             .map((value: string) => parseInt(value.trim(), 10) - 1)
             .filter((idx: number) => !Number.isNaN(idx) && idx >= 0);
@@ -2448,7 +2687,8 @@ export default function NetworkVisualization({
           rowContext:
             edgeContextMenu.slideIndex != null && edgeContextMenu.rowIndex != null
               ? { slideIndex: edgeContextMenu.slideIndex, rowIndex: edgeContextMenu.rowIndex }
-              : undefined
+              : undefined,
+          tripleId: edgeContextMenu.tripleId ?? undefined
         });
       }
     } catch (e) {
@@ -2456,7 +2696,7 @@ export default function NetworkVisualization({
     } finally {
       setEdgeContextMenu(null);
     }
-  }, [edgeContextMenu, setMetaCognitionContextMenu, setHighlightedMetaAreas, setMetaCognitionLinkArea]);
+  }, [edgeContextMenu, setMetaCognitionContextMenu, setHighlightedMetaAreas, setMetaCognitionLinkArea, getRowTripleId]);
 
   const reorganizeLayout = useCallback(() => {
     const network = networkInstanceRef.current;
@@ -2587,6 +2827,18 @@ export default function NetworkVisualization({
       </div>
     );
   }
+
+  const allowVisibilitySelection = !isComparisonActivityMode || canPersistInferenceVisibility;
+  const showVisibilityMenu = edgeContextMenu
+    ? Boolean(
+        allowVisibilitySelection &&
+        (
+          edgeContextMenu.hasAssociation ||
+          (edgeContextMenu.lineRanges && edgeContextMenu.lineRanges.length > 0) ||
+          canPersistInferenceVisibility
+        )
+      )
+    : false;
   
   return (
     <div 
@@ -2732,8 +2984,8 @@ export default function NetworkVisualization({
           <EdgeContextMenu
             x={edgeContextMenu.x}
             y={edgeContextMenu.y}
-            showVisibilityOptions={Boolean(edgeContextMenu.hasAssociation || (edgeContextMenu.lineRanges && edgeContextMenu.lineRanges.length > 0)) && !isComparisonActivityMode}
-            onSelectVisibility={isComparisonActivityMode ? undefined : handleEdgeVisibilitySelection}
+            showVisibilityOptions={showVisibilityMenu}
+            onSelectVisibility={allowVisibilitySelection ? handleEdgeVisibilitySelection : undefined}
             onDelete={isComparisonActivityMode ? undefined : handleDeleteEdge}
             onClose={handleEdgeContextMenuClose}
             onMetaCognition={handleEdgeOpenMetaCognition}

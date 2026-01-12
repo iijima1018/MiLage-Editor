@@ -13,42 +13,10 @@ export type PersistedEditorState = EditorStatePayload & {
   updatedAt: string;
 };
 
-const STORAGE_KEY = 'melage-editor/sqlite-db';
 const STATE_TABLE = 'editor_state';
 let dbPromise: Promise<Database> | null = null;
 
 const hasWindow = typeof window !== 'undefined';
-
-const uint8ToBase64 = (bytes: Uint8Array) => {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-};
-
-const base64ToUint8 = (base64: string) => {
-  const binaryString = atob(base64);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return bytes;
-};
-
-const persistDatabase = (db: Database) => {
-  if (!hasWindow) return;
-  try {
-    const data = db.export();
-    const encoded = uint8ToBase64(data);
-    window.localStorage.setItem(STORAGE_KEY, encoded);
-  } catch (error) {
-    console.warn('[editorStorage] Failed to persist database', error);
-  }
-};
 
 const getDatabase = async (): Promise<Database | null> => {
   if (!hasWindow) return null;
@@ -57,8 +25,7 @@ const getDatabase = async (): Promise<Database | null> => {
       const SQL = await initSqlJs({
         locateFile: (file) => `${import.meta.env.BASE_URL}${file}`
       });
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      const db = stored ? new SQL.Database(base64ToUint8(stored)) : new SQL.Database();
+      const db = new SQL.Database();
       db.run(`CREATE TABLE IF NOT EXISTS ${STATE_TABLE} (
         username TEXT PRIMARY KEY,
         markdown TEXT NOT NULL,
@@ -93,7 +60,6 @@ export const saveEditorState = async (payload: EditorStatePayload) => {
     }
   );
   db.run(`DELETE FROM ${STATE_TABLE} WHERE id NOT IN (SELECT id FROM ${STATE_TABLE} ORDER BY id DESC LIMIT 25);`);
-  persistDatabase(db);
 };
 
 export const loadLatestEditorState = async (): Promise<PersistedEditorState | null> => {
@@ -186,7 +152,6 @@ const initTripleTable = async (db: Database) => {
     const hasColumn = result.some((table) => Array.isArray(table.values) && table.values.some((row) => row[1] === 'visibility'));
     if (!hasColumn) {
       db.run(`ALTER TABLE ${TRIPLE_TABLE} ADD COLUMN visibility TEXT;`);
-      persistDatabase(db);
     }
   } catch (error) {
     console.warn('[editorStorage] Failed to ensure visibility column', error);
@@ -222,7 +187,6 @@ export const saveTripleRecord = async (record: TripleRecord) => {
         $meta3: record.metaCognition3 ?? null
       }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[editorStorage] Failed to save triple record', error);
   }
@@ -286,7 +250,6 @@ export const deleteTripleRecord = async (username: string, tripleId: string) => 
         $tripleId: tripleId
       }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[editorStorage] Failed to delete triple record', error);
   }
@@ -301,7 +264,6 @@ export const deleteAllTripleRecords = async (username: string) => {
       `DELETE FROM ${TRIPLE_TABLE} WHERE username = $username;`,
       { $username: username }
     );
-    persistDatabase(db);
   } catch (error) {
     console.warn('[editorStorage] Failed to delete all triple records', error);
   }

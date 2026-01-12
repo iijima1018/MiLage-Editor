@@ -129,6 +129,7 @@ export type PeerTripleRecordPayload = {
   object: string;
   objectPosition: number;
   visibility: string;
+  metaCognition: string;
   metaCognition1: string;
   metaCognition2: string;
   metaCognition3: string;

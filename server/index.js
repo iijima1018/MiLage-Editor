@@ -22,6 +22,20 @@ const toInteger = (value, fallback = 0) => {
   return Number.isFinite(num) ? num : fallback;
 };
 
+const ensureColumnExists = (dbInstance, tableName, columnName, definition) => {
+  if (!dbInstance) return;
+  try {
+    const result = dbInstance.exec(`PRAGMA table_info(${tableName});`);
+    const hasColumn = result.some((table) => Array.isArray(table.values) && table.values.some((row) => row[1] === columnName));
+    if (!hasColumn) {
+      dbInstance.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition};`);
+      console.log(`[Server] Added column ${columnName} to ${tableName}`);
+    }
+  } catch (error) {
+    console.warn(`[Server] Failed to ensure column ${columnName} on ${tableName}:`, error);
+  }
+};
+
 // データベースをファイルに保存
 const saveDatabase = () => {
   if (!db) return;
@@ -247,6 +261,7 @@ app.post('/api/peer-triples/save', (req, res) => {
           object,
           object_position,
           visibility,
+          meta_cognition,
           meta_cognition_1,
           meta_cognition_2,
           meta_cognition_3,
@@ -265,6 +280,7 @@ app.post('/api/peer-triples/save', (req, res) => {
           '${escapeSql(record.object)}',
           ${toInteger(record.objectPosition)},
           '${escapeSql(record.visibility)}',
+          '${escapeSql(record.metaCognition)}',
           '${escapeSql(record.metaCognition1)}',
           '${escapeSql(record.metaCognition2)}',
           '${escapeSql(record.metaCognition3)}',
@@ -342,6 +358,7 @@ const startServer = async () => {
         object TEXT,
         object_position INTEGER,
         visibility TEXT,
+        meta_cognition TEXT,
         meta_cognition_1 TEXT,
         meta_cognition_2 TEXT,
         meta_cognition_3 TEXT,
@@ -350,6 +367,8 @@ const startServer = async () => {
         PRIMARY KEY (own_username, peer_username, triple_id)
       )
     `);
+
+    ensureColumnExists(db, 'peer_triple_records', 'meta_cognition', 'TEXT');
     
     saveDatabase();
     
