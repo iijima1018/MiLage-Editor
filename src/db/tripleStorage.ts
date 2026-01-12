@@ -20,8 +20,30 @@ export type TripleRecord = {
   updatedAt: string;
 };
 
+export type PeerTripleRecord = {
+  ownUsername: string;
+  peerUsername: string;
+  tripleId: string; // UUID
+  slideIndex: number;
+  startLine: number;
+  endLine: number;
+  subject: string;
+  subjectPosition: number;
+  predicate: string;
+  object: string;
+  objectPosition: number;
+  visibility?: 'explicit' | 'implicit' | '';
+  metaCognition?: string;
+  metaCognition1?: string;
+  metaCognition2?: string;
+  metaCognition3?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
 const STORAGE_KEY = 'melage-editor/triple-db';
 const TRIPLE_TABLE = 'triple_records';
+const PEER_TRIPLE_TABLE = 'peer_triple_records';
 let dbPromise: Promise<Database> | null = null;
 
 const normalizeVisibility = (value: unknown): 'explicit' | 'implicit' | '' => {
@@ -103,11 +125,136 @@ const getDatabase = async (): Promise<Database | null> => {
         updated_at TEXT DEFAULT (datetime('now')),
         PRIMARY KEY (username, triple_id)
       );`);
+      // peer_triple_records: own_username + peer_username + triple_id as composite primary key
+      db.run(`CREATE TABLE IF NOT EXISTS ${PEER_TRIPLE_TABLE} (
+        own_username TEXT NOT NULL,
+        peer_username TEXT NOT NULL,
+        triple_id TEXT NOT NULL,
+        slide_index INTEGER,
+        start_line INTEGER,
+        end_line INTEGER,
+        subject TEXT,
+        subject_position INTEGER,
+        predicate TEXT,
+        object TEXT,
+        object_position INTEGER,
+        visibility TEXT,
+        meta_cognition_1 TEXT,
+        meta_cognition_2 TEXT,
+        meta_cognition_3 TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (own_username, peer_username, triple_id)
+      );`);
       ensureVisibilityColumn(db);
       return db;
     })();
   }
   return dbPromise;
+};
+
+export const savePeerTripleRecord = async (record: PeerTripleRecord) => {
+  const db = await getDatabase();
+  if (!db) return;
+  try {
+    db.run(
+      `INSERT OR REPLACE INTO ${PEER_TRIPLE_TABLE}
+       (own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at)
+       VALUES ($own, $peer, $tripleId, $slideIndex, $startLine, $endLine, $subject, $subjectPosition, $predicate, $object, $objectPosition, $visibility, $meta1, $meta2, $meta3, datetime('now'), datetime('now'));`,
+      {
+        $own: record.ownUsername,
+        $peer: record.peerUsername,
+        $tripleId: record.tripleId,
+        $slideIndex: record.slideIndex,
+        $startLine: record.startLine,
+        $endLine: record.endLine,
+        $subject: record.subject,
+        $subjectPosition: record.subjectPosition,
+        $predicate: record.predicate,
+        $object: record.object,
+        $objectPosition: record.objectPosition,
+        $visibility: record.visibility ?? null,
+        $meta1: record.metaCognition1 ?? null,
+        $meta2: record.metaCognition2 ?? null,
+        $meta3: record.metaCognition3 ?? null
+      }
+    );
+    persistDatabase(db);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to save peer triple record', error);
+  }
+};
+
+export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: string): Promise<PeerTripleRecord[]> => {
+  const db = await getDatabase();
+  if (!db) return [];
+  try {
+    let query = `SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at, updated_at FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own`;
+    const params: any = { $own: ownUsername };
+    if (peerUsername) {
+      query += ` AND peer_username = $peer`;
+      params.$peer = peerUsername;
+    }
+    query += ` ORDER BY created_at DESC;`;
+    const stmt = db.prepare(query);
+    stmt.bind(params);
+    const results: PeerTripleRecord[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      results.push({
+        ownUsername: String(row.own_username),
+        peerUsername: String(row.peer_username),
+        tripleId: String(row.triple_id),
+        slideIndex: Number(row.slide_index) || 0,
+        startLine: Number(row.start_line) || 0,
+        endLine: Number(row.end_line) || 0,
+        subject: String(row.subject) || '',
+        subjectPosition: Number(row.subject_position) || 0,
+        predicate: String(row.predicate) || '',
+        object: String(row.object) || '',
+        objectPosition: Number(row.object_position) || 0,
+        visibility: normalizeVisibility(row.visibility),
+        metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
+        metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
+        metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at)
+      });
+    }
+    stmt.free();
+    return results;
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to load peer triple records', error);
+    return [];
+  }
+};
+
+export const deletePeerTripleRecord = async (ownUsername: string, peerUsername: string, tripleId: string) => {
+  const db = await getDatabase();
+  if (!db) return;
+  try {
+    db.run(
+      `DELETE FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`,
+      { $own: ownUsername, $peer: peerUsername, $tripleId: tripleId }
+    );
+    persistDatabase(db);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to delete peer triple record', error);
+  }
+};
+
+export const deleteAllPeerTripleRecordsForPair = async (ownUsername: string, peerUsername: string) => {
+  const db = await getDatabase();
+  if (!db) return;
+  try {
+    db.run(
+      `DELETE FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer;`,
+      { $own: ownUsername, $peer: peerUsername }
+    );
+    persistDatabase(db);
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to delete peer triple records for pair', error);
+  }
 };
 
 export const saveTripleRecord = async (record: TripleRecord) => {

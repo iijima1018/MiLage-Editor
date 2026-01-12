@@ -37,6 +37,17 @@ const main = async () => {
     console.log('(データなし)');
   }
 
+  console.log('\n=== ピア推察メタ認知知識 ===');
+  const peerTriples = db.exec('SELECT own_username, peer_username, triple_id, visibility, meta_cognition_1, meta_cognition_2, meta_cognition_3, created_at FROM peer_triple_records LIMIT 20');
+  if (peerTriples.length > 0) {
+    console.log('列:', peerTriples[0].columns.join(', '));
+    peerTriples[0].values.forEach((row, i) => {
+      console.log(`${i + 1}:`, row.join(' | '));
+    });
+  } else {
+    console.log('(データなし)');
+  }
+
   db.close();
 };
 

@@ -329,7 +329,9 @@ const Toolbar = ({
   comparisonActivityUser,
   isComparisonUserLoading,
   isPeerMetaKnowledgeDisplayMode,
-  onTogglePeerMetaKnowledgeDisplayMode
+  onTogglePeerMetaKnowledgeDisplayMode,
+  onSavePeerMetaKnowledge,
+  isPeerMetaKnowledgeSaving
 }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
@@ -407,6 +409,9 @@ const Toolbar = ({
     if (typeof onToggleComparisonActivityMode === 'function') {
       onToggleComparisonActivityMode(checked);
     }
+    if (typeof onToggleMetaCognitionActivityMode === 'function') {
+      onToggleMetaCognitionActivityMode(checked);
+    }
     if (checked && typeof onOpenComparisonUserSelector === 'function') {
       onOpenComparisonUserSelector();
     }
@@ -421,53 +426,9 @@ const Toolbar = ({
     }
   };
 
-  const metaCognitionActivityCheckbox = (
-    <label className="flex items-center space-x-1 text-xs cursor-pointer">
-      <input
-        type="checkbox"
-        checked={isMetaCognitionActivityMode || false}
-        onChange={(e) => handleMetaCognitionActivityToggle(e.target.checked)}
-        className="w-4 h-4 accent-blue-600"
-      />
-      <span className="whitespace-nowrap font-semibold">メタ認知的推察活動</span>
-    </label>
-  );
+  // NOTE: The explicit checkbox and database button for メタ認知的推察活動 were removed per request.
 
-  const metaCognitionDatabaseButton = (
-    <button
-      type="button"
-      className={`ml-3 px-3 py-1 text-xs font-semibold rounded border transition focus:outline-none ${
-        isMetaCognitionActivityMode
-          ? 'border-blue-600 text-blue-600 bg-blue-50'
-          : 'border-gray-300 text-gray-700 hover:bg-gray-100'
-      }`}
-      onClick={() => {
-        if (!isMetaCognitionActivityMode) {
-          handleMetaCognitionActivityToggle(true);
-        }
-      }}
-      aria-pressed={isMetaCognitionActivityMode ? 'true' : 'false'}
-    >
-      メタ認知的推察活動（データベース）
-    </button>
-  );
-
-  const peerComparisonCheckbox = (
-    <label className={`flex items-center space-x-1 ml-3 text-xs ${isMetaCognitionActivityMode ? 'cursor-pointer text-gray-900' : 'opacity-40 cursor-not-allowed text-gray-400'}`}>
-      <input
-        type="checkbox"
-        checked={isPeerComparisonMode || false}
-        onChange={(e) => {
-          if (isMetaCognitionActivityMode && typeof onTogglePeerComparisonMode === 'function') {
-            onTogglePeerComparisonMode(e.target.checked);
-          }
-        }}
-        disabled={!isMetaCognitionActivityMode}
-        className="w-4 h-4 accent-blue-600"
-      />
-      <span className="whitespace-nowrap">他者比較をする</span>
-    </label>
-  );
+  // NOTE: '他者比較をする' checkbox removed per request.
 
   const comparisonActivityControls = (
     <div className="flex items-center space-x-1 ml-3 text-xs">
@@ -479,7 +440,7 @@ const Toolbar = ({
           onChange={(e) => handleComparisonActivityToggle(e.target.checked)}
           className="w-4 h-4 accent-blue-600"
         />
-        <span className="whitespace-nowrap font-semibold">比較活動</span>
+        <span className="whitespace-nowrap font-semibold">メタ認知的推察活動</span>
       </label>
       <button
         type="button"
@@ -515,6 +476,12 @@ const Toolbar = ({
     </div>
   );
 
+  const canSavePeerMetaKnowledge = Boolean(
+    isComparisonActivityMode &&
+    typeof onSavePeerMetaKnowledge === 'function' &&
+    !isPeerMetaKnowledgeSaving
+  );
+
   const peerMetaKnowledgeControls = (
     <div className="flex items-center space-x-1 ml-3 text-xs">
       <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-400 opacity-60'}`}>
@@ -537,6 +504,22 @@ const Toolbar = ({
           解除
         </button>
       )}
+      <button
+        type="button"
+        onClick={() => {
+          if (canSavePeerMetaKnowledge && typeof onSavePeerMetaKnowledge === 'function') {
+            onSavePeerMetaKnowledge();
+          }
+        }}
+        disabled={!canSavePeerMetaKnowledge}
+        className={`ml-2 px-3 py-1 rounded border text-xs font-semibold transition ${
+          canSavePeerMetaKnowledge
+            ? 'border-blue-500 text-blue-600 hover:bg-blue-50'
+            : 'border-gray-200 text-gray-400 cursor-not-allowed opacity-60'
+        }`}
+      >
+        {isPeerMetaKnowledgeSaving ? '保存中…' : '推察したメタ認知知識の保存'}
+      </button>
     </div>
   );
 
@@ -552,9 +535,7 @@ const Toolbar = ({
     <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
       <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
       <div className="flex items-center border-r border-gray-200 pr-3 pl-2">
-        {metaCognitionActivityCheckbox}
-        {metaCognitionDatabaseButton}
-        {peerComparisonCheckbox}
+        {/* メタ認知的推察活動（データベース）ボタンは削除済み */}
         {comparisonActivityControls}
         {peerMetaKnowledgeControls}
       </div>

@@ -113,3 +113,38 @@ export const getUsersApi = async (): Promise<{ success: boolean; users?: UserInf
     return { success: false, error: 'サーバーに接続できません' };
   }
 };
+
+// ========== ピア推察メタ認知知識API ==========
+
+export type PeerTripleRecordPayload = {
+  ownUsername: string;
+  peerUsername: string;
+  tripleId: string;
+  slideIndex: number;
+  startLine: number;
+  endLine: number;
+  subject: string;
+  subjectPosition: number;
+  predicate: string;
+  object: string;
+  objectPosition: number;
+  visibility: string;
+  metaCognition1: string;
+  metaCognition2: string;
+  metaCognition3: string;
+};
+
+export const savePeerTripleRecordsApi = async ({ records }: { records: PeerTripleRecordPayload[] }): Promise<{ success: boolean; error?: string }> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/peer-triples/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records })
+    });
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Save peer triples error:', error);
+    return { success: false, error: 'サーバーに接続できません' };
+  }
+};

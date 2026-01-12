@@ -12,6 +12,16 @@ const dbPath = path.join(__dirname, 'melage.db');
 
 let db = null;
 
+const escapeSql = (value) => {
+  if (value === null || value === undefined) return '';
+  return String(value).replace(/'/g, "''");
+};
+
+const toInteger = (value, fallback = 0) => {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+};
+
 // データベースをファイルに保存
 const saveDatabase = () => {
   if (!db) return;
@@ -210,6 +220,74 @@ app.get('/api/users', (req, res) => {
   }
 });
 
+// ピアの推察メタ認知知識を保存
+app.post('/api/peer-triples/save', (req, res) => {
+  const { records } = req.body || {};
+  if (!Array.isArray(records) || records.length === 0) {
+    return res.status(400).json({ success: false, error: '保存するレコードがありません' });
+  }
+
+  try {
+    let inserted = 0;
+    records.forEach((record) => {
+      if (!record || !record.ownUsername || !record.peerUsername || !record.tripleId) {
+        return;
+      }
+      const sql = `
+        INSERT OR REPLACE INTO peer_triple_records (
+          own_username,
+          peer_username,
+          triple_id,
+          slide_index,
+          start_line,
+          end_line,
+          subject,
+          subject_position,
+          predicate,
+          object,
+          object_position,
+          visibility,
+          meta_cognition_1,
+          meta_cognition_2,
+          meta_cognition_3,
+          created_at,
+          updated_at
+        ) VALUES (
+          '${escapeSql(record.ownUsername)}',
+          '${escapeSql(record.peerUsername)}',
+          '${escapeSql(record.tripleId)}',
+          ${toInteger(record.slideIndex)},
+          ${toInteger(record.startLine)},
+          ${toInteger(record.endLine)},
+          '${escapeSql(record.subject)}',
+          ${toInteger(record.subjectPosition)},
+          '${escapeSql(record.predicate)}',
+          '${escapeSql(record.object)}',
+          ${toInteger(record.objectPosition)},
+          '${escapeSql(record.visibility)}',
+          '${escapeSql(record.metaCognition1)}',
+          '${escapeSql(record.metaCognition2)}',
+          '${escapeSql(record.metaCognition3)}',
+          datetime('now'),
+          datetime('now')
+        )
+      `;
+      db.run(sql);
+      inserted += 1;
+    });
+
+    if (inserted === 0) {
+      return res.status(400).json({ success: false, error: '有効なレコードがありません' });
+    }
+
+    saveDatabase();
+    res.json({ success: true, count: inserted });
+  } catch (error) {
+    console.error('[Server] Failed to save peer triple records:', error);
+    res.status(500).json({ success: false, error: 'ピア推察データの保存に失敗しました' });
+  }
+});
+
 // ヘルスチェック
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
@@ -247,6 +325,29 @@ const startServer = async () => {
         current_slide INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now'))
+      )
+    `);
+
+    db.run(`
+      CREATE TABLE IF NOT EXISTS peer_triple_records (
+        own_username TEXT NOT NULL,
+        peer_username TEXT NOT NULL,
+        triple_id TEXT NOT NULL,
+        slide_index INTEGER,
+        start_line INTEGER,
+        end_line INTEGER,
+        subject TEXT,
+        subject_position INTEGER,
+        predicate TEXT,
+        object TEXT,
+        object_position INTEGER,
+        visibility TEXT,
+        meta_cognition_1 TEXT,
+        meta_cognition_2 TEXT,
+        meta_cognition_3 TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (own_username, peer_username, triple_id)
       )
     `);
     
