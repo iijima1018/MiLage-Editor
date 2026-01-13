@@ -331,7 +331,12 @@ const Toolbar = ({
   isPeerMetaKnowledgeDisplayMode,
   onTogglePeerMetaKnowledgeDisplayMode,
   onSavePeerMetaKnowledge,
-  isPeerMetaKnowledgeSaving
+  isPeerMetaKnowledgeSaving,
+  isPeerInferenceResultDisplayMode,
+  onTogglePeerInferenceResultDisplayMode,
+  isPeerInferenceResultLoading,
+  peerInferenceResultUser,
+  onOpenPeerInferenceResultSelector
 }: any) => {
   const [showColorPicker, setShowColorPicker] = useState(false);
   
@@ -423,6 +428,12 @@ const Toolbar = ({
     }
     if (typeof onTogglePeerMetaKnowledgeDisplayMode === 'function') {
       onTogglePeerMetaKnowledgeDisplayMode(checked);
+    }
+  };
+
+  const handlePeerInferenceResultToggle = (checked: boolean) => {
+    if (typeof onTogglePeerInferenceResultDisplayMode === 'function') {
+      onTogglePeerInferenceResultDisplayMode(checked);
     }
   };
 
@@ -523,6 +534,51 @@ const Toolbar = ({
     </div>
   );
 
+  const peerInferenceResultControls = (
+    <div className="flex items-center space-x-1 ml-3 text-xs">
+      <label className={`flex items-center space-x-1 ${isPeerInferenceResultDisplayMode ? 'text-blue-700' : 'text-gray-700'}`}>
+        <input
+          type="checkbox"
+          name="peer-inference-display"
+          checked={Boolean(isPeerInferenceResultDisplayMode)}
+          onChange={(e) => handlePeerInferenceResultToggle(e.target.checked)}
+          className="w-4 h-4 accent-blue-600"
+        />
+        <span className="whitespace-nowrap font-semibold">他者のメタ認知的推察活動の結果を表示</span>
+      </label>
+      {isPeerInferenceResultDisplayMode && (
+        <button
+          type="button"
+          className="text-[11px] text-gray-500 underline decoration-dotted"
+          onClick={() => handlePeerInferenceResultToggle(false)}
+        >
+          解除
+        </button>
+      )}
+      {isPeerInferenceResultDisplayMode && (
+        <button
+          type="button"
+          className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100"
+          onClick={() => {
+            if (typeof onOpenPeerInferenceResultSelector === 'function') {
+              onOpenPeerInferenceResultSelector();
+            }
+          }}
+        >
+          ユーザー選択
+        </button>
+      )}
+      {peerInferenceResultUser && (
+        <span className="text-[11px] text-gray-500 truncate max-w-[140px]" title={`表示対象: ${peerInferenceResultUser}`}>
+          表示対象: {peerInferenceResultUser}
+        </span>
+      )}
+      {isPeerInferenceResultDisplayMode && isPeerInferenceResultLoading && (
+        <span className="text-[11px] text-blue-600">読み込み中...</span>
+      )}
+    </div>
+  );
+
   
 
   const slideButtons = [
@@ -538,6 +594,7 @@ const Toolbar = ({
         {/* メタ認知的推察活動（データベース）ボタンは削除済み */}
         {comparisonActivityControls}
         {peerMetaKnowledgeControls}
+        {peerInferenceResultControls}
       </div>
       <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />

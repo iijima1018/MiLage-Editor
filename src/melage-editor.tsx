@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   ChevronLeft, 
@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { htmlToMarkdown, parseMarkdown, calculateSlideStartLine, findTextPosition } from './utils/markdown';
 import { saveEditorStateApi, loadEditorStateApi, savePeerTripleRecordsApi } from './db/apiClient';
-import { savePeerTripleRecord, loadPeerTripleRecords, type PeerTripleRecord } from './db/tripleStorage';
+import { savePeerTripleRecord, loadPeerTripleRecords, loadPeerTripleRecordsTargetingUser, type PeerTripleRecord } from './db/tripleStorage';
 import Header from './components/Header';
 import Toolbar from './components/Toolbar';
 import SlidePreview from './components/SlidePreview';
@@ -113,6 +113,14 @@ const getRowTripleId = (row: any, slideIndex: number, rowIndex: number) => {
     row.id ??
     `${slideIndex}-${rowIndex}`
   );
+};
+
+const parseMetaAreaIndices = (source?: string | null): number[] => {
+  if (!source) return [];
+  return String(source)
+    .split(',')
+    .map((token) => parseInt(token.trim(), 10) - 1)
+    .filter((idx) => Number.isInteger(idx) && idx >= 0);
 };
 
 const areStringArraysEqual = (a: string[], b: string[]) => {
@@ -397,7 +405,8 @@ const UnifiedSemanticEditor = ({
   metaInferenceAttributesByTriple,
   onPersistMetaInferenceVisibility,
   metaInferenceMetaByTriple,
-  onPersistMetaInferenceMetacognition
+  onPersistMetaInferenceMetacognition,
+  isViewingPeerMetaKnowledge = false
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -547,11 +556,8 @@ const UnifiedSemanticEditor = ({
   }, [draggingRow, semanticData, onSemanticChange]);
 
   const getRowMetaAreaIndices = useCallback((row: any) => {
-    if (!row || !row.metacognition) return [] as number[];
-    return String(row.metacognition)
-      .split(',')
-      .map((token: string) => parseInt(token.trim(), 10) - 1)
-      .filter((idx) => !isNaN(idx) && idx >= 0);
+    if (!row) return [] as number[];
+    return parseMetaAreaIndices(row.metacognition);
   }, []);
 
   const getRowMetaAreaIndicesForNotes = useCallback((row: any) => {
@@ -1291,186 +1297,6 @@ const UnifiedSemanticEditor = ({
 
   const addRowColSpan = 2 + semanticColumns.length + 1;
 
-  // CSVエクスポート機能
-  const exportToCSV = useCallback(() => {
-    const headers = ['トリプルID', 'スライド', '主語', '主語X', '主語Y', '述語', '目的語', '目的語X', '目的語Y', '顕在性', 'メタ認知知識', 'メタ認知知識①', 'メタ認知知識②', 'メタ認知知識③'];
-    const rows = allSemanticData.map(row => {
-      const metaGoal = getMetaNotesText(row, 'goal');
-      const metaMeans = getMetaNotesText(row, 'means');
-      const metaReason = getMetaNotesText(row, 'reason');
-      const metacognition = row.metacognition || '';
-      const subjectPos = nodePositions?.[row.subject];
-      const objectPos = nodePositions?.[row.object];
-      return [
-        row.tripleId || row.triple_id || '',
-        row.slideIndex + 1,
-        row.subject || '',
-        subjectPos ? Math.round(subjectPos.x) : '',
-        subjectPos ? Math.round(subjectPos.y) : '',
-        row.predicate || '',
-        row.object || '',
-        objectPos ? Math.round(objectPos.x) : '',
-        objectPos ? Math.round(objectPos.y) : '',
-        row.visibility || '',
-        metacognition,
-        metaGoal,
-        metaMeans,
-        metaReason
-      ].map(cell => {
-        // CSVエスケープ: ダブルクォートを含む場合は2重にし、カンマや改行を含む場合はダブルクォートで囲む
-        const str = String(cell);
-        if (str.includes('"') || str.includes(',') || str.includes('\n')) {
-          return `"${str.replace(/"/g, '""')}"`;
-        }
-        return str;
-      }).join(',');
-    });
-    
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n'); // BOM付きUTF-8
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `semantics_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  }, [allSemanticData, getMetaNotesText, nodePositions]);
-
-  // CSVインポート用のref
-  const csvImportRef = useRef<HTMLInputElement>(null);
-
-  // CSVインポート機能
-  const handleCSVImport = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const parseCsvLine = (line: string) => {
-        const cells: string[] = [];
-        let current = '';
-        let inQuotes = false;
-        for (let i = 0; i < line.length; i++) {
-          const char = line[i];
-          if (char === '"') {
-            if (inQuotes && line[i + 1] === '"') {
-              current += '"';
-              i++;
-            } else {
-              inQuotes = !inQuotes;
-            }
-          } else if (char === ',' && !inQuotes) {
-            cells.push(current);
-            current = '';
-          } else {
-            current += char;
-          }
-        }
-        cells.push(current);
-        return cells;
-      };
-
-      const getCell = (cells: string[], idx: number) => (idx >= 0 && idx < cells.length ? cells[idx] : '');
-
-      try {
-        const text = String(reader.result || '');
-        const lines = text.split('\n').filter(line => line.trim());
-        if (lines.length < 2) {
-          alert('CSVファイルにデータがありません');
-          return;
-        }
-
-        const headerCells = parseCsvLine(lines[0]).map(cell => cell.replace(/\uFEFF/g, '').trim());
-        const fallback = {
-          slide: 0,
-          subject: 1,
-          predicate: 2,
-          object: 3,
-          visibility: 4,
-          metacognition: 5,
-          metaGoal: 6,
-          metaMeans: 7,
-          metaReason: 8,
-          tripleId: -1
-        } as const;
-        const findIndex = (label: string, fallbackIdx: number) => {
-          const idx = headerCells.findIndex(cell => cell === label);
-          return idx >= 0 ? idx : fallbackIdx;
-        };
-
-        const idxTripleId = findIndex('トリプルID', fallback.tripleId);
-        const idxSlide = findIndex('スライド', fallback.slide);
-        const idxSubject = findIndex('主語', fallback.subject);
-        const idxPredicate = findIndex('述語', fallback.predicate);
-        const idxObject = findIndex('目的語', fallback.object);
-        const idxVisibility = findIndex('顕在性', fallback.visibility);
-        const idxMetacognition = findIndex('メタ認知知識', fallback.metacognition);
-        const idxMetaGoal = findIndex('メタ認知知識①', fallback.metaGoal);
-        const idxMetaMeans = findIndex('メタ認知知識②', fallback.metaMeans);
-        const idxMetaReason = findIndex('メタ認知知識③', fallback.metaReason);
-
-        const dataLines = lines.slice(1);
-        const newSemanticData: Record<number, any[]> = {};
-
-        dataLines.forEach(line => {
-          const cells = parseCsvLine(line);
-          const slideIndex = parseInt(getCell(cells, idxSlide), 10) - 1;
-          if (isNaN(slideIndex) || slideIndex < 0) return;
-
-          const rawTripleId = getCell(cells, idxTripleId);
-          const row = normalizeRowWithTripleId({
-            tripleId: rawTripleId || undefined,
-            subject: getCell(cells, idxSubject) || '',
-            predicate: getCell(cells, idxPredicate) || '',
-            object: getCell(cells, idxObject) || '',
-            visibility: getCell(cells, idxVisibility) || '',
-            metacognition: getCell(cells, idxMetacognition) || '',
-            metaNotes: {}
-          });
-
-          const metaGoal = getCell(cells, idxMetaGoal) || '';
-          const metaMeans = getCell(cells, idxMetaMeans) || '';
-          const metaReason = getCell(cells, idxMetaReason) || '';
-          if (metaGoal || metaMeans || metaReason) {
-            const metacogIndices = row.metacognition
-              ? String(row.metacognition).split(',').map(s => parseInt(s.trim(), 10) - 1).filter(n => !isNaN(n) && n >= 0)
-              : [0];
-            metacogIndices.forEach(idx => {
-              (row.metaNotes as any)[idx] = {
-                goal: metaGoal,
-                means: metaMeans,
-                reason: metaReason
-              };
-            });
-          }
-
-          if (!newSemanticData[slideIndex]) {
-            newSemanticData[slideIndex] = [];
-          }
-          newSemanticData[slideIndex].push(row);
-        });
-
-        Object.entries(newSemanticData).forEach(([slideIdx, rows]) => {
-          const idx = parseInt(slideIdx, 10);
-          if (typeof onSemanticChange === 'function') {
-            onSemanticChange(idx, rows);
-          }
-        });
-
-        alert('CSVファイルを読み込みました');
-      } catch (error) {
-        console.error('CSV import error:', error);
-        alert('CSVファイルの読み込みに失敗しました');
-      } finally {
-        if (csvImportRef.current) {
-          csvImportRef.current.value = '';
-        }
-      }
-    };
-    reader.readAsText(file, 'utf-8');
-  }, [onSemanticChange]);
 
   return (
     <div 
@@ -1481,33 +1307,6 @@ const UnifiedSemanticEditor = ({
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-semibold">{tableViewLabel}</h3>
           <div className="flex items-center gap-2">
-            {tableView === 'curriculum' && (
-              <>
-                <button
-                  type="button"
-                  onClick={exportToCSV}
-                  className="text-sm px-3 py-1 border border-gray-300 rounded bg-white hover:bg-gray-100 text-gray-700"
-                  title="CSVとしてエクスポート"
-                >
-                  CSV出力
-                </button>
-                <button
-                  type="button"
-                  onClick={() => csvImportRef.current?.click()}
-                  className="text-sm px-3 py-1 border border-gray-300 rounded bg-white hover:bg-gray-100 text-gray-700"
-                  title="CSVから読み込み"
-                >
-                  CSV読込
-                </button>
-                <input
-                  ref={csvImportRef}
-                  type="file"
-                  accept=".csv"
-                  onChange={handleCSVImport}
-                  style={{ display: 'none' }}
-                />
-              </>
-            )}
             {tableViewButtons}
           </div>
         </div>
@@ -1903,6 +1702,7 @@ const UnifiedSemanticEditor = ({
           }}
           isComparisonActivityMode={isComparisonActivityMode}
           isMetaCognitionActivityMode={isMetaCognitionActivityMode}
+          isViewingPeerMetaKnowledge={isViewingPeerMetaKnowledge}
           metaInferenceAttributesByTriple={metaInferenceAttributesByTriple}
           onPersistMetaInferenceVisibility={onPersistMetaInferenceVisibility}
           metaInferenceMetaByTriple={metaInferenceMetaByTriple}
@@ -2650,7 +2450,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, peerRowContextNotes, showPeerNotes, isMetaCognitionActivityMode, activeRowContext }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerRowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, showPeerNotes?: boolean, isMetaCognitionActivityMode?: boolean, activeRowContext?: { slideIndex: number; rowIndex: number } | null }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, peerRowContextNotes, peerInferenceContext, showPeerNotes, isMetaCognitionActivityMode, activeRowContext }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerRowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerInferenceContext?: { notes: Record<number, { goal: string; means: string; reason: string }>; author: string | null; areaIndices: number[] }, showPeerNotes?: boolean, isMetaCognitionActivityMode?: boolean, activeRowContext?: { slideIndex: number; rowIndex: number } | null }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
@@ -2884,6 +2684,15 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
       )
     }
   ];
+  const [draftNotes, setDraftNotes] = useState<Record<string, Partial<{ goal: string; means: string; reason: string }>>>({});
+  const activeDraftKeyPrefix = activeRowContext
+    ? `${activeRowContext.slideIndex}-${activeRowContext.rowIndex}`
+    : 'global';
+  const getDraftKey = useCallback((idx: number) => `${activeDraftKeyPrefix}:${idx}`, [activeDraftKeyPrefix]);
+
+  useEffect(() => {
+    setDraftNotes({});
+  }, [activeDraftKeyPrefix]);
   useEffect(() => {
     setSelectedIndices(highlightedIndices.filter(idx => idx >= 0 && idx < areas.length));
     if (!highlightedIndices || highlightedIndices.length === 0) {
@@ -2941,8 +2750,10 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
   const getAreaNotes = (idx: number) => {
     const empty = { goal: '', means: '', reason: '' };
     const notesForArea = rowContextNotes && rowContextNotes[idx] ? rowContextNotes[idx] : null;
-    // Popover should always mirror the semantic table columns.
-    return notesForArea ? { ...empty, ...notesForArea } : empty;
+    const baseNotes = notesForArea ? { ...empty, ...notesForArea } : empty;
+    const draftKey = getDraftKey(idx);
+    const draft = draftNotes[draftKey];
+    return draft ? { ...baseNotes, ...draft } : baseNotes;
   };
 
   const getPeerAreaNotes = (idx: number) => {
@@ -2951,14 +2762,93 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     return notesForArea ? { ...empty, ...notesForArea } : empty;
   };
 
+  const getPeerInferenceAreaNotes = (idx: number) => {
+    if (!peerInferenceContext) {
+      return null;
+    }
+    const notesForArea = peerInferenceContext.notes && peerInferenceContext.notes[idx]
+      ? peerInferenceContext.notes[idx]
+      : null;
+    if (!notesForArea) {
+      return null;
+    }
+    const empty = { goal: '', means: '', reason: '' };
+    return { ...empty, ...notesForArea };
+  };
+
   const shouldShowPeerNotes = Boolean(showPeerNotes && peerRowContextNotes);
 
-  const handleNoteChange = (idx: number, field: 'goal' | 'means' | 'reason', value: string) => {
+  const buildFieldLayoutClass = (includePeerNotes: boolean, includePeerInference: boolean) => {
+    const base = ['space-y-1'];
+    if (includePeerNotes || includePeerInference) {
+      base.push('md:space-y-0', 'md:grid', includePeerNotes && includePeerInference ? 'md:grid-cols-3' : 'md:grid-cols-2', 'md:gap-3');
+    }
+    return base.join(' ');
+  };
+
+  const inferenceLabelBase = peerInferenceContext?.author
+    ? `${peerInferenceContext.author}の推察`
+    : '他者の推察';
+
+  const commitNoteChange = useCallback((idx: number, field: 'goal' | 'means' | 'reason', value: string) => {
     const targetRowContext = menuRequest?.rowContext || activeRowContext;
     if (typeof onPersistAreaNote === 'function' && targetRowContext) {
       onPersistAreaNote(idx, field, value, targetRowContext);
     }
-  };
+  }, [menuRequest, activeRowContext, onPersistAreaNote]);
+
+  const clearDraftField = useCallback((idx: number, field: 'goal' | 'means' | 'reason') => {
+    const draftKey = getDraftKey(idx);
+    setDraftNotes((prev) => {
+      const existing = prev[draftKey];
+      if (!existing || !(field in existing)) {
+        return prev;
+      }
+      const updatedEntry = { ...existing };
+      delete updatedEntry[field];
+      const nextDrafts = { ...prev };
+      if (Object.keys(updatedEntry).length === 0) {
+        delete nextDrafts[draftKey];
+      } else {
+        nextDrafts[draftKey] = updatedEntry;
+      }
+      return nextDrafts;
+    });
+  }, [getDraftKey]);
+
+  const handleDraftNoteChange = useCallback((idx: number, field: 'goal' | 'means' | 'reason', event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const nextValue = event.target.value;
+    const draftKey = getDraftKey(idx);
+    const nativeEvent = event.nativeEvent as InputEvent;
+    const isComposing = Boolean(nativeEvent && nativeEvent.isComposing);
+    if (isComposing) {
+      setDraftNotes((prev) => {
+        const existing = prev[draftKey] || {};
+        if (existing[field] === nextValue) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [draftKey]: {
+            ...existing,
+            [field]: nextValue
+          }
+        };
+      });
+      return;
+    }
+    commitNoteChange(idx, field, nextValue);
+    clearDraftField(idx, field);
+  }, [getDraftKey, commitNoteChange, clearDraftField]);
+
+  const handleNoteBlur = useCallback((idx: number, field: 'goal' | 'means' | 'reason') => {
+    const draftKey = getDraftKey(idx);
+    const pendingValue = draftNotes[draftKey]?.[field];
+    if (typeof pendingValue === 'string') {
+      commitNoteChange(idx, field, pendingValue);
+      clearDraftField(idx, field);
+    }
+  }, [draftNotes, getDraftKey, commitNoteChange, clearDraftField]);
 
   const openAreaMenu = (idx: number, position?: { clientX: number; clientY: number }) => {
     if (idx < 0 || idx >= areas.length) {
@@ -3079,24 +2969,28 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
       <div className="px-4 py-3 space-y-3">
         {(() => {
           const notes = getAreaNotes(areaMenu.index);
-          const peerNotes = shouldShowPeerNotes ? getPeerAreaNotes(areaMenu.index) : { goal: '', means: '', reason: '' };
+          const peerNotes = shouldShowPeerNotes ? getPeerAreaNotes(areaMenu.index) : null;
+          const inferenceNotes = getPeerInferenceAreaNotes(areaMenu.index);
+          const showPeerInferenceNotes = Boolean(inferenceNotes);
+          const fieldLayoutClass = buildFieldLayoutClass(shouldShowPeerNotes, showPeerInferenceNotes);
           return (
             <>
               {/* Goal field with inline form */}
-              <div className={`space-y-1 ${shouldShowPeerNotes ? 'md:space-y-0 md:grid md:grid-cols-2 md:gap-3' : ''}`}>
+              <div className={fieldLayoutClass}>
                 <div className="text-xs font-semibold text-gray-600 flex items-center gap-1 flex-wrap">
                   <span className="text-blue-600 text-sm font-bold">①</span>
                   <span>テキストに書かれていなくても</span>
                   <input
                     type="text"
                     value={notes.goal}
-                    onChange={(e) => handleNoteChange(areaMenu.index, 'goal', e.target.value)}
+                    onChange={(e) => handleDraftNoteChange(areaMenu.index, 'goal', e)}
+                    onBlur={() => handleNoteBlur(areaMenu.index, 'goal')}
                     placeholder="例：問題の解決方法"
                     className="inline-flex border border-gray-300 rounded px-2 py-1 text-xs font-normal focus:outline-none focus:ring-2 focus:ring-blue-400 flex-1 min-w-[150px]"
                   />
                   <span>を読み取れるようにする</span>
                 </div>
-                {shouldShowPeerNotes && (
+                {shouldShowPeerNotes && peerNotes && (
                   <div className="text-xs text-purple-800 bg-purple-50 border border-purple-100 rounded-md px-2 py-2">
                     <div className="flex items-center gap-1 font-semibold">
                       <span>他者の記録</span>
@@ -3107,10 +3001,21 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                     </div>
                   </div>
                 )}
+                {showPeerInferenceNotes && inferenceNotes && (
+                  <div className="text-xs text-indigo-900 bg-indigo-50 border border-indigo-100 rounded-md px-2 py-2">
+                    <div className="flex items-center gap-1 font-semibold">
+                      <span>{inferenceLabelBase}①</span>
+                      <span className="text-[10px] text-indigo-500 font-normal">閲覧のみ</span>
+                    </div>
+                    <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[28px]">
+                      {inferenceNotes.goal && inferenceNotes.goal.trim() ? inferenceNotes.goal : '未入力'}
+                    </div>
+                  </div>
+                )}
               </div>
               
               {/* Means field */}
-              <div className={`space-y-1 ${shouldShowPeerNotes ? 'md:space-y-0 md:grid md:grid-cols-2 md:gap-3' : ''}`}>
+              <div className={fieldLayoutClass}>
                 <div className="space-y-1">
                   <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
                     <span className="text-blue-600 text-sm font-bold">②</span>
@@ -3118,13 +3023,14 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                   </div>
                   <textarea
                     value={notes.means}
-                    onChange={(e) => handleNoteChange(areaMenu.index, 'means', e.target.value)}
+                    onChange={(e) => handleDraftNoteChange(areaMenu.index, 'means', e)}
+                    onBlur={() => handleNoteBlur(areaMenu.index, 'means')}
                     placeholder="例：代案の比較や条件の整理"
                     className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
                     rows={3}
                   />
                 </div>
-                {shouldShowPeerNotes && (
+                {shouldShowPeerNotes && peerNotes && (
                   <div className="text-xs text-purple-800 bg-purple-50 border border-purple-100 rounded-md px-2 py-2">
                     <div className="flex items-center gap-1 font-semibold">
                       <span>他者の手段</span>
@@ -3135,10 +3041,21 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                     </div>
                   </div>
                 )}
+                {showPeerInferenceNotes && inferenceNotes && (
+                  <div className="text-xs text-indigo-900 bg-indigo-50 border border-indigo-100 rounded-md px-2 py-2">
+                    <div className="flex items-center gap-1 font-semibold">
+                      <span>{inferenceLabelBase}②</span>
+                      <span className="text-[10px] text-indigo-500 font-normal">閲覧のみ</span>
+                    </div>
+                    <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[48px]">
+                      {inferenceNotes.means && inferenceNotes.means.trim() ? inferenceNotes.means : '未入力'}
+                    </div>
+                  </div>
+                )}
               </div>
               
               {/* Reason field */}
-              <div className={`space-y-1 ${shouldShowPeerNotes ? 'md:space-y-0 md:grid md:grid-cols-2 md:gap-3' : ''}`}>
+              <div className={fieldLayoutClass}>
                 <div className="space-y-1">
                   <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
                     <span className="text-blue-600 text-sm font-bold">③</span>
@@ -3146,13 +3063,14 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                   </div>
                   <textarea
                     value={notes.reason}
-                    onChange={(e) => handleNoteChange(areaMenu.index, 'reason', e.target.value)}
+                    onChange={(e) => handleDraftNoteChange(areaMenu.index, 'reason', e)}
+                    onBlur={() => handleNoteBlur(areaMenu.index, 'reason')}
                     placeholder="例：意思決定を追体験できるため"
                     className="w-full border border-gray-200 rounded-md text-sm p-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
                     rows={2}
                   />
                 </div>
-                {shouldShowPeerNotes && (
+                {shouldShowPeerNotes && peerNotes && (
                   <div className="text-xs text-purple-800 bg-purple-50 border border-purple-100 rounded-md px-2 py-2">
                     <div className="flex items-center gap-1 font-semibold">
                       <span>他者の理由</span>
@@ -3160,6 +3078,17 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                     </div>
                     <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[40px]">
                       {peerNotes.reason && peerNotes.reason.trim() ? peerNotes.reason : '未入力'}
+                    </div>
+                  </div>
+                )}
+                {showPeerInferenceNotes && inferenceNotes && (
+                  <div className="text-xs text-indigo-900 bg-indigo-50 border border-indigo-100 rounded-md px-2 py-2">
+                    <div className="flex items-center gap-1 font-semibold">
+                      <span>{inferenceLabelBase}③</span>
+                      <span className="text-[10px] text-indigo-500 font-normal">閲覧のみ</span>
+                    </div>
+                    <div className="mt-1 text-[12px] whitespace-pre-wrap min-h-[40px]">
+                      {inferenceNotes.reason && inferenceNotes.reason.trim() ? inferenceNotes.reason : '未入力'}
                     </div>
                   </div>
                 )}
@@ -3337,6 +3266,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [isSemanticTableVisible, setIsSemanticTableVisible] = useState<boolean>(false);
   const [semanticTableView, setSemanticTableView] = useState<SemanticTableViewMode>('curriculum');
   const [metaInferenceRows, setMetaInferenceRows] = useState<PeerTripleRecord[]>([]);
+  const [incomingPeerInferenceRows, setIncomingPeerInferenceRows] = useState<PeerTripleRecord[]>([]);
+  const [isPeerInferenceResultLoading, setIsPeerInferenceResultLoading] = useState(false);
   const metaInferenceNoteByTriple = useMemo(() => {
     const map = new Map<string, { goal: string; means: string; reason: string }>();
     metaInferenceRows.forEach((record) => {
@@ -3380,6 +3311,24 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     });
     return map;
   }, [metaInferenceRows]);
+  const incomingPeerInferenceNotesByTriple = useMemo(() => {
+    const map = new Map<string, { note: { goal: string; means: string; reason: string }; areaIndices: number[]; author?: string }>();
+    incomingPeerInferenceRows.forEach((record) => {
+      if (map.has(record.tripleId)) {
+        return;
+      }
+      map.set(record.tripleId, {
+        note: {
+          goal: record.metaCognition1 || '',
+          means: record.metaCognition2 || '',
+          reason: record.metaCognition3 || ''
+        },
+        areaIndices: parseMetaAreaIndices(record.metaCognition),
+        author: record.ownUsername
+      });
+    });
+    return map;
+  }, [incomingPeerInferenceRows]);
 
   // 一般構造表示用
   const [showGeneralStructure, setShowGeneralStructure] = useState<boolean>(false);
@@ -3610,6 +3559,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [isComparisonActivityMode, setIsComparisonActivityMode] = useState(false);
   const [comparisonActivityUser, setComparisonActivityUser] = useState<string | null>(null);
   const [isPeerMetaKnowledgeDisplayMode, setIsPeerMetaKnowledgeDisplayMode] = useState(false);
+  const [isPeerInferenceResultDisplayMode, setIsPeerInferenceResultDisplayMode] = useState(false);
   const [isSavingPeerMetaKnowledge, setIsSavingPeerMetaKnowledge] = useState(false);
   const [isComparisonUserModalOpen, setIsComparisonUserModalOpen] = useState(false);
   const [isComparisonUserLoading, setIsComparisonUserLoading] = useState(false);
@@ -3621,6 +3571,50 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [peerSlides, setPeerSlides] = useState<any[]>([]);
   const [peerSemanticData, setPeerSemanticData] = useState<Record<number, any[]>>({});
   const [peerNetworkNodePositions, setPeerNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [peerInferenceAuthorFilter, setPeerInferenceAuthorFilter] = useState<string | null>(null);
+  const [isPeerInferenceUserModalOpen, setIsPeerInferenceUserModalOpen] = useState(false);
+  const peerInferenceUserPendingRef = useRef(false);
+  const previousComparisonActivityModeRef = useRef(isComparisonActivityMode);
+
+  useEffect(() => {
+    let isCancelled = false;
+    const loadIncomingPeerInferences = async () => {
+      if (!isPeerInferenceResultDisplayMode || !username || !peerInferenceAuthorFilter) {
+        if (!isCancelled) {
+          setIncomingPeerInferenceRows([]);
+          setIsPeerInferenceResultLoading(false);
+        }
+        return;
+      }
+      setIsPeerInferenceResultLoading(true);
+      try {
+        const rows = await loadPeerTripleRecordsTargetingUser(
+          username,
+          peerInferenceAuthorFilter || undefined
+        );
+        if (!isCancelled) {
+          setIncomingPeerInferenceRows(rows);
+        }
+      } catch (error) {
+        console.warn('[MelageEditor] Failed to load incoming peer inference rows', error);
+        if (!isCancelled) {
+          setIncomingPeerInferenceRows([]);
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsPeerInferenceResultLoading(false);
+        }
+      }
+    };
+    loadIncomingPeerInferences();
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    isPeerInferenceResultDisplayMode,
+    username,
+    peerInferenceAuthorFilter
+  ]);
 
   useEffect(() => {
     if (isMetaCognitionActivityMode !== isComparisonActivityMode) {
@@ -3703,6 +3697,44 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
     return targetRow.peerMetaNotes as Record<number, { goal: string; means: string; reason: string }>;
   }, [isViewingPeerMetaKnowledge, activeRowContext, semanticData]);
+  const activePeerInferenceContext = useMemo(() => {
+    if (!isPeerInferenceResultDisplayMode) {
+      return undefined;
+    }
+    if (!activeRowContext) {
+      return undefined;
+    }
+    const slideRows = semanticData[activeRowContext.slideIndex];
+    if (!Array.isArray(slideRows)) {
+      return undefined;
+    }
+    const targetRow = slideRows[activeRowContext.rowIndex];
+    if (!targetRow) {
+      return undefined;
+    }
+    const tripleId = getRowTripleId(targetRow, activeRowContext.slideIndex, activeRowContext.rowIndex);
+    const info = incomingPeerInferenceNotesByTriple.get(tripleId);
+    if (!info) {
+      return undefined;
+    }
+    const indices = info.areaIndices.length > 0
+      ? info.areaIndices
+      : Array.from({ length: META_COGNITION_AREA_COUNT }, (_, idx) => idx);
+    const areaNotes: Record<number, { goal: string; means: string; reason: string }> = {};
+    indices.forEach((idx) => {
+      areaNotes[idx] = { ...info.note };
+    });
+    return {
+      notes: areaNotes,
+      author: info.author || null,
+      areaIndices: indices
+    };
+  }, [
+    isPeerInferenceResultDisplayMode,
+    activeRowContext,
+    semanticData,
+    incomingPeerInferenceNotesByTriple
+  ]);
   const jsonImportInputRef = useRef<HTMLInputElement | null>(null);
   const peerComparisonInputRef = useRef<HTMLInputElement | null>(null);
   const DIVIDER_HEIGHT = 8;
@@ -3713,16 +3745,12 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   }, []);
 
   const handleSemanticTableViewToggle = useCallback((view: SemanticTableViewMode) => {
-    setSemanticTableView((prevView) => {
-      setIsSemanticTableVisible((prevVisible) => {
-        if (prevView === view) {
-          return !prevVisible;
-        }
-        return true;
-      });
-      return view;
+    setIsSemanticTableVisible((prevVisible) => {
+      const isSameView = semanticTableView === view;
+      return isSameView ? !prevVisible : true;
     });
-  }, []);
+    setSemanticTableView((prevView) => (prevView === view ? prevView : view));
+  }, [semanticTableView]);
 
   const buildBaseMetaInferenceRows = useCallback((ownUser?: string | null, peerUser?: string | null): PeerTripleRecord[] => {
     if (!isComparisonActivityMode || !peerUser) {
@@ -4008,6 +4036,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       setComparisonActivityUser(null);
       setIsComparisonUserModalOpen(false);
       setIsPeerMetaKnowledgeDisplayMode(false);
+      setIsPeerInferenceResultDisplayMode(false);
+      setIncomingPeerInferenceRows([]);
     }
   }, []);
 
@@ -4023,12 +4053,54 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
   }, [isComparisonActivityMode, isPeerMetaKnowledgeDisplayMode]);
 
+  useEffect(() => {
+    const wasComparisonMode = previousComparisonActivityModeRef.current;
+    if (!isComparisonActivityMode && wasComparisonMode) {
+      setIsPeerInferenceResultDisplayMode(false);
+      setIncomingPeerInferenceRows([]);
+    }
+    previousComparisonActivityModeRef.current = isComparisonActivityMode;
+  }, [isComparisonActivityMode]);
+
+  const openPeerInferenceUserModal = useCallback((requireSelection: boolean = false) => {
+    peerInferenceUserPendingRef.current = requireSelection;
+    setIsPeerInferenceUserModalOpen(true);
+  }, []);
+
+  const closePeerInferenceUserModal = useCallback(() => {
+    setIsPeerInferenceUserModalOpen(false);
+    if (peerInferenceUserPendingRef.current) {
+      peerInferenceUserPendingRef.current = false;
+      setIsPeerInferenceResultDisplayMode(false);
+      setPeerInferenceAuthorFilter(null);
+      setIncomingPeerInferenceRows([]);
+    }
+  }, []);
+
+  const handlePeerInferenceResultUserSelect = useCallback(async (authorUsername: string) => {
+    setPeerInferenceAuthorFilter(authorUsername);
+    setIsPeerInferenceResultDisplayMode(true);
+    peerInferenceUserPendingRef.current = false;
+  }, []);
+
   const handlePeerMetaKnowledgeDisplayToggle = useCallback((checked: boolean) => {
     if (!isComparisonActivityMode) {
       return;
     }
     setIsPeerMetaKnowledgeDisplayMode(checked);
   }, [isComparisonActivityMode]);
+
+  const handlePeerInferenceResultDisplayToggle = useCallback((checked: boolean) => {
+    if (checked) {
+      setIsPeerInferenceResultDisplayMode(true);
+      openPeerInferenceUserModal(true);
+    } else {
+      peerInferenceUserPendingRef.current = false;
+      setIsPeerInferenceResultDisplayMode(false);
+      setPeerInferenceAuthorFilter(null);
+      setIncomingPeerInferenceRows([]);
+    }
+  }, [openPeerInferenceUserModal]);
 
   const applyImportedEditorState = useCallback((payload: any) => {
     if (!payload || typeof payload !== 'object') {
@@ -8165,6 +8237,11 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         onTogglePeerMetaKnowledgeDisplayMode={handlePeerMetaKnowledgeDisplayToggle}
         onSavePeerMetaKnowledge={handleSavePeerMetaKnowledge}
         isPeerMetaKnowledgeSaving={isSavingPeerMetaKnowledge}
+        isPeerInferenceResultDisplayMode={isPeerInferenceResultDisplayMode}
+        onTogglePeerInferenceResultDisplayMode={handlePeerInferenceResultDisplayToggle}
+        isPeerInferenceResultLoading={isPeerInferenceResultLoading}
+        peerInferenceResultUser={peerInferenceAuthorFilter}
+        onOpenPeerInferenceResultSelector={() => openPeerInferenceUserModal(false)}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -8694,6 +8771,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                     onPersistAreaNote={persistMetaNoteForRow}
                     rowContextNotes={activeRowMetaNotes}
                     peerRowContextNotes={activeRowPeerMetaNotes}
+                    peerInferenceContext={activePeerInferenceContext}
                     showPeerNotes={isViewingPeerMetaKnowledge}
                     isMetaCognitionActivityMode={isMetaCognitionActivityMode}
                     activeRowContext={activeRowContext}
@@ -8805,6 +8883,22 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           onClose={closePeerMetaCognitionModal}
           onSelectUser={handlePeerMetaCognitionUserSelect}
           initialSelectedUser={peerMetaCognitionUser}
+          heading="他者スライドを参照するユーザーを選択"
+          description="ビューに表示する他者の教材を選んでください。"
+          confirmLabel="このユーザーを読み込む"
+          radioGroupName="peer-metacognition-user"
+        />
+      )}
+
+      {isPeerInferenceUserModalOpen && (
+        <ComparisonUserModal
+          onClose={closePeerInferenceUserModal}
+          onSelectUser={handlePeerInferenceResultUserSelect}
+          initialSelectedUser={peerInferenceAuthorFilter}
+          heading="推察結果を表示するユーザーを選択"
+          description="あなたの教材にメタ認知的推察を残したユーザーを選択します。"
+          confirmLabel="このユーザーの推察を表示"
+          radioGroupName="peer-inference-user"
         />
       )}
       

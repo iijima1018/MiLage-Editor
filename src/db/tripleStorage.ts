@@ -303,6 +303,53 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
   }
 };
 
+export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, authorUsername?: string): Promise<PeerTripleRecord[]> => {
+  const db = await getDatabase();
+  if (!db) return [];
+  try {
+    let query = `SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, is_inference, created_at, updated_at FROM ${PEER_TRIPLE_TABLE} WHERE peer_username = $peer`;
+    const params: any = { $peer: peerUsername };
+    if (authorUsername) {
+      query += ` AND own_username = $own`;
+      params.$own = authorUsername;
+    }
+    query += ` AND is_inference = 1`;
+    query += ` ORDER BY updated_at DESC;`;
+    const stmt = db.prepare(query);
+    stmt.bind(params);
+    const results: PeerTripleRecord[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      results.push({
+        ownUsername: String(row.own_username),
+        peerUsername: String(row.peer_username),
+        tripleId: String(row.triple_id),
+        slideIndex: Number(row.slide_index) || 0,
+        startLine: Number(row.start_line) || 0,
+        endLine: Number(row.end_line) || 0,
+        subject: String(row.subject) || '',
+        subjectPosition: Number(row.subject_position) || 0,
+        predicate: String(row.predicate) || '',
+        object: String(row.object) || '',
+        objectPosition: Number(row.object_position) || 0,
+        visibility: normalizeVisibility(row.visibility),
+        metaCognition: row.meta_cognition ? String(row.meta_cognition) : undefined,
+        metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
+        metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
+        metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
+        isInference: row.is_inference ? Boolean(row.is_inference) : false,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at)
+      });
+    }
+    stmt.free();
+    return results;
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to load peer triple records targeting user', error);
+    return [];
+  }
+};
+
 export const deletePeerTripleRecord = async (ownUsername: string, peerUsername: string, tripleId: string) => {
   const db = await getDatabase();
   if (!db) return;

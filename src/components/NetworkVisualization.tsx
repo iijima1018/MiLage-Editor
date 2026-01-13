@@ -22,6 +22,12 @@ const NODE_COLORS = {
 
 const META_COGNITION_AREA_COUNT = 7;
 
+const describeVisibility = (value?: string) => {
+  if (value === 'explicit') return '明示';
+  if (value === 'implicit') return '暗黙';
+  return '未設定';
+};
+
 const NodeContextMenu = ({ x, y, onClose, onDelete, onStartEdge }: { x: number; y: number; onClose: () => void; onDelete: () => void; onStartEdge?: () => void }) => (
   <div
     className="network-context-menu fixed bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-50 min-w-[160px]"
@@ -226,6 +232,7 @@ export default function NetworkVisualization({
   peerMetaCognitionUser,
   isComparisonActivityMode,
   isMetaCognitionActivityMode,
+  isViewingPeerMetaKnowledge,
   metaInferenceAttributesByTriple,
   metaInferenceMetaByTriple,
   onPersistMetaInferenceVisibility,
@@ -631,16 +638,23 @@ export default function NetworkVisualization({
           ensureNodeExists(row.object);
 
           const tripleId = getRowTripleId(row, Number.isNaN(numericSlideIndex) ? 0 : numericSlideIndex, rowIdx);
-          let visibility = row.visibility;
-          if (shouldApplyInferenceVisibility) {
-            visibility = '';
-            if (metaInferenceAttributesByTriple instanceof Map) {
-              const overrides = metaInferenceAttributesByTriple.get(tripleId);
-              if (overrides && overrides.visibility) {
-                visibility = overrides.visibility;
-              }
+          const baseVisibility = typeof row.visibility === 'string' ? row.visibility : '';
+          let effectiveVisibility = baseVisibility;
+          let inferredVisibility = '';
+          if (metaInferenceAttributesByTriple instanceof Map) {
+            const overrides = metaInferenceAttributesByTriple.get(tripleId);
+            if (overrides && typeof overrides.visibility === 'string' && overrides.visibility.trim() !== '') {
+              inferredVisibility = overrides.visibility;
             }
           }
+          if (shouldApplyInferenceVisibility && inferredVisibility) {
+            effectiveVisibility = inferredVisibility;
+          }
+          const hasVisibilityMismatch = Boolean(
+            isViewingPeerMetaKnowledge &&
+            (inferredVisibility || baseVisibility) &&
+            (inferredVisibility || '') !== (baseVisibility || '')
+          );
           const metaSource = (() => {
             if (shouldUseMetaInferenceMeta) {
               const map = metaInferenceMetaByTriple as Map<string, string> | undefined;
@@ -658,17 +672,51 @@ export default function NetworkVisualization({
             highlight: '#000000',
             hover: '#000000'
           };
-          if (visibility === 'explicit') {
+          if (effectiveVisibility === 'explicit') {
             edgeColor.color = '#86efac';
             edgeColor.highlight = '#4ade80';
             edgeColor.hover = '#22c55e';
-          } else if (visibility === 'implicit') {
+          } else if (effectiveVisibility === 'implicit') {
             edgeColor.color = '#7dd3fc';
             edgeColor.highlight = '#38bdf8';
             edgeColor.hover = '#0ea5e9';
           }
-          const edgeHasEmphasis = visibility === 'explicit' || visibility === 'implicit';
+          const edgeHasEmphasis = effectiveVisibility === 'explicit' || effectiveVisibility === 'implicit';
           const isMetaUnused = !metaSource || String(metaSource).trim() === '';
+          const shadowConfig = (() => {
+            if (hasVisibilityMismatch) {
+              return {
+                enabled: true,
+                color: '#f97316',
+                size: 10,
+                x: 0,
+                y: 0
+              };
+            }
+            if (edgeHasEmphasis) {
+              return {
+                enabled: true,
+                color: '#000000',
+                size: 2,
+                x: 0,
+                y: 0
+              };
+            }
+            return {
+              enabled: false,
+              color: '#000000',
+              size: 0,
+              x: 0,
+              y: 0
+            };
+          })();
+          const dashPattern = hasVisibilityMismatch ? [2, 4] : (isMetaUnused ? [5, 5] : false);
+          const edgeWidth = hasVisibilityMismatch ? 4 : 2;
+          const hoverWidth = hasVisibilityMismatch ? 5 : 4;
+          const selectionWidth = hasVisibilityMismatch ? 5 : 4;
+          const mismatchTooltip = hasVisibilityMismatch
+            ? `顕在性の差異\n推察: ${describeVisibility(inferredVisibility)} / 他者: ${describeVisibility(baseVisibility)}`
+            : undefined;
           // Generate a stable edge ID based on slide/row indices if row.id is not set
           const fallbackEdgeId = `edge_${slideIndex}_${rowIdx}`;
           const thisEdgeId = row.id != null ? row.id : fallbackEdgeId;
@@ -685,14 +733,8 @@ export default function NetworkVisualization({
               }
             },
             color: edgeColor,
-            shadow: {
-              enabled: edgeHasEmphasis,
-              color: '#000000',
-              size: edgeHasEmphasis ? 2 : 0,
-              x: 0,
-              y: 0
-            },
-            dashes: isMetaUnused ? [5, 5] : false,
+            shadow: shadowConfig,
+            dashes: dashPattern,
             font: {
               color: '#374151',
               strokeWidth: 3,
@@ -704,9 +746,14 @@ export default function NetworkVisualization({
               enabled: true,
               type: 'dynamic'
             },
-            width: 2,
-            hoverWidth: 4,
-            selectionWidth: 4
+            width: edgeWidth,
+            hoverWidth,
+            selectionWidth,
+            title: mismatchTooltip,
+            melageVisibilityMismatch: hasVisibilityMismatch ? {
+              base: baseVisibility,
+              inferred: inferredVisibility
+            } : undefined
           };
 
           if (row.subject === row.object) {
@@ -799,7 +846,8 @@ export default function NetworkVisualization({
     metaInferenceAttributesByTriple,
     shouldApplyInferenceVisibility,
     metaInferenceMetaByTriple,
-    shouldUseMetaInferenceMeta
+    shouldUseMetaInferenceMeta,
+    isViewingPeerMetaKnowledge
   ]);
 
   useEffect(() => {

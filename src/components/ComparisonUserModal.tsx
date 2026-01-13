@@ -6,9 +6,27 @@ interface ComparisonUserModalProps {
   onClose: () => void;
   onSelectUser: (username: string) => Promise<void>;
   initialSelectedUser?: string | null;
+  heading?: string;
+  description?: string;
+  confirmLabel?: string;
+  searchPlaceholder?: string;
+  radioGroupName?: string;
+  emptyStateText?: string;
+  loadingText?: string;
 }
 
-const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({ onClose, onSelectUser, initialSelectedUser }) => {
+const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({
+  onClose,
+  onSelectUser,
+  initialSelectedUser,
+  heading = '比較活動ユーザーを選択',
+  description = 'データベースに保存されたユーザーを選んで比較活動モードを開始します。',
+  confirmLabel = 'このユーザーを読み込む',
+  searchPlaceholder = 'ユーザー名で検索',
+  radioGroupName = 'comparison-user',
+  emptyStateText = 'ユーザーが見つかりませんでした',
+  loadingText = '読み込み中...'
+}) => {
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [searchText, setSearchText] = useState('');
   const [selectedUser, setSelectedUser] = useState(initialSelectedUser || '');
@@ -74,8 +92,8 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({ onClose, onSe
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
           <div>
-            <h2 className="text-xl font-semibold text-gray-900">比較活動ユーザーを選択</h2>
-            <p className="text-sm text-gray-500 mt-1">データベースに保存されたユーザーを選んで比較活動モードを開始します。</p>
+            <h2 className="text-xl font-semibold text-gray-900">{heading}</h2>
+            <p className="text-sm text-gray-500 mt-1">{description}</p>
           </div>
           <button onClick={onClose} className="p-2 rounded-full hover:bg-gray-100" aria-label="閉じる">
             <X size={18} />
@@ -90,7 +108,7 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({ onClose, onSe
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="ユーザー名で検索"
+                placeholder={searchPlaceholder}
                 className="flex-1 ml-2 text-sm outline-none"
               />
             </div>
@@ -107,9 +125,9 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({ onClose, onSe
 
           <div className="border border-gray-200 rounded-lg h-64 overflow-auto bg-gray-50">
             {isLoadingUsers ? (
-              <div className="flex items-center justify-center h-full text-sm text-gray-500">読み込み中...</div>
+              <div className="flex items-center justify-center h-full text-sm text-gray-500">{loadingText}</div>
             ) : filteredUsers.length === 0 ? (
-              <div className="flex items-center justify-center h-full text-sm text-gray-500">ユーザーが見つかりませんでした</div>
+              <div className="flex items-center justify-center h-full text-sm text-gray-500">{emptyStateText}</div>
             ) : (
               <ul className="divide-y divide-gray-200">
                 {filteredUsers.map((user) => (
@@ -117,7 +135,7 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({ onClose, onSe
                     <label className="flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-gray-50">
                       <input
                         type="radio"
-                        name="comparison-user"
+                        name={radioGroupName}
                         value={user.username}
                         checked={selectedUser === user.username}
                         onChange={() => setSelectedUser(user.username)}
@@ -151,7 +169,7 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({ onClose, onSe
               className="px-4 py-2 text-sm rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-60"
               disabled={!selectedUser || isApplying}
             >
-              {isApplying ? '読み込み中...' : 'このユーザーを読み込む'}
+              {isApplying ? '読み込み中...' : confirmLabel}
             </button>
           </div>
         </div>
