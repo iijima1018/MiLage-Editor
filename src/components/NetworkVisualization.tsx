@@ -271,6 +271,7 @@ export default function NetworkVisualization({
     hasAssociation: boolean;
     metacognitionAreaIndex?: number;
     tripleId?: string | null;
+    lineSelectionSlideIndex?: number | null;
   } | null>(null);
   const [nodeContextMenu, setNodeContextMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null);
   const semanticNodeColorOverrides = useRef<Record<string, 'default' | 'orange'>>({});
@@ -595,11 +596,16 @@ export default function NetworkVisualization({
       const edges: any[] = [];
       const nodeMap = new Map<string, any>();
 
+      // When viewing peer meta knowledge, use peerSemanticData for tripleId matching
+      const effectiveSemanticData = isViewingPeerMetaKnowledge && peerSemanticData && Object.keys(peerSemanticData).length > 0
+        ? peerSemanticData
+        : semanticData;
+
       const selectedNodeIds = new Set<string>();
       try {
         if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
           let global = 0;
-          for (const [sIdx, sData] of Object.entries(semanticData as any)) {
+          for (const [sIdx, sData] of Object.entries(effectiveSemanticData as any)) {
             const arr = Array.isArray(sData) ? (sData as any[]) : [];
             for (let r = 0; r < arr.length; r++) {
               if (global === selectedSemanticRow) {
@@ -628,7 +634,7 @@ export default function NetworkVisualization({
         nodeMap.set(nodeId, node);
       };
 
-      Object.entries((semanticData as any) || {}).forEach(([slideIndex, slideData]: any) => {
+      Object.entries((effectiveSemanticData as any) || {}).forEach(([slideIndex, slideData]: any) => {
         const numericSlideIndex = Number(slideIndex);
         slideData?.forEach((row: any, rowIdx: number) => {
           if (!row?.subject || !row?.object) return;
@@ -638,8 +644,10 @@ export default function NetworkVisualization({
           ensureNodeExists(row.object);
 
           const tripleId = getRowTripleId(row, Number.isNaN(numericSlideIndex) ? 0 : numericSlideIndex, rowIdx);
-          const baseVisibility = typeof row.visibility === 'string' ? row.visibility : '';
-          let effectiveVisibility = baseVisibility;
+          const peerVisibility = typeof row.visibility === 'string' ? row.visibility : '';
+          const baseVisibility = peerVisibility;
+          const isInferenceContext = isComparisonActivityMode && isMetaCognitionActivityMode;
+          let effectiveVisibility = isInferenceContext ? '' : peerVisibility;
           let inferredVisibility = '';
           if (metaInferenceAttributesByTriple instanceof Map) {
             const overrides = metaInferenceAttributesByTriple.get(tripleId);
@@ -652,8 +660,9 @@ export default function NetworkVisualization({
           }
           const hasVisibilityMismatch = Boolean(
             isViewingPeerMetaKnowledge &&
-            (inferredVisibility || baseVisibility) &&
-            (inferredVisibility || '') !== (baseVisibility || '')
+            inferredVisibility &&
+            baseVisibility &&
+            inferredVisibility !== baseVisibility
           );
           const metaSource = (() => {
             if (shouldUseMetaInferenceMeta) {
@@ -672,7 +681,11 @@ export default function NetworkVisualization({
             highlight: '#000000',
             hover: '#000000'
           };
-          if (effectiveVisibility === 'explicit') {
+          if (hasVisibilityMismatch) {
+            edgeColor.color = '#f97316';
+            edgeColor.highlight = '#ea580c';
+            edgeColor.hover = '#fb923c';
+          } else if (effectiveVisibility === 'explicit') {
             edgeColor.color = '#86efac';
             edgeColor.highlight = '#4ade80';
             edgeColor.hover = '#22c55e';
@@ -687,8 +700,8 @@ export default function NetworkVisualization({
             if (hasVisibilityMismatch) {
               return {
                 enabled: true,
-                color: '#f97316',
-                size: 10,
+                color: '#fb923c',
+                size: 18,
                 x: 0,
                 y: 0
               };
@@ -710,10 +723,10 @@ export default function NetworkVisualization({
               y: 0
             };
           })();
-          const dashPattern = hasVisibilityMismatch ? [2, 4] : (isMetaUnused ? [5, 5] : false);
-          const edgeWidth = hasVisibilityMismatch ? 4 : 2;
-          const hoverWidth = hasVisibilityMismatch ? 5 : 4;
-          const selectionWidth = hasVisibilityMismatch ? 5 : 4;
+          const dashPattern = hasVisibilityMismatch ? [1, 3] : (isMetaUnused ? [5, 5] : false);
+          const edgeWidth = hasVisibilityMismatch ? 6 : 2;
+          const hoverWidth = hasVisibilityMismatch ? 7 : 4;
+          const selectionWidth = hasVisibilityMismatch ? 7 : 4;
           const mismatchTooltip = hasVisibilityMismatch
             ? `顕在性の差異\n推察: ${describeVisibility(inferredVisibility)} / 他者: ${describeVisibility(baseVisibility)}`
             : undefined;
@@ -753,7 +766,11 @@ export default function NetworkVisualization({
             melageVisibilityMismatch: hasVisibilityMismatch ? {
               base: baseVisibility,
               inferred: inferredVisibility
-            } : undefined
+            } : undefined,
+            // Store slide/row/triple info directly on edge for reliable lookup
+            melageSlideIndex: numericSlideIndex,
+            melageRowIndex: rowIdx,
+            melageTripleId: tripleId
           };
 
           if (row.subject === row.object) {
@@ -837,6 +854,7 @@ export default function NetworkVisualization({
     }
   }, [
     semanticData,
+    peerSemanticData,
     selectedSemanticRow,
     updateEdgeMetaInfo,
     setIsLoading,
@@ -1516,6 +1534,24 @@ export default function NetworkVisualization({
           }
           if (!edge) return null;
 
+          // Debug: Log edge properties to verify melageSlideIndex/melageRowIndex are present
+          console.debug('[locateEdgeContext] edge=', edgeId, 'melageSlideIndex=', edge.melageSlideIndex, 'melageRowIndex=', edge.melageRowIndex, 'melageTripleId=', edge.melageTripleId);
+
+          // First, check if edge has embedded slide/row info (most reliable)
+          if (typeof edge.melageSlideIndex === 'number' && typeof edge.melageRowIndex === 'number') {
+            const semanticDataLatest = semanticDataRef.current || {};
+            const slideRows = semanticDataLatest[edge.melageSlideIndex];
+            const resolvedRow = Array.isArray(slideRows) ? slideRows[edge.melageRowIndex] : null;
+            return {
+              edgeId,
+              edge,
+              slideIndex: edge.melageSlideIndex,
+              rowIndex: edge.melageRowIndex,
+              row: resolvedRow,
+              tripleId: edge.melageTripleId ?? null
+            };
+          }
+
           let foundSlideIdx: number | null = null;
           let foundLocalIdx: number | null = null;
           const semanticDataLatest = semanticDataRef.current || {};
@@ -1784,7 +1820,10 @@ export default function NetworkVisualization({
                 lineRanges: lineRangesToAdd,
                 edgeId: edgeContextInfo.edgeId,
                 hasAssociation: Array.isArray(edgeContextInfo.row?.lineRanges) && edgeContextInfo.row.lineRanges.length > 0,
-                tripleId: edgeContextInfo.tripleId ?? null
+                tripleId: edgeContextInfo.tripleId ?? null,
+                lineSelectionSlideIndex: typeof scc.lineSelectionSlideIndex === 'number'
+                  ? scc.lineSelectionSlideIndex
+                  : (typeof edgeContextInfo.slideIndex === 'number' ? edgeContextInfo.slideIndex : null)
               });
               return; // wait for explicit/implicit selection via context menu
 
@@ -2486,7 +2525,10 @@ export default function NetworkVisualization({
         slideIndex,
         rowIndex,
         lineRanges,
-        tripleId: edgeContextMenu.tripleId || null
+        tripleId: edgeContextMenu.tripleId || null,
+        lineSelectionSlideIndex: typeof edgeContextMenu.lineSelectionSlideIndex === 'number'
+          ? edgeContextMenu.lineSelectionSlideIndex
+          : undefined
       });
       if (lineRanges.length > 0) {
         clearSlideContentSelectionState();
@@ -2728,15 +2770,32 @@ export default function NetworkVisualization({
         setMetaCognitionLinkArea(null);
       }
       if (typeof setMetaCognitionContextMenu === 'function') {
+        const rowContext = edgeContextMenu.slideIndex != null && edgeContextMenu.rowIndex != null
+          ? { slideIndex: edgeContextMenu.slideIndex, rowIndex: edgeContextMenu.rowIndex }
+          : undefined;
+        const resolvedSlideIndex = rowContext?.slideIndex ?? 0;
+        const resolvedRowIndex = rowContext?.rowIndex ?? 0;
+        const latestSemantic = semanticDataRef.current || {};
+        const targetRow = Array.isArray(latestSemantic?.[resolvedSlideIndex])
+          ? latestSemantic[resolvedSlideIndex]?.[resolvedRowIndex]
+          : undefined;
+        const derivedTripleId = (() => {
+          if (edgeContextMenu.tripleId) {
+            return edgeContextMenu.tripleId;
+          }
+          if (targetRow) {
+            return getRowTripleId(targetRow, resolvedSlideIndex, resolvedRowIndex);
+          }
+          return undefined;
+        })();
+        console.debug('[handleEdgeOpenMetaCognition] edgeContextMenu=', edgeContextMenu, 'rowContext=', rowContext, 'derivedTripleId=', derivedTripleId);
         setMetaCognitionContextMenu({
           areaIndex: fallbackAreaIndex,
           anchor,
           suppressHighlight: targetAreas.length === 0,
-          rowContext:
-            edgeContextMenu.slideIndex != null && edgeContextMenu.rowIndex != null
-              ? { slideIndex: edgeContextMenu.slideIndex, rowIndex: edgeContextMenu.rowIndex }
-              : undefined,
-          tripleId: edgeContextMenu.tripleId ?? undefined
+          rowContext,
+          tripleId: derivedTripleId,
+          uid: Date.now()
         });
       }
     } catch (e) {

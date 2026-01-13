@@ -265,6 +265,7 @@ app.post('/api/peer-triples/save', (req, res) => {
           meta_cognition_1,
           meta_cognition_2,
           meta_cognition_3,
+          is_inference,
           created_at,
           updated_at
         ) VALUES (
@@ -284,6 +285,7 @@ app.post('/api/peer-triples/save', (req, res) => {
           '${escapeSql(record.metaCognition1)}',
           '${escapeSql(record.metaCognition2)}',
           '${escapeSql(record.metaCognition3)}',
+          1,
           datetime('now'),
           datetime('now')
         )
@@ -301,6 +303,57 @@ app.post('/api/peer-triples/save', (req, res) => {
   } catch (error) {
     console.error('[Server] Failed to save peer triple records:', error);
     res.status(500).json({ success: false, error: 'ピア推察データの保存に失敗しました' });
+  }
+});
+
+// ピアの推察メタ認知知識を取得
+app.get('/api/peer-triples/list', (req, res) => {
+  const ownUsername = (req.query.ownUsername || req.query.own || '').trim();
+  const peerUsername = (req.query.peerUsername || req.query.peer || '').trim();
+
+  if (!ownUsername || !peerUsername) {
+    return res.status(400).json({ success: false, error: 'ownUsername と peerUsername が必要です' });
+  }
+
+  try {
+    const escapedOwn = escapeSql(ownUsername);
+    const escapedPeer = escapeSql(peerUsername);
+    const query = `
+      SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line,
+             subject, subject_position, predicate, object, object_position,
+             visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3,
+             is_inference, created_at, updated_at
+      FROM peer_triple_records
+      WHERE own_username = '${escapedOwn}' AND peer_username = '${escapedPeer}'
+      ORDER BY updated_at DESC
+    `;
+    const result = db.exec(query);
+    const records = (result[0]?.values || []).map((row) => ({
+      ownUsername: row[0],
+      peerUsername: row[1],
+      tripleId: row[2],
+      slideIndex: toInteger(row[3], 0),
+      startLine: toInteger(row[4], 0),
+      endLine: toInteger(row[5], 0),
+      subject: row[6] || '',
+      subjectPosition: toInteger(row[7], 0),
+      predicate: row[8] || '',
+      object: row[9] || '',
+      objectPosition: toInteger(row[10], 0),
+      visibility: row[11] || '',
+      metaCognition: row[12] || '',
+      metaCognition1: row[13] || '',
+      metaCognition2: row[14] || '',
+      metaCognition3: row[15] || '',
+      isInference: row[16] ? true : false,
+      createdAt: row[17],
+      updatedAt: row[18]
+    }));
+
+    return res.json({ success: true, records });
+  } catch (error) {
+    console.error('[Server] Failed to load peer triple records:', error);
+    return res.status(500).json({ success: false, error: 'ピア推察データの取得に失敗しました' });
   }
 });
 
@@ -369,6 +422,7 @@ const startServer = async () => {
     `);
 
     ensureColumnExists(db, 'peer_triple_records', 'meta_cognition', 'TEXT');
+    ensureColumnExists(db, 'peer_triple_records', 'is_inference', 'INTEGER DEFAULT 1');
     
     saveDatabase();
     

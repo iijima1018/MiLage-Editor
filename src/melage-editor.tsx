@@ -26,7 +26,7 @@ import {
   ZoomOut
 } from 'lucide-react';
 import { htmlToMarkdown, parseMarkdown, calculateSlideStartLine, findTextPosition } from './utils/markdown';
-import { saveEditorStateApi, loadEditorStateApi, savePeerTripleRecordsApi } from './db/apiClient';
+import { saveEditorStateApi, loadEditorStateApi, savePeerTripleRecordsApi, loadPeerTripleRecordsApi } from './db/apiClient';
 import { savePeerTripleRecord, loadPeerTripleRecords, loadPeerTripleRecordsTargetingUser, type PeerTripleRecord } from './db/tripleStorage';
 import Header from './components/Header';
 import Toolbar from './components/Toolbar';
@@ -406,7 +406,8 @@ const UnifiedSemanticEditor = ({
   onPersistMetaInferenceVisibility,
   metaInferenceMetaByTriple,
   onPersistMetaInferenceMetacognition,
-  isViewingPeerMetaKnowledge = false
+  isViewingPeerMetaKnowledge = false,
+  pendingMetaInferenceNotes = new Map()
 }: any) => {
   console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -477,7 +478,7 @@ const UnifiedSemanticEditor = ({
 
   const getDisplayVisibility = useCallback((row: any) => {
     const tripleId = getRowTripleId(row, row?.originalSlideIndex ?? 0, row?.localIndex ?? 0);
-    if (isPeerInferenceContext && metaInferenceAttributesByTriple instanceof Map) {
+    if (isPeerInferenceContext && metaInferenceAttributesByTriple instanceof Map && !row?.visibility) {
       const inferenceAttrs = metaInferenceAttributesByTriple.get(tripleId);
       if (inferenceAttrs && inferenceAttrs.visibility) {
         return inferenceAttrs.visibility;
@@ -1443,7 +1444,10 @@ const UnifiedSemanticEditor = ({
                                     slideIndex: originalSlideIndex,
                                     rowIndex: localIndex,
                                     lineRanges: lineRangesToApply,
-                                    tripleId
+                                    tripleId,
+                                    lineSelectionSlideIndex: typeof slideContentContextMenu.lineSelectionSlideIndex === 'number'
+                                      ? slideContentContextMenu.lineSelectionSlideIndex
+                                      : undefined
                                   });
                                 } catch (error) {
                                   console.warn('[UnifiedSemanticEditor] Failed to persist inference visibility from slide context', error);
@@ -1559,6 +1563,10 @@ const UnifiedSemanticEditor = ({
                     record.metaCognition2 ||
                     record.metaCognition3
                   );
+                  const pendingNote = pendingMetaInferenceNotes.get(record.tripleId);
+                  const displayGoal = pendingNote?.goal ?? record.metaCognition1 ?? '';
+                  const displayMeans = pendingNote?.means ?? record.metaCognition2 ?? '';
+                  const displayReason = pendingNote?.reason ?? record.metaCognition3 ?? '';
                   const formattedMetaKnowledge = (() => {
                     if (!record.metaCognition) {
                       return '';
@@ -1596,14 +1604,14 @@ const UnifiedSemanticEditor = ({
                       <td className="border border-gray-300 p-2 break-words" title={formattedMetaKnowledge}>
                         {formattedMetaKnowledge}
                       </td>
-                      <td className="border border-gray-300 p-2 break-words" title={record.metaCognition1 || ''}>
-                        {record.metaCognition1 || ''}
+                      <td className="border border-gray-300 p-2 break-words" title={displayGoal}>
+                        {displayGoal}
                       </td>
-                      <td className="border border-gray-300 p-2 break-words" title={record.metaCognition2 || ''}>
-                        {record.metaCognition2 || ''}
+                      <td className="border border-gray-300 p-2 break-words" title={displayMeans}>
+                        {displayMeans}
                       </td>
-                      <td className="border border-gray-300 p-2 break-words" title={record.metaCognition3 || ''}>
-                        {record.metaCognition3 || ''}
+                      <td className="border border-gray-300 p-2 break-words" title={displayReason}>
+                        {displayReason}
                       </td>
                     </tr>
                   );
@@ -2700,8 +2708,9 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     }
   }, [highlightedIndices]);
 
-  // Track the current row context to detect edge changes
+  // Track the current row context and tripleId to detect edge changes
   const [currentRowContext, setCurrentRowContext] = useState<{ slideIndex: number; rowIndex: number } | null>(null);
+  const [currentTripleId, setCurrentTripleId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!menuRequest || typeof menuRequest.areaIndex !== 'number') {
@@ -2712,14 +2721,19 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
       return;
     }
     
-    // Check if the row context has changed (different edge selected)
+    // Check if the row context or tripleId has changed (different edge selected)
     const newRowContext = menuRequest.rowContext || null;
+    const newTripleId = menuRequest.tripleId || null;
     const contextChanged = 
       (currentRowContext?.slideIndex !== newRowContext?.slideIndex) ||
-      (currentRowContext?.rowIndex !== newRowContext?.rowIndex);
+      (currentRowContext?.rowIndex !== newRowContext?.rowIndex) ||
+      (currentTripleId !== newTripleId);
     
     if (contextChanged) {
       setCurrentRowContext(newRowContext);
+      setCurrentTripleId(newTripleId);
+      // Clear draft notes when switching to a different edge
+      setDraftNotes({});
     }
     
     if (!menuRequest.suppressHighlight) {
@@ -2749,7 +2763,8 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
 
   const getAreaNotes = (idx: number) => {
     const empty = { goal: '', means: '', reason: '' };
-    const notesForArea = rowContextNotes && rowContextNotes[idx] ? rowContextNotes[idx] : null;
+    const sourceNotes = rowContextNotes ?? metaCognitionNotes;
+    const notesForArea = sourceNotes && sourceNotes[idx] ? sourceNotes[idx] : null;
     const baseNotes = notesForArea ? { ...empty, ...notesForArea } : empty;
     const draftKey = getDraftKey(idx);
     const draft = draftNotes[draftKey];
@@ -2794,8 +2809,22 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
     const targetRowContext = menuRequest?.rowContext || activeRowContext;
     if (typeof onPersistAreaNote === 'function' && targetRowContext) {
       onPersistAreaNote(idx, field, value, targetRowContext);
+      return;
     }
-  }, [menuRequest, activeRowContext, onPersistAreaNote]);
+    setMetaCognitionNotes((prev: Record<number, { goal: string; means: string; reason: string }>) => {
+      const existing = prev?.[idx] || { goal: '', means: '', reason: '' };
+      if (existing[field] === value) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [idx]: {
+          ...existing,
+          [field]: value
+        }
+      };
+    });
+  }, [menuRequest, activeRowContext, onPersistAreaNote, setMetaCognitionNotes]);
 
   const clearDraftField = useCallback((idx: number, field: 'goal' | 'means' | 'reason') => {
     const draftKey = getDraftKey(idx);
@@ -3268,6 +3297,27 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [metaInferenceRows, setMetaInferenceRows] = useState<PeerTripleRecord[]>([]);
   const [incomingPeerInferenceRows, setIncomingPeerInferenceRows] = useState<PeerTripleRecord[]>([]);
   const [isPeerInferenceResultLoading, setIsPeerInferenceResultLoading] = useState(false);
+  const [pendingMetaInferenceNotes, setPendingMetaInferenceNotes] = useState<Map<string, { goal: string; means: string; reason: string }>>(new Map());
+  const [pendingMetaInferenceAttributes, setPendingMetaInferenceAttributes] = useState<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number }>>(new Map());
+  const metaNotesByTriple = useMemo(() => {
+    const map = new Map<string, Record<number, { goal: string; means: string; reason: string }>>();
+    Object.entries(semanticData || {}).forEach(([slideKey, slideRows]) => {
+      const slideIndex = Number(slideKey);
+      if (!Array.isArray(slideRows)) {
+        return;
+      }
+      slideRows.forEach((row, rowIndex) => {
+        if (!row || !row.metaNotes) {
+          return;
+        }
+        const tripleId = getRowTripleId(row, Number.isNaN(slideIndex) ? 0 : slideIndex, rowIndex);
+        if (tripleId) {
+          map.set(String(tripleId), row.metaNotes);
+        }
+      });
+    });
+    return map;
+  }, [semanticData, getRowTripleId]);
   const metaInferenceNoteByTriple = useMemo(() => {
     const map = new Map<string, { goal: string; means: string; reason: string }>();
     metaInferenceRows.forEach((record) => {
@@ -3277,26 +3327,36 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         reason: record.metaCognition3 || ''
       });
     });
+    pendingMetaInferenceNotes.forEach((note, tripleId) => {
+      map.set(tripleId, { ...note });
+    });
     return map;
-  }, [metaInferenceRows]);
+  }, [metaInferenceRows, pendingMetaInferenceNotes]);
   const metaInferenceAttributesByTriple = useMemo(() => {
     const map = new Map<string, { visibility?: string; slideIndex?: number; startLine?: number; endLine?: number }>();
     metaInferenceRows.forEach((record) => {
-      if (!record.createdAt) {
-        return; // skip base rows that the user has not saved yet
+      if (!record.visibility && !record.createdAt) {
+        return;
       }
-      if (!record.visibility) {
-        return; // don't apply slide/line overrides until visibility is explicitly set
-      }
+      const existing = map.get(record.tripleId) || {};
       map.set(record.tripleId, {
-        visibility: record.visibility || '',
-        slideIndex: typeof record.slideIndex === 'number' ? record.slideIndex : undefined,
-        startLine: typeof record.startLine === 'number' ? record.startLine : undefined,
-        endLine: typeof record.endLine === 'number' ? record.endLine : undefined
+        visibility: record.visibility || existing.visibility || '',
+        slideIndex: typeof record.slideIndex === 'number' ? record.slideIndex : existing.slideIndex,
+        startLine: typeof record.startLine === 'number' ? record.startLine : existing.startLine,
+        endLine: typeof record.endLine === 'number' ? record.endLine : existing.endLine
+      });
+    });
+    pendingMetaInferenceAttributes.forEach((attrs, tripleId) => {
+      const existing = map.get(tripleId) || {};
+      map.set(tripleId, {
+        visibility: attrs.visibility ?? existing.visibility,
+        slideIndex: attrs.slideIndex ?? existing.slideIndex,
+        startLine: attrs.startLine ?? existing.startLine,
+        endLine: attrs.endLine ?? existing.endLine
       });
     });
     return map;
-  }, [metaInferenceRows]);
+  }, [metaInferenceRows, pendingMetaInferenceAttributes]);
   const metaInferenceMetaByTriple = useMemo(() => {
     const map = new Map<string, string>();
     metaInferenceRows.forEach((record) => {
@@ -3329,6 +3389,31 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     });
     return map;
   }, [incomingPeerInferenceRows]);
+
+  useEffect(() => {
+    if (!pendingMetaInferenceAttributes.size) {
+      return;
+    }
+    setPendingMetaInferenceAttributes((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      metaInferenceRows.forEach((record) => {
+        const pending = next.get(record.tripleId);
+        if (!pending) {
+          return;
+        }
+        const matchesVisibility = pending.visibility == null || pending.visibility === record.visibility;
+        const matchesSlide = pending.slideIndex == null || pending.slideIndex === record.slideIndex;
+        const matchesStart = pending.startLine == null || pending.startLine === record.startLine;
+        const matchesEnd = pending.endLine == null || pending.endLine === record.endLine;
+        if (matchesVisibility && matchesSlide && matchesStart && matchesEnd) {
+          next.delete(record.tripleId);
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [metaInferenceRows, pendingMetaInferenceAttributes]);
 
   // 一般構造表示用
   const [showGeneralStructure, setShowGeneralStructure] = useState<boolean>(false);
@@ -3527,13 +3612,32 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [markdownContextMenu, setMarkdownContextMenu] = useState<any>(null);
   // slide-content右クリックメニュー（対応付け用）
   const [slideContentContextMenu, setSlideContentContextMenu] = useState<any>(null);
-  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null>(null);
+  const [metaCognitionContextMenu, setMetaCognitionContextMenu] = useState<{ areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null; uid?: number } | null>(null);
   const [metaCognitionLinkArea, setMetaCognitionLinkArea] = useState<number | null>(null);
   const [metaCognitionNotes, setMetaCognitionNotes] = useState<Record<number, { goal: string; means: string; reason: string }>>({});
   const activeRowContext = useMemo(() => {
     if (metaCognitionContextMenu?.rowContext) {
       return metaCognitionContextMenu.rowContext;
     }
+
+    const tripleFromMenu = metaCognitionContextMenu?.tripleId;
+    if (tripleFromMenu) {
+      const normalizedTriple = String(tripleFromMenu);
+      for (let slideIndex = 0; slideIndex < slides.length; slideIndex++) {
+        const slideRows = semanticData[slideIndex] || [];
+        for (let rowIndex = 0; rowIndex < slideRows.length; rowIndex++) {
+          const row = slideRows[rowIndex];
+          if (!row) {
+            continue;
+          }
+          const candidateTripleId = getRowTripleId(row, slideIndex, rowIndex);
+          if (candidateTripleId === normalizedTriple) {
+            return { slideIndex, rowIndex };
+          }
+        }
+      }
+    }
+
     if (selectedSemanticRow == null) {
       return null;
     }
@@ -3548,7 +3652,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       }
     }
     return null;
-  }, [metaCognitionContextMenu, selectedSemanticRow, semanticData, slides]);
+  }, [metaCognitionContextMenu, selectedSemanticRow, semanticData, slides, getRowTripleId]);
   
   // 右クリック時に強調表示する対応行（UnifiedSemanticEditorで使用）
   const [highlightedSemanticRows, setHighlightedSemanticRows] = useState<number[]>([]);
@@ -3623,8 +3727,47 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   }, [isComparisonActivityMode, isMetaCognitionActivityMode]);
 
   const isViewingPeerMetaKnowledge = Boolean(isComparisonActivityMode && isPeerMetaKnowledgeDisplayMode && comparisonActivityUser);
-  const shouldHidePeerMetaNotes = isViewingPeerMetaKnowledge || isPeerMetaCognitionMode;
+  const shouldHidePeerMetaNotes = Boolean(isPeerMetaCognitionMode);
   const activeRowMetaNotes = useMemo(() => {
+    const normalizeAreaNotes = (source?: Record<number, { goal: string; means: string; reason: string }>) => {
+      if (!source) {
+        return undefined;
+      }
+      const normalized: Record<number, { goal: string; means: string; reason: string }> = {};
+      for (let idx = 0; idx < META_COGNITION_AREA_COUNT; idx += 1) {
+        const entry = source[idx] || { goal: '', means: '', reason: '' };
+        normalized[idx] = {
+          goal: entry.goal || '',
+          means: entry.means || '',
+          reason: entry.reason || ''
+        };
+      }
+      return normalized;
+    };
+
+    const buildRepeatedNotes = (note: { goal: string; means: string; reason: string }) => {
+      const repeated: Record<number, { goal: string; means: string; reason: string }> = {};
+      for (let idx = 0; idx < META_COGNITION_AREA_COUNT; idx += 1) {
+        repeated[idx] = {
+          goal: note.goal || '',
+          means: note.means || '',
+          reason: note.reason || ''
+        };
+      }
+      return repeated;
+    };
+
+    // First try to use tripleId from context menu to look up notes directly
+    const tripleFromMenu = metaCognitionContextMenu?.tripleId;
+    console.debug('[activeRowMetaNotes] tripleFromMenu=', tripleFromMenu, 'activeRowContext=', activeRowContext, 'metaNotesByTriple size=', metaNotesByTriple.size);
+    if (tripleFromMenu) {
+      const notesFromMap = metaNotesByTriple.get(String(tripleFromMenu));
+      console.debug('[activeRowMetaNotes] notesFromMap=', notesFromMap);
+      if (notesFromMap) {
+        return normalizeAreaNotes(notesFromMap);
+      }
+    }
+
     const resolvedRow = (() => {
       if (!activeRowContext) {
         return undefined;
@@ -3643,8 +3786,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     );
 
     const derivedTripleId = (() => {
-      if (metaCognitionContextMenu?.tripleId) {
-        return String(metaCognitionContextMenu.tripleId);
+      if (tripleFromMenu) {
+        return String(tripleFromMenu);
       }
       if (resolvedRow && activeRowContext) {
         return String(
@@ -3658,18 +3801,29 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     })();
 
     if (isPeerInferenceContext && derivedTripleId) {
-      const inferenceNote = metaInferenceNoteByTriple.get(derivedTripleId);
-      if (!inferenceNote) {
-        return undefined;
-      }
-      const areaNotes: Record<number, { goal: string; means: string; reason: string }> = {};
-      for (let idx = 0; idx < META_COGNITION_AREA_COUNT; idx += 1) {
-        areaNotes[idx] = { ...inferenceNote };
-      }
-      return areaNotes;
+      const inferenceNote = metaInferenceNoteByTriple.get(derivedTripleId) || { goal: '', means: '', reason: '' };
+      return buildRepeatedNotes(inferenceNote);
     }
 
-    return resolvedRow?.metaNotes;
+    if (isPeerInferenceContext) {
+      return buildRepeatedNotes({ goal: '', means: '', reason: '' });
+    }
+
+    // Direct notes from resolved row
+    console.debug('[activeRowMetaNotes] resolvedRow=', resolvedRow, 'derivedTripleId=', derivedTripleId);
+    if (resolvedRow?.metaNotes) {
+      return normalizeAreaNotes(resolvedRow.metaNotes);
+    }
+
+    // Fallback: look up by derived triple ID
+    if (derivedTripleId) {
+      const notesFromMap = metaNotesByTriple.get(derivedTripleId);
+      if (notesFromMap) {
+        return normalizeAreaNotes(notesFromMap);
+      }
+    }
+
+    return undefined;
   }, [
     activeRowContext,
     semanticData,
@@ -3677,7 +3831,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     isMetaCognitionActivityMode,
     comparisonActivityUser,
     metaInferenceNoteByTriple,
-    metaCognitionContextMenu
+    metaCognitionContextMenu,
+    metaNotesByTriple
   ]);
 
   const activeRowPeerMetaNotes = useMemo(() => {
@@ -3752,6 +3907,52 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     setSemanticTableView((prevView) => (prevView === view ? prevView : view));
   }, [semanticTableView]);
 
+  const syncPeerInferenceRecordsFromServer = useCallback(async (ownUser?: string | null, peerUser?: string | null): Promise<PeerTripleRecord[]> => {
+    if (!ownUser || !peerUser) {
+      return [];
+    }
+    try {
+      const response = await loadPeerTripleRecordsApi(ownUser, peerUser);
+      if (!response?.success || !Array.isArray(response.records)) {
+        if (response?.error) {
+          console.warn('[MelageEditor] Failed to load peer inference records from server:', response.error);
+        }
+        return [];
+      }
+      const normalized = response.records.map((record) => ({
+        ownUsername: record.ownUsername,
+        peerUsername: record.peerUsername,
+        tripleId: record.tripleId,
+        slideIndex: Number(record.slideIndex ?? 0) || 0,
+        startLine: Number(record.startLine ?? 0) || 0,
+        endLine: Number(record.endLine ?? 0) || 0,
+        subject: record.subject || '',
+        subjectPosition: Number(record.subjectPosition ?? 0) || 0,
+        predicate: record.predicate || '',
+        object: record.object || '',
+        objectPosition: Number(record.objectPosition ?? 0) || 0,
+        visibility: typeof record.visibility === 'string' ? record.visibility : '',
+        metaCognition: record.metaCognition || '',
+        metaCognition1: record.metaCognition1 || '',
+        metaCognition2: record.metaCognition2 || '',
+        metaCognition3: record.metaCognition3 || '',
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt
+      } as PeerTripleRecord));
+
+      for (const record of normalized) {
+        await savePeerTripleRecord({
+          ...record,
+          isInference: true
+        });
+      }
+      return normalized;
+    } catch (error) {
+      console.warn('[MelageEditor] Failed to sync peer inference records from server', error);
+      return [];
+    }
+  }, []);
+
   const buildBaseMetaInferenceRows = useCallback((ownUser?: string | null, peerUser?: string | null): PeerTripleRecord[] => {
     if (!isComparisonActivityMode || !peerUser) {
       return [];
@@ -3803,7 +4004,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       return;
     }
     try {
-      const records = await loadPeerTripleRecords(ownUser, peerUser);
+      const serverRecords = await syncPeerInferenceRecordsFromServer(ownUser, peerUser);
+      const localRecords = await loadPeerTripleRecords(ownUser, peerUser);
+      const records = localRecords.length ? localRecords : serverRecords;
       if (!records.length) {
         setMetaInferenceRows(baseRows);
         return;
@@ -3856,7 +4059,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       console.warn('[MelageEditor] Failed to load peer inference rows', error);
       setMetaInferenceRows(baseRows);
     }
-  }, [buildBaseMetaInferenceRows]);
+  }, [buildBaseMetaInferenceRows, syncPeerInferenceRecordsFromServer]);
 
   useEffect(() => {
     refreshMetaInferenceRows(username, comparisonActivityUser);
@@ -3864,7 +4067,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
   const persistMetaInferenceVisibility = useCallback(async (
     mode: 'explicit' | 'implicit',
-    context: { slideIndex: number; rowIndex: number; lineRanges?: Array<{ start: number; end: number }>; tripleId?: string | null }
+    context: {
+      slideIndex: number;
+      rowIndex: number;
+      lineRanges?: Array<{ start: number; end: number }>;
+      tripleId?: string | null;
+      lineSelectionSlideIndex?: number | null;
+    }
   ) => {
     if (!isComparisonActivityMode || !isMetaCognitionActivityMode || !comparisonActivityUser) {
       return false;
@@ -3880,12 +4089,17 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     const sourceData = peerSemanticData && Object.keys(peerSemanticData).length > 0
       ? peerSemanticData
       : semanticData;
-    const slideRows = sourceData[context.slideIndex];
-    if (!Array.isArray(slideRows) || !slideRows[context.rowIndex]) {
+    const rowSlideIndex = context.slideIndex;
+    const rowIndex = context.rowIndex;
+    const selectionSlideIndex = typeof context.lineSelectionSlideIndex === 'number'
+      ? context.lineSelectionSlideIndex
+      : rowSlideIndex;
+    const slideRows = sourceData[rowSlideIndex];
+    if (!Array.isArray(slideRows) || !slideRows[rowIndex]) {
       return false;
     }
-    const targetRow = slideRows[context.rowIndex];
-    const tripleId = context.tripleId || getRowTripleId(targetRow, context.slideIndex, context.rowIndex);
+    const targetRow = slideRows[rowIndex];
+    const tripleId = context.tripleId || getRowTripleId(targetRow, rowSlideIndex, rowIndex);
 
     const inferenceNote = metaInferenceNoteByTriple.get(tripleId) || { goal: '', means: '', reason: '' };
 
@@ -3911,7 +4125,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         ownUsername: username,
         peerUsername: comparisonActivityUser,
         tripleId,
-        slideIndex: context.slideIndex,
+        slideIndex: selectionSlideIndex,
         startLine,
         endLine,
         subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
@@ -3924,6 +4138,64 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         metaCognition2: inferenceNote.means || '',
         metaCognition3: inferenceNote.reason || '',
         isInference: true
+      });
+      setPendingMetaInferenceAttributes((prev) => {
+        const next = new Map(prev);
+        next.set(tripleId, {
+          visibility: mode,
+          slideIndex: selectionSlideIndex,
+          startLine,
+          endLine
+        });
+        return next;
+      });
+      setMetaInferenceRows((prevRows) => {
+        let found = false;
+        const updated = prevRows.map((row) => {
+          if (row.tripleId !== tripleId) {
+            return row;
+          }
+          found = true;
+          return {
+            ...row,
+            slideIndex: selectionSlideIndex,
+            startLine,
+            endLine,
+            subject: String(targetRow?.subject ?? targetRow?.subject_text ?? row.subject ?? ''),
+            subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? row.subjectPosition ?? 0) || 0,
+            predicate: String(targetRow?.predicate ?? targetRow?.relation ?? row.predicate ?? ''),
+            object: String(targetRow?.object ?? targetRow?.object_text ?? row.object ?? ''),
+            objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? row.objectPosition ?? 0) || 0,
+            visibility: mode,
+            metaCognition1: inferenceNote.goal || row.metaCognition1 || '',
+            metaCognition2: inferenceNote.means || row.metaCognition2 || '',
+            metaCognition3: inferenceNote.reason || row.metaCognition3 || ''
+          } as PeerTripleRecord;
+        });
+        if (found) {
+          return updated;
+        }
+        const newRecord: PeerTripleRecord = {
+          ownUsername: username,
+          peerUsername: comparisonActivityUser,
+          tripleId,
+          slideIndex: selectionSlideIndex,
+          startLine,
+          endLine,
+          subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
+          subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
+          predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
+          object: String(targetRow?.object ?? targetRow?.object_text ?? ''),
+          objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? 0) || 0,
+          visibility: mode,
+          metaCognition: metaInferenceMetaByTriple.get(tripleId) || '',
+          metaCognition1: inferenceNote.goal || '',
+          metaCognition2: inferenceNote.means || '',
+          metaCognition3: inferenceNote.reason || '',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        return [...prevRows, newRecord];
       });
       refreshMetaInferenceRows(username, comparisonActivityUser);
       return true;
@@ -3939,7 +4211,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     semanticData,
     peerSemanticData,
     metaInferenceNoteByTriple,
-    refreshMetaInferenceRows
+    refreshMetaInferenceRows,
+    metaInferenceMetaByTriple,
+    setMetaInferenceRows,
+    setPendingMetaInferenceAttributes
   ]);
 
   const persistMetaInferenceMetacognition = useCallback(async (
@@ -7436,7 +7711,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       y: event.clientY,
       startBlockIdx,
       endBlockIdx,
-      globalLineIndices // 複数行の場合は配列
+      globalLineIndices, // 複数行の場合は配列
+      lineSelectionSlideIndex: currentSlideIndex
     });
     setHighlightedSemanticRows(matchingRows);
   };
@@ -7700,6 +7976,57 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       updatedRow.metaNotes = metaNotes;
       slideRows[rowIndex] = updatedRow;
       handleSemanticChange(slideIndex, slideRows);
+    } else {
+      setMetaInferenceRows((prevRows: PeerTripleRecord[]) => {
+        let found = false;
+        const patched = prevRows.map((record) => {
+          if (record.tripleId !== tripleId) {
+            return record;
+          }
+          found = true;
+          return {
+            ...record,
+            metaCognition1: nextNote.goal || '',
+            metaCognition2: nextNote.means || '',
+            metaCognition3: nextNote.reason || ''
+          };
+        });
+        if (found) {
+          return patched;
+        }
+        if (!username || !comparisonActivityUser) {
+          return prevRows;
+        }
+        const primaryRange = Array.isArray(updatedRow.lineRanges) && updatedRow.lineRanges.length > 0
+          ? updatedRow.lineRanges[0]
+          : null;
+        const fallbackRecord: PeerTripleRecord = {
+          ownUsername: username,
+          peerUsername: comparisonActivityUser,
+          tripleId,
+          slideIndex,
+          startLine: Number(updatedRow.startLine ?? updatedRow.start_line ?? primaryRange?.start ?? 0) || 0,
+          endLine: Number(updatedRow.endLine ?? updatedRow.end_line ?? primaryRange?.end ?? primaryRange?.start ?? 0) || 0,
+          subject: String(updatedRow.subject ?? updatedRow.subject_text ?? ''),
+          subjectPosition: Number(updatedRow.subjectPosition ?? updatedRow.subject_position ?? 0) || 0,
+          predicate: String(updatedRow.predicate ?? updatedRow.relation ?? ''),
+          object: String(updatedRow.object ?? updatedRow.object_text ?? ''),
+          objectPosition: Number(updatedRow.objectPosition ?? updatedRow.object_position ?? 0) || 0,
+          visibility: (existingInferenceAttributes?.visibility || '') as '' | 'explicit' | 'implicit',
+          metaCognition1: nextNote.goal || '',
+          metaCognition2: nextNote.means || '',
+          metaCognition3: nextNote.reason || ''
+        };
+        return [...prevRows, fallbackRecord];
+      });
+    }
+
+    if (isPeerInferenceContext) {
+      setPendingMetaInferenceNotes((prev) => {
+        const next = new Map(prev);
+        next.set(tripleId, { ...nextNote });
+        return next;
+      });
     }
 
     // 比較活動モードで他者のデータを直接編集する場合のみ、サーバー側の比較ユーザーにも反映
@@ -7788,9 +8115,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           metaCognition3: nextNote.reason || ''
         });
         console.log('[MelageEditor] Saved peer annotation to local peer triple DB', tripleId);
-        if (peerAnnotationTarget === comparisonActivityUser) {
-          refreshMetaInferenceRows(username, comparisonActivityUser);
-        }
+        // Note: Don't call refreshMetaInferenceRows here - pending notes keep the UI updated
+        // and will be synced on next natural refresh (comparison user change, etc.)
       } catch (e) {
         console.error('[MelageEditor] Failed to save peer triple record', e);
       }
@@ -7807,7 +8133,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     username,
     refreshMetaInferenceRows,
     metaInferenceNoteByTriple,
-    metaInferenceAttributesByTriple
+    metaInferenceAttributesByTriple,
+    setMetaInferenceRows,
+    setPendingMetaInferenceNotes
   ]);
 
   const handleSlideAction = useCallback((action) => {
@@ -7915,6 +8243,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       if (!response?.success) {
         throw new Error(response?.error || 'サーバーへの保存に失敗しました');
       }
+      await refreshMetaInferenceRows(username, comparisonActivityUser);
       alert('推察したメタ認知知識をサーバーに保存しました。');
     } catch (error: any) {
       console.error('[MelageEditor] Failed to save peer meta knowledge', error);
@@ -7922,7 +8251,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     } finally {
       setIsSavingPeerMetaKnowledge(false);
     }
-  }, [username, isComparisonActivityMode, comparisonActivityUser]);
+  }, [username, isComparisonActivityMode, comparisonActivityUser, refreshMetaInferenceRows]);
 
   // ドラッグ中ハイライト管理（スライド内ドロップターゲット用）
   const dragHoverElRef = useRef<HTMLElement | null>(null);
@@ -8749,7 +9078,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               >
                 <div className="h-full overflow-auto">
                   <MetaCognitionPanel
-                    key={activeRowContext ? `${activeRowContext.slideIndex}-${activeRowContext.rowIndex}` : 'no-context'}
+                    key={`${activeRowContext ? `${activeRowContext.slideIndex}-${activeRowContext.rowIndex}` : 'no-context'}-${metaCognitionContextMenu?.tripleId ?? 'no-triple'}-${metaCognitionContextMenu?.uid ?? 0}`}
                     highlightedIndices={highlightedMetaAreas}
                     onAreaClick={handleMetaAreaClick}
                     onAreaContextMenu={(index) => {
@@ -8831,6 +9160,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 onPersistMetaInferenceVisibility={persistMetaInferenceVisibility}
                 metaInferenceMetaByTriple={metaInferenceMetaByTriple}
                 onPersistMetaInferenceMetacognition={persistMetaInferenceMetacognition}
+                pendingMetaInferenceNotes={pendingMetaInferenceNotes}
+                isViewingPeerMetaKnowledge={isViewingPeerMetaKnowledge}
               />
             </div>
           </div>

@@ -149,3 +149,21 @@ export const savePeerTripleRecordsApi = async ({ records }: { records: PeerTripl
     return { success: false, error: 'サーバーに接続できません' };
   }
 };
+
+export type PeerTripleRecordResponse = {
+  success: boolean;
+  records?: Array<PeerTripleRecordPayload & { createdAt?: string; updatedAt?: string }>;
+  error?: string;
+};
+
+export const loadPeerTripleRecordsApi = async (ownUsername: string, peerUsername: string): Promise<PeerTripleRecordResponse> => {
+  try {
+    const params = new URLSearchParams({ ownUsername, peerUsername });
+    const response = await fetch(`${API_BASE_URL}/api/peer-triples/list?${params.toString()}`);
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Load peer triples error:', error);
+    return { success: false, error: 'サーバーに接続できません' };
+  }
+};
