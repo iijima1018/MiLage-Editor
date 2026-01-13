@@ -236,7 +236,9 @@ export default function NetworkVisualization({
   metaInferenceAttributesByTriple,
   metaInferenceMetaByTriple,
   onPersistMetaInferenceVisibility,
-  onPersistMetaInferenceMetacognition
+  onPersistMetaInferenceMetacognition,
+  hoveredSlideContentSelection,
+  clearHoveredSlideContentSelection
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -302,6 +304,10 @@ export default function NetworkVisualization({
   const slideContentContextMenuRef = useRef<any>(null);
   const metaCognitionContextMenuRef = useRef<any>(null);
   const metaCognitionLinkAreaRef = useRef<number | null>(null);
+  const hoveredSlideSelectionRef = useRef<{ slideIndex: number; lineIndices: number[] } | null>(null);
+  useEffect(() => {
+    hoveredSlideSelectionRef.current = hoveredSlideContentSelection || null;
+  }, [hoveredSlideContentSelection]);
   const edgeMetaInfoRef = useRef<Record<string, { label: string; areas: number[]; slideIndex?: number; rowIndex?: number; tripleId?: string | null }>>({});
   const edgeMetaBadgePositionsRef = useRef<Record<string, { x: number; y: number; radius: number; areas: number[]; edgeId: any; rowContext?: { slideIndex: number; rowIndex: number } | null; tripleId?: string | null }>>({});
   const [hoveredBadgeId, setHoveredBadgeId] = useState<string | null>(null);
@@ -1653,7 +1659,15 @@ export default function NetworkVisualization({
             params.event.stopPropagation();
           }
           
-          const scc = slideContentContextMenuRef.current;
+          const rawSlideSelection = slideContentContextMenuRef.current;
+          const hoveredSelection = hoveredSlideSelectionRef.current;
+          const fallbackScc = !rawSlideSelection && hoveredSelection && Array.isArray(hoveredSelection.lineIndices) && hoveredSelection.lineIndices.length > 0
+            ? {
+                globalLineIndices: hoveredSelection.lineIndices,
+                lineSelectionSlideIndex: hoveredSelection.slideIndex
+              }
+            : null;
+          const scc = rawSlideSelection || fallbackScc;
           const pendingMetaLinkIndex = metaCognitionLinkAreaRef.current;
           const isMetaLinkMode = typeof pendingMetaLinkIndex === 'number';
           const menuPos = getContextMenuPosition(params);
@@ -1825,6 +1839,9 @@ export default function NetworkVisualization({
                   ? scc.lineSelectionSlideIndex
                   : (typeof edgeContextInfo.slideIndex === 'number' ? edgeContextInfo.slideIndex : null)
               });
+              if (!rawSlideSelection && fallbackScc && typeof clearHoveredSlideContentSelection === 'function') {
+                clearHoveredSlideContentSelection();
+              }
               return; // wait for explicit/implicit selection via context menu
 
             } catch (err) {
@@ -2575,6 +2592,9 @@ export default function NetworkVisualization({
 
     if (lineRanges.length > 0) {
       clearSlideContentSelectionState();
+      if (typeof clearHoveredSlideContentSelection === 'function') {
+        clearHoveredSlideContentSelection();
+      }
     }
 
     if (typeof metacognitionAreaIndex === 'number') {
@@ -2593,7 +2613,8 @@ export default function NetworkVisualization({
     setHighlightedMetaAreas,
     setMetaCognitionLinkArea,
     canPersistInferenceVisibility,
-    onPersistMetaInferenceVisibility
+    onPersistMetaInferenceVisibility,
+    clearHoveredSlideContentSelection
   ]);
 
   const handleDeleteEdge = useCallback(() => {
