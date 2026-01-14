@@ -3,8 +3,26 @@
 
 // ==================== Markdown ⇄ HTML ====================
 
+const splitMarkdownSlides = (markdown: any): string[] => {
+  const source = typeof markdown === 'string' ? markdown : '';
+  if (!source) return [''];
+  const lines = source.split(/\r?\n/);
+  const slides: string[] = [];
+  let current: string[] = [];
+  lines.forEach((line) => {
+    if (line.trim() === '---') {
+      slides.push(current.join('\n'));
+      current = [];
+      return;
+    }
+    current.push(line);
+  });
+  slides.push(current.join('\n'));
+  return slides;
+};
+
 export const parseMarkdown = (markdown: any) => {
-  return markdown.split('---').map((slideContent: any, index: any) => {
+  return splitMarkdownSlides(markdown).map((slideContent: any, index: any) => {
     const raw = slideContent;
     
     // インデントコメントを抽出してマッピングを作成
@@ -727,10 +745,20 @@ export const wrapBareTextNodes = (rootEl: HTMLElement | null) => {
 // ==================== Line utilities ====================
 
 export const calculateSlideStartLine = (slideIndex: any, markdown: any) => {
-  const slideMarkdowns = markdown.split('---');
-  return slideMarkdowns
-    .slice(0, slideIndex)
-    .reduce((acc: any, slide: any) => acc + slide.split('\n').length + 1, 0);
+  const index = typeof slideIndex === 'number' ? slideIndex : parseInt(String(slideIndex), 10);
+  if (!index || index <= 0) return 0;
+  const source = typeof markdown === 'string' ? markdown : '';
+  const lines = source.split(/\r?\n/);
+  let currentSlide = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].trim() === '---') {
+      currentSlide += 1;
+      if (currentSlide === index) {
+        return i + 1;
+      }
+    }
+  }
+  return lines.length;
 };
 
 export const findTextPosition = (lines: any, textContent: any) => {

@@ -7,9 +7,7 @@ import {
   Trash2, 
   Copy, 
   Move, 
-  Type, 
   Image, 
-  List, 
   Bold, 
   Italic, 
   Underline,
@@ -5778,6 +5776,31 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }, 0);
   }, [markdown]);
 
+  const insertIntoMarkdownAtSlideEnd = useCallback((text: string) => {
+    if (!text) return;
+    const slideMarkdowns = markdown.split('---');
+    const separator = getSlideSeparator(markdown);
+    const slideIndex = Math.max(0, Math.min(currentSlideIndex, slideMarkdowns.length - 1));
+    const current = slideMarkdowns[slideIndex] ?? '';
+    const needsNewline = current === '' || current.endsWith('\n') ? '' : '\n';
+    slideMarkdowns[slideIndex] = `${current}${needsNewline}${text}`;
+    const nextMarkdown = slideMarkdowns.join(separator);
+    setMarkdown(nextMarkdown);
+    try {
+      const parsed = parseMarkdown(nextMarkdown);
+      setSlides(parsed);
+    } catch (e) {}
+  }, [markdown, currentSlideIndex, parseMarkdown, setSlides]);
+
+  const triggerSlideInputSync = useCallback((container: HTMLElement) => {
+    try {
+      const evt = typeof InputEvent === 'function'
+        ? new InputEvent('input', { bubbles: true })
+        : new Event('input', { bubbles: true });
+      container.dispatchEvent(evt);
+    } catch (e) {}
+  }, []);
+
   const focusPlaceholderById = useCallback((placeholderId?: string | null) => {
     if (!placeholderId) return;
     requestAnimationFrame(() => {
@@ -5848,6 +5871,38 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       } catch (e) {}
     }
 
+    const activeElementInSlide = (() => {
+      const active = document.activeElement as HTMLElement | null;
+      const container = slideEditableRef.current as HTMLElement | null;
+      return Boolean(active && container && container.contains(active));
+    })();
+    if (!activeElementInSlide && activeTab !== 'markdown') {
+      selectionInSlide = false;
+    }
+
+    const listFallbackText = (() => {
+      switch (type) {
+        case 'unordered-asterisk':
+          return '* リスト項目\n';
+        case 'unordered-plus':
+          return '+ リスト項目\n';
+        case 'ordered':
+          return '1. リスト項目\n';
+        case 'ordered-paren':
+          return '1) リスト項目\n';
+        case 'checkbox':
+          return '- [ ] リスト項目\n';
+        case 'unordered-dash':
+        default:
+          return '- リスト項目\n';
+      }
+    })();
+
+    if (!selectionInSlide && activeTab !== 'markdown') {
+      insertIntoMarkdownAtSlideEnd(listFallbackText);
+      return;
+    }
+
     // If markdown tab is active and selection is NOT inside slide, transform textarea selection into a list
     if (!selectionInSlide && activeTab === 'markdown' && textareaRef.current) {
       const ta = textareaRef.current;
@@ -5868,8 +5923,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           handleInsert(placeholder);
           orderedCounterRef.current = (orderedCounterRef.current || 1) + 1;
         } else {
-          const placeholder = type === 'checkbox' ? '- [ ] リスト項目\n' : '- リスト項目\n';
-          handleInsert(placeholder);
+          handleInsert(listFallbackText);
           // reset ordering when inserting a non-ordered list
           orderedCounterRef.current = 1;
         }
@@ -6034,6 +6088,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setSlides(parsed);
               try { console.log('[handleInsertList] sync after append done'); } catch (e) {}
             } catch (err) {}
+            triggerSlideInputSync(container);
             requestPlaceholderFocus();
             return;
           }
@@ -6113,6 +6168,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setSlides(parsed);
               try { console.log('[handleInsertList] inserted via restored range'); } catch (e) {}
             } catch (err) {}
+            triggerSlideInputSync(container);
             requestPlaceholderFocus();
           } catch (err) {
             // fallback append
@@ -6147,6 +6203,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 const parsed = parseMarkdown(newMarkdown);
                 setSlides(parsed);
               } catch (err) { console.warn('[handleInsertList] error syncing after insert', err); }
+              triggerSlideInputSync(container);
           }
         } catch (e) {
           try { container.insertAdjacentHTML('beforeend', html); } catch (err) {}
@@ -6267,13 +6324,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
-              console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
-              setMarkdown(newMarkdown);
-              const parsed = parseMarkdown(newMarkdown);
-              setSlides(parsed);
-            } catch (err) { console.warn('[handleInsertList] error syncing after restored insert', err); }
-            requestPlaceholderFocus();
+            const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+            console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
+            setMarkdown(newMarkdown);
+            const parsed = parseMarkdown(newMarkdown);
+            setSlides(parsed);
+          } catch (err) { console.warn('[handleInsertList] error syncing after restored insert', err); }
+          triggerSlideInputSync(container);
+          requestPlaceholderFocus();
     } catch (e) {
       container.insertAdjacentHTML('beforeend', html);
       // best-effort sync after fallback insertion
@@ -6289,6 +6347,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         const parsed = parseMarkdown(newMarkdown);
         setSlides(parsed);
       } catch (err) {}
+      triggerSlideInputSync(container);
       requestPlaceholderFocus();
     }
   }, [
@@ -6302,8 +6361,11 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     setSlides,
     htmlToMarkdown,
     parseMarkdown,
-    focusPlaceholderById
+    focusPlaceholderById,
+    triggerSlideInputSync,
+    insertIntoMarkdownAtSlideEnd
   ]);
+
 
   // Insert local image into the contentEditable slide at the current caret position.
   const handleInsertImage = useCallback(() => {
@@ -9229,7 +9291,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                           editingDebounceRef.current = null;
                         }
                       } catch (err) {}
-                      const html = editingSlideHTML || e.target.innerHTML || '';
+                      const html = e.target.innerHTML || editingSlideHTML || '';
                       try {
                         const converted = htmlToMarkdown(html);
                         const newSlidesRaw = (slides || []).map((s: any, idx: number) => {

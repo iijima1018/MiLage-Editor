@@ -1,6 +1,6 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Plus, Copy, Trash2, Users, FileJson } from 'lucide-react';
+import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Plus, Copy, Trash2, Users, FileJson } from 'lucide-react';
 
 const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   <div className={`flex items-center space-x-1 ${className}`}>
@@ -323,32 +323,35 @@ const Toolbar = ({
     { icon: AlignRight, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('\n<div align="right">', '</div>\n'); }, tooltip: '右揃え' },
   ];
 
-  const insertButtons = [
-    {
-      icon: Type,
-      action: () => {
-        document.dispatchEvent(new CustomEvent('melage-restore-selection'));
-        let handled = false;
-        try {
-          const insertTitle = (window as any).__melage_insert_title;
-          if (typeof insertTitle === 'function') {
-            handled = !!insertTitle();
-          }
-        } catch (e) {
-          handled = false;
+  const titleButton = {
+    icon: Type,
+    action: () => {
+      document.dispatchEvent(new CustomEvent('melage-restore-selection'));
+      let handled = false;
+      try {
+        const insertTitle = (window as any).__melage_insert_title;
+        if (typeof insertTitle === 'function') {
+          handled = !!insertTitle();
         }
-        if (!handled && onInsert) {
-          onInsert('<h1 style="font-size: 2em; font-weight: bold; margin: 0.5em 0;">タイトル</h1>\n');
-        }
-      },
-      tooltip: 'タイトル追加'
+      } catch (e) {
+        handled = false;
+      }
+      if (!handled && onInsert) {
+        onInsert('<h1 style="font-size: 2em; font-weight: bold; margin: 0.5em 0;">タイトル</h1>\n');
+      }
     },
+    tooltip: 'タイトル追加'
+  };
+
+  const insertButtons = [
     { icon: Image, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); if (typeof onInsertImage === 'function') onInsertImage(); else onInsert && onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
   ];
 
+  const saveButtons = [
+    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', label: '保存', disabled: !onSave || isSaving }
+  ];
+
   const fileButtons = [
-    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', label: '保存', disabled: !onSave || isSaving },
-    { icon: Download, action: onExportSlide, tooltip: 'スライドをPNG出力' },
     {
       icon: FileJson,
       action: typeof onExportJson === 'function' ? onExportJson : undefined,
@@ -412,8 +415,8 @@ const Toolbar = ({
   // NOTE: '他者比較をする' checkbox removed per request.
 
   const comparisonActivityControls = (
-    <div className="flex items-center space-x-1 ml-3 text-xs">
-      <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-700'}`}>
+    <div className="flex items-center flex-nowrap space-x-1 ml-3 text-xs">
+      <label className={`flex items-center space-x-1 whitespace-nowrap ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-700'}`}>
         <input
           type="checkbox"
           name="comparison-activity-mode"
@@ -433,7 +436,7 @@ const Toolbar = ({
             onOpenComparisonUserSelector();
           }
         }}
-        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100"
+        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 whitespace-nowrap shrink-0"
       >
         ユーザー選択
       </button>
@@ -464,8 +467,8 @@ const Toolbar = ({
   );
 
   const peerMetaKnowledgeControls = (
-    <div className="flex items-center space-x-1 ml-3 text-xs">
-      <label className={`flex items-center space-x-1 ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-400 opacity-60'}`}>
+    <div className="flex items-center flex-nowrap space-x-1 ml-3 text-xs">
+      <label className={`flex items-center space-x-1 whitespace-nowrap ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-400 opacity-60'}`}>
         <input
           type="checkbox"
           name="peer-metaknowledge-display"
@@ -493,7 +496,7 @@ const Toolbar = ({
           }
         }}
         disabled={!canSavePeerMetaKnowledge}
-        className={`ml-2 px-3 py-1 rounded border text-xs font-semibold transition ${
+        className={`ml-2 px-3 py-1 rounded border text-xs font-semibold transition whitespace-nowrap shrink-0 ${
           canSavePeerMetaKnowledge
             ? 'border-blue-500 text-blue-600 hover:bg-blue-50'
             : 'border-gray-200 text-gray-400 cursor-not-allowed opacity-60'
@@ -551,44 +554,58 @@ const Toolbar = ({
 
   
 
+  const slideAddButton = { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' };
   const slideButtons = [
-    { icon: Plus, action: () => onSlideAction('add'), tooltip: '新しいスライド', className: 'bg-green-50 hover:bg-green-100' },
     { icon: Copy, action: () => onSlideAction('copy'), tooltip: 'スライドをコピー' },
     { icon: Trash2, action: () => onSlideAction('delete'), tooltip: 'スライドを削除', className: 'text-red-600 hover:bg-red-50' },
   ];
 
   return (
-    <div className="bg-white border-b border-gray-200 p-2 flex items-center space-x-1 overflow-x-auto">
-      <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
-      <div className="flex items-center border-r border-gray-200 pr-3 pl-2">
-        {/* メタ認知的推察活動（データベース）ボタンは削除済み */}
-        {comparisonActivityControls}
-        {peerMetaKnowledgeControls}
-        {peerInferenceResultControls}
+    <div className="bg-white border-b border-gray-200 p-2 flex items-center justify-between gap-2">
+      <div className="flex items-center space-x-1 flex-none shrink-0">
+        <ToolbarButtonGroup buttons={saveButtons} className={'pr-1'} />
+        <span className="text-gray-300">｜</span>
+        <div className="flex items-center space-x-1">
+          <ToolbarButtonGroup buttons={[slideAddButton]} />
+          <ToolbarButtonGroup buttons={[titleButton]} />
+          <div className="flex items-center">
+            <ListPicker onInsert={(type: string) => {
+              switch (type) {
+                case 'unordered-dash': onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n'); break;
+                case 'unordered-asterisk': onInsertList ? onInsertList('unordered-asterisk') : onInsert('* リスト項目\n'); break;
+                case 'unordered-plus': onInsertList ? onInsertList('unordered-plus') : onInsert('+ リスト項目\n'); break;
+                case 'ordered': onInsertList ? onInsertList('ordered') : onInsert('1. リスト項目\n'); break;
+                case 'ordered-paren': onInsertList ? onInsertList('ordered-paren') : onInsert('1) リスト項目\n'); break;
+                case 'checkbox': onInsertList ? onInsertList('checkbox') : onInsert('- [ ] リスト項目\n'); break;
+                default: onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n');
+              }
+            }} />
+          </div>
+        </div>
+        <span className="text-gray-300">｜</span>
       </div>
-      <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
-      <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
-      {/* Shape picker inserted here */}
-      <div className="border-r border-gray-200 pr-3">
-        <ShapePicker onSelect={(type: string) => {
-          if (typeof (window as any).__melage_insert_shape === 'function') {
-            (window as any).__melage_insert_shape(type);
-          }
-        }} />
+
+      <div className="flex items-center space-x-1 overflow-x-auto flex-1 justify-end">
+        <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
+        <div className="flex items-center border-r border-gray-200 pr-3 pl-2">
+          {/* メタ認知的推察活動（データベース）ボタンは削除済み */}
+          {comparisonActivityControls}
+          {peerMetaKnowledgeControls}
+          {peerInferenceResultControls}
+        </div>
+        {/* Shape picker inserted here */}
+        <div className="border-r border-gray-200 pr-3">
+          <ShapePicker onSelect={(type: string) => {
+            if (typeof (window as any).__melage_insert_shape === 'function') {
+              (window as any).__melage_insert_shape(type);
+            }
+          }} />
+        </div>
+        <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
+        <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
+        <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
+        <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
       </div>
-      <ListPicker onInsert={(type: string) => {
-        switch (type) {
-          case 'unordered-dash': onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n'); break;
-          case 'unordered-asterisk': onInsertList ? onInsertList('unordered-asterisk') : onInsert('* リスト項目\n'); break;
-          case 'unordered-plus': onInsertList ? onInsertList('unordered-plus') : onInsert('+ リスト項目\n'); break;
-          case 'ordered': onInsertList ? onInsertList('ordered') : onInsert('1. リスト項目\n'); break;
-          case 'ordered-paren': onInsertList ? onInsertList('ordered-paren') : onInsert('1) リスト項目\n'); break;
-          case 'checkbox': onInsertList ? onInsertList('checkbox') : onInsert('- [ ] リスト項目\n'); break;
-          default: onInsertList ? onInsertList('unordered-dash') : onInsert('- リスト項目\n');
-        }
-      }} />
-      <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
-      <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
     </div>
   );
 };
