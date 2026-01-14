@@ -40,10 +40,29 @@ const generateTripleId = () => {
   return `tri-${timestamp}-${random}`;
 };
 
-const getSlideSeparator = (source: string) => {
-  if (source.includes('\n\n---\n\n')) return '\n\n---\n\n';
-  if (source.includes('\n---\n')) return '\n---\n';
-  return '\n---\n';
+const getSlideSeparator = (_source: string) => '\n---\n';
+
+const joinSlidesMarkdown = (slidesRaw: string[], baseMarkdown: string) => {
+  const separator = getSlideSeparator(baseMarkdown);
+  return slidesRaw.join(separator);
+};
+
+const splitMarkdownSlidesForEditing = (source: string) => {
+  const markdown = typeof source === 'string' ? source : '';
+  if (!markdown) return [''];
+  const lines = markdown.split(/\r?\n/);
+  const slides: string[] = [];
+  let current: string[] = [];
+  lines.forEach((line) => {
+    if (line.trim() === '---') {
+      slides.push(current.join('\n'));
+      current = [];
+      return;
+    }
+    current.push(line);
+  });
+  slides.push(current.join('\n'));
+  return slides;
 };
 
 const initialMarkdown = '';
@@ -87,7 +106,7 @@ const slidesToMarkdown = (slides: any[]) => {
   }
   return slides
     .map((slide) => (slide && typeof slide.content === 'string' ? slide.content : ''))
-    .join('\n\n---\n\n');
+    .join('\n---\n');
 };
 
 const normalizeStandaloneNodes = (source: any): string[] => {
@@ -4934,13 +4953,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       console.log('[slide-content highlight] All blocks:', blocks.map((b, i) => `[${i}]="${b.textContent?.substring(0, 15)}"`).join(', '));
       
       // マークダウンの対応する行を表示
-      const slideMarkdowns = markdown.split('---');
+      const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
       const currentSlideMarkdown = slideMarkdowns[currentSlideIndex] || '';
       const markdownLines = currentSlideMarkdown.split('\n');
       console.log('[slide-content highlight] Markdown lines:', markdownLines.map((line, i) => `[${i}]="${line.substring(0, 15)}"`).join(', '));
     } catch {}
     
-    const slideMarkdowns = markdown.split('---');
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
     const currentSlideMarkdown = slideMarkdowns[currentSlideIndex] || '';
     const markdownLines = currentSlideMarkdown.split('\n');
     
@@ -5187,7 +5206,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           const html = el.innerHTML;
           const converted = htmlToMarkdown(html);
           const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
           setMarkdown(newMarkdown);
           const parsed = parseMarkdown(newMarkdown);
           setSlides(parsed);
@@ -5205,7 +5224,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         console.error('apply color failed', e);
       }
     }
-  }, [slideEditableRef, slides, currentSlideIndex, htmlToMarkdown, setMarkdown, setSlides]);
+  }, [slideEditableRef, slides, currentSlideIndex, htmlToMarkdown, setMarkdown, setSlides, markdown, parseMarkdown]);
 
   // listen to ColorPicker selection event
   useEffect(() => {
@@ -5344,7 +5363,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                   const html = slideEditableRef.current?.innerHTML || '';
                   const converted = htmlToMarkdown(html);
                   const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-                  const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                  const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
                   setMarkdown(newMarkdown);
                   const parsed = parseMarkdown(newMarkdown);
                   setSlides(parsed);
@@ -5365,7 +5384,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               const html = slideEditableRef.current?.innerHTML || '';
               const converted = htmlToMarkdown(html);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
@@ -5614,7 +5633,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
   const handleSlideSelect = useCallback((index) => {
     setCurrentSlideIndex(index);
-    const slideMarkdowns = markdown.split('---');
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
     const separator = getSlideSeparator(markdown);
     const beforeSlides = slideMarkdowns.slice(0, index).join(separator);
     if (textareaRef.current) {
@@ -5778,7 +5797,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
   const insertIntoMarkdownAtSlideEnd = useCallback((text: string) => {
     if (!text) return;
-    const slideMarkdowns = markdown.split('---');
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
     const separator = getSlideSeparator(markdown);
     const slideIndex = Math.max(0, Math.min(currentSlideIndex, slideMarkdowns.length - 1));
     const current = slideMarkdowns[slideIndex] ?? '';
@@ -6082,7 +6101,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
@@ -6162,7 +6181,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-              const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+              const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
@@ -6197,7 +6216,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 setEditingSlideHTML(htmlContent);
                 const converted = htmlToMarkdown(htmlContent);
                 const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-                const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
                 console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
                 setMarkdown(newMarkdown);
                 const parsed = parseMarkdown(newMarkdown);
@@ -6324,7 +6343,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-            const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+            const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
             console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
             setMarkdown(newMarkdown);
             const parsed = parseMarkdown(newMarkdown);
@@ -6342,7 +6361,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         setEditingSlideHTML(htmlContent);
         const converted = htmlToMarkdown(htmlContent);
         const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
-        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
         setMarkdown(newMarkdown);
         const parsed = parseMarkdown(newMarkdown);
         setSlides(parsed);
@@ -6435,7 +6454,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             if (idx === currentSlideIndex) return converted;
             return s.content || '';
           });
-          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
           setMarkdown(newMarkdown);
           const parsed = parseMarkdown(newMarkdown);
           setSlides(parsed);
@@ -6449,7 +6468,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     input.click();
     // cleanup input after selection (onchange will handle)
     setTimeout(() => { try { input.remove(); } catch (e) {} }, 1000);
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, handleInsert]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, handleInsert, markdown, parseMarkdown]);
 
   // セマンティクス行をスライド上にドロップして開始行/終了行を設定する
   const handleSemanticRowDropOnSlide = useCallback((e: React.DragEvent) => {
@@ -6868,7 +6887,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           if (idx === currentSlideIndex) return converted;
           return s.content || '';
         });
-        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
         setMarkdown(newMarkdown);
         const parsed = parseMarkdown(newMarkdown);
         setSlides(parsed);
@@ -6890,7 +6909,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     };
 
     return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert, markdown, parseMarkdown]);
 
   // Expose a global helper so the toolbar can insert a large title directly into the slide when it has focus.
   useEffect(() => {
@@ -6978,7 +6997,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       try {
         const converted = htmlToMarkdown(html);
         const newSlidesRaw = (slides || []).map((s: any, idx: number) => (idx === currentSlideIndex ? converted : (s?.content || '')));
-        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+        const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
         setMarkdown(newMarkdown);
         const parsed = parseMarkdown(newMarkdown);
         setSlides(parsed);
@@ -6990,7 +7009,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     };
 
     return () => { try { delete (window as any).__melage_insert_title; } catch (e) {} };
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, parseMarkdown]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, parseMarkdown, markdown]);
 
   // Shape resizing functionality: add resize handles to shapes and enable drag-to-resize
   useEffect(() => {
@@ -7238,7 +7257,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             if (idx === currentSlideIndex) return converted;
             return s.content || '';
           });
-          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
           setMarkdown(newMarkdown);
           const parsed = parseMarkdown(newMarkdown);
           setSlides(parsed);
@@ -7320,7 +7339,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             if (idx === currentSlideIndex) return converted;
             return s.content || '';
           });
-          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
           setMarkdown(newMarkdown);
           const parsed = parseMarkdown(newMarkdown);
           setSlides(parsed);
@@ -7501,7 +7520,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             if (idx === currentSlideIndex) return converted;
             return s.content || '';
           });
-          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+          const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
           setMarkdown(newMarkdown);
           const parsed = parseMarkdown(newMarkdown);
           setSlides(parsed);
@@ -7661,7 +7680,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       document.removeEventListener('mousemove', handleDrag);
       document.removeEventListener('mouseup', stopDrag);
     };
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, markdown, parseMarkdown]);
 
   // Save/restore selection so toolbar actions don't lose caret position when they open menus
   // Improved: insert a zero-width marker element inside the slide DOM at the caret position
@@ -8532,7 +8551,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   ]);
 
   const handleSlideAction = useCallback((action) => {
-    const slideMarkdowns = markdown.split('---');
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
     const separator = getSlideSeparator(markdown);
     let newMarkdown;
     let newIndex = currentSlideIndex;
@@ -8584,7 +8603,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       return;
     }
     
-    const slideMarkdowns = markdown.split('---');
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
     const draggedContent = slideMarkdowns[draggedSlide];
     
     const newSlides = slideMarkdowns.filter((_, index) => index !== draggedSlide);
@@ -8760,7 +8779,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   }, []);
 
   const handleContextAction = useCallback((action, slideIndex) => {
-    const slideMarkdowns = markdown.split('---');
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
     let newSlides = [...slideMarkdowns];
     const separator = getSlideSeparator(markdown);
     
@@ -9273,7 +9292,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                             if (idx === currentSlideIndex) return converted;
                             return s.content || '';
                           });
-                          const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                          const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
                           setMarkdown(newMarkdown);
                           const parsed = parseMarkdown(newMarkdown);
                           setSlides(parsed);
@@ -9298,7 +9317,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                           if (idx === currentSlideIndex) return converted;
                           return s.content || '';
                         });
-                        const newMarkdown = newSlidesRaw.join('\n\n---\n\n');
+                        const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
                         // Update markdown and slides synchronously so the markdown editor
                         // reflects the change immediately and the slide state matches.
                         setMarkdown(newMarkdown);
