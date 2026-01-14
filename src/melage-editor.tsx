@@ -16,7 +16,6 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
-  Palette,
   Settings,
   Save,
   Download,
@@ -375,6 +374,7 @@ const UnifiedSemanticEditor = ({
   onRowHover,
   setHighlightedMetaAreas,
   setSemanticHighlightedLines,
+  setInferenceHighlightedLines,
   metaCognitionAreaCount = META_COGNITION_AREA_COUNT,
   metaCognitionNotes,
   highlightedSemanticRows, // 右クリック時の強調表示用
@@ -693,13 +693,18 @@ const UnifiedSemanticEditor = ({
     try {
       if (!selectedSemanticRows || selectedSemanticRows.length === 0) {
         setSemanticHighlightedLines([]);
+        if (typeof setInferenceHighlightedLines === 'function') {
+          setInferenceHighlightedLines([]);
+        }
         return;
       }
-      const indicesSet = new Set<number>();
+      const baseIndicesSet = new Set<number>();
+      const inferenceIndicesSet = new Set<number>();
       selectedSemanticRows.forEach((globalIdx: number) => {
         const r = allSemanticData[globalIdx];
         if (!r) return;
         const useInference = isPeerInferenceContext && metaInferenceAttributesByTriple instanceof Map;
+        const showDualHighlights = Boolean(useInference && isViewingPeerMetaKnowledge);
         if (useInference) {
           const tripleId = getRowTripleId(r, r.originalSlideIndex ?? r.slideIndex ?? 0, r.localIndex ?? 0);
           const attrs = metaInferenceAttributesByTriple.get(tripleId);
@@ -707,8 +712,17 @@ const UnifiedSemanticEditor = ({
             const startLine = Math.min(attrs.startLine, attrs.endLine);
             const endLine = Math.max(attrs.startLine, attrs.endLine);
             for (let ln = startLine; ln <= endLine; ln++) {
-              indicesSet.add(ln - 1);
+              inferenceIndicesSet.add(ln - 1);
             }
+          }
+          if (showDualHighlights && Array.isArray(r.lineRanges)) {
+            r.lineRanges.forEach((rg: any) => {
+              if (typeof rg.start === 'number' && typeof rg.end === 'number') {
+                for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+                  baseIndicesSet.add(ln - 1);
+                }
+              }
+            });
           }
           return;
         }
@@ -716,13 +730,16 @@ const UnifiedSemanticEditor = ({
           r.lineRanges.forEach((rg: any) => {
             if (typeof rg.start === 'number' && typeof rg.end === 'number') {
               for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
-                indicesSet.add(ln - 1);
+                baseIndicesSet.add(ln - 1);
               }
             }
           });
         }
       });
-      setSemanticHighlightedLines(Array.from(indicesSet));
+      setSemanticHighlightedLines(Array.from(baseIndicesSet));
+      if (typeof setInferenceHighlightedLines === 'function') {
+        setInferenceHighlightedLines(Array.from(inferenceIndicesSet));
+      }
     } catch (err) {
       // ignore
     }
@@ -730,8 +747,10 @@ const UnifiedSemanticEditor = ({
     selectedSemanticRows,
     allSemanticData,
     setSemanticHighlightedLines,
+    setInferenceHighlightedLines,
     isPeerInferenceContext,
-    metaInferenceAttributesByTriple
+    metaInferenceAttributesByTriple,
+    isViewingPeerMetaKnowledge
   ]);
 
   const startEditing = useCallback((globalIndex: any, field: any) => {
@@ -3300,6 +3319,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [highlightedLines, setHighlightedLines] = useState<number[]>([]);
   const [hoveredSlideContentSelection, setHoveredSlideContentSelection] = useState<{ slideIndex: number; lineIndices: number[] } | null>(null);
   const [semanticHighlightedLines, setSemanticHighlightedLines] = useState<number[]>([]);
+  const [inferenceHighlightedLines, setInferenceHighlightedLines] = useState<number[]>([]);
   // left panel width percentage (controls slide preview + markdown area)
   // Increased default from 30 -> 42 to make slide-content and markdown editor wider
   const [leftPanelWidth, setLeftPanelWidth] = useState<number>(36);
@@ -3517,14 +3537,15 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     
     // Clear any stale attributes/styles that shouldn't persist
     blocks.forEach((block, idx) => {
-      // Don't clear if this block has active semantic or saved-selection highlights
+      // Don't clear if this block has active semantic/inference or saved-selection highlights
       const hasSemantic = block.hasAttribute('data-semantic-highlight');
+      const hasInference = block.hasAttribute('data-inference-highlight');
       const hasSaved = block.hasAttribute('data-saved-selection');
       const currentBg = block.style.backgroundColor;
       const computedBg = window.getComputedStyle(block).backgroundColor;
       
       if (idx === 0) {
-        console.log(`[cleanup] Block[0] DETAILED: semantic=${hasSemantic}, saved=${hasSaved}, inline-bg="${currentBg}", computed-bg="${computedBg}", classes="${block.className}"`);
+        console.log(`[cleanup] Block[0] DETAILED: semantic=${hasSemantic}, inference=${hasInference}, saved=${hasSaved}, inline-bg="${currentBg}", computed-bg="${computedBg}", classes="${block.className}"`);
         console.log(`[cleanup] Block[0] element:`, block);
         console.log(`[cleanup] Block[0] all inline styles:`, block.getAttribute('style'));
         
@@ -3534,8 +3555,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         console.log(`[cleanup] Block[0] computed backgroundColor:`, computed.backgroundColor);
       }
       
-      if (!hasSemantic && !hasSaved) {
+      if (!hasSemantic && !hasInference && !hasSaved) {
         block.removeAttribute('data-semantic-highlight');
+        block.removeAttribute('data-inference-highlight');
         block.removeAttribute('data-saved-selection');
         if (currentBg && currentBg !== '') {
           console.log(`[cleanup] Clearing background from block[${idx}]`);
@@ -3700,6 +3722,12 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [isPeerInferenceUserModalOpen, setIsPeerInferenceUserModalOpen] = useState(false);
   const peerInferenceUserPendingRef = useRef(false);
   const previousComparisonActivityModeRef = useRef(isComparisonActivityMode);
+  const getInferenceSourceData = useCallback(() => {
+    if (isPeerMetaCognitionMode && peerSemanticData && Object.keys(peerSemanticData).length > 0) {
+      return peerSemanticData;
+    }
+    return semanticData;
+  }, [isPeerMetaCognitionMode, peerSemanticData, semanticData]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -3928,7 +3956,11 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     setSemanticTableView((prevView) => (prevView === view ? prevView : view));
   }, [semanticTableView]);
 
-  const syncPeerInferenceRecordsFromServer = useCallback(async (ownUser?: string | null, peerUser?: string | null): Promise<PeerTripleRecord[]> => {
+  const syncPeerInferenceRecordsFromServer = useCallback(async (
+    ownUser?: string | null,
+    peerUser?: string | null,
+    localRecordsByTriple?: Map<string, PeerTripleRecord>
+  ): Promise<PeerTripleRecord[]> => {
     if (!ownUser || !peerUser) {
       return [];
     }
@@ -3964,6 +3996,19 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       } as PeerTripleRecord));
 
       for (const record of normalized) {
+        const localRecord = localRecordsByTriple?.get(record.tripleId);
+        if (localRecord) {
+          const localUpdatedAt = localRecord.updatedAt ? new Date(localRecord.updatedAt).getTime() : NaN;
+          const serverUpdatedAt = record.updatedAt ? new Date(record.updatedAt).getTime() : NaN;
+          if (Number.isFinite(localUpdatedAt) && Number.isFinite(serverUpdatedAt)) {
+            if (localUpdatedAt >= serverUpdatedAt) {
+              continue;
+            }
+          } else {
+            // Prefer local edits when timestamps are missing.
+            continue;
+          }
+        }
         await savePeerTripleRecord({
           ...record,
           isInference: true
@@ -3981,11 +4026,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       return [];
     }
 
-    // When viewing peer content, use peerSemanticData as the source for inference rows
-    // This ensures tripleIds match between edge interactions and the inference table
-    const sourceData = peerSemanticData && Object.keys(peerSemanticData).length > 0
-      ? peerSemanticData
-      : semanticData;
+    const sourceData = getInferenceSourceData();
 
     const rows: PeerTripleRecord[] = [];
     Object.entries(sourceData || {}).forEach(([slideIdx, slideRows]) => {
@@ -4018,7 +4059,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       });
     });
     return rows;
-  }, [isComparisonActivityMode, semanticData, peerSemanticData]);
+  }, [isComparisonActivityMode, getInferenceSourceData]);
 
   const refreshMetaInferenceRows = useCallback(async (ownUser?: string | null, peerUser?: string | null) => {
     const requestId = latestMetaInferenceRefreshIdRef.current + 1;
@@ -4036,9 +4077,26 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       return;
     }
     try {
-      const serverRecords = await syncPeerInferenceRecordsFromServer(ownUser, peerUser);
       const localRecords = await loadPeerTripleRecords(ownUser, peerUser);
-      const records = localRecords.length ? localRecords : serverRecords;
+      const localRecordMap = new Map(localRecords.map(record => [record.tripleId, record]));
+      const serverRecords = await syncPeerInferenceRecordsFromServer(ownUser, peerUser, localRecordMap);
+      const mergedRecords = (() => {
+        const merged = new Map(localRecordMap);
+        serverRecords.forEach((record) => {
+          const localRecord = merged.get(record.tripleId);
+          if (!localRecord) {
+            merged.set(record.tripleId, record);
+            return;
+          }
+          const localUpdatedAt = localRecord.updatedAt ? new Date(localRecord.updatedAt).getTime() : NaN;
+          const serverUpdatedAt = record.updatedAt ? new Date(record.updatedAt).getTime() : NaN;
+          if (Number.isFinite(serverUpdatedAt) && (!Number.isFinite(localUpdatedAt) || serverUpdatedAt > localUpdatedAt)) {
+            merged.set(record.tripleId, record);
+          }
+        });
+        return Array.from(merged.values());
+      })();
+      const records = mergedRecords.length ? mergedRecords : serverRecords;
       if (!records.length) {
         applyRows(baseRows);
         return;
@@ -4119,10 +4177,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     if (!context || context.slideIndex == null || context.rowIndex == null) {
       return false;
     }
-    // Use peer semantic data when viewing peer content, otherwise use own semantic data
-    const sourceData = peerSemanticData && Object.keys(peerSemanticData).length > 0
-      ? peerSemanticData
-      : semanticData;
+    const sourceData = getInferenceSourceData();
     const rowSlideIndex = context.slideIndex;
     const rowIndex = context.rowIndex;
     const selectionSlideIndex = typeof context.lineSelectionSlideIndex === 'number'
@@ -4242,8 +4297,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     isMetaCognitionActivityMode,
     comparisonActivityUser,
     username,
-    semanticData,
-    peerSemanticData,
+    getInferenceSourceData,
     metaInferenceNoteByTriple,
     refreshMetaInferenceRows,
     metaInferenceMetaByTriple,
@@ -4264,10 +4318,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       console.warn('[MelageEditor] Cannot persist meta cognition without username');
       return false;
     }
-    // Use peer semantic data when viewing peer content, otherwise use own semantic data
-    const sourceData = peerSemanticData && Object.keys(peerSemanticData).length > 0
-      ? peerSemanticData
-      : semanticData;
+    const sourceData = getInferenceSourceData();
     const slideRows = sourceData[context.slideIndex];
     if (!Array.isArray(slideRows) || !slideRows[context.rowIndex]) {
       return false;
@@ -4319,8 +4370,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     isMetaCognitionActivityMode,
     comparisonActivityUser,
     username,
-    semanticData,
-    peerSemanticData,
+    getInferenceSourceData,
     metaInferenceNoteByTriple,
     metaInferenceMetaByTriple,
     refreshMetaInferenceRows
@@ -4455,7 +4505,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         const savedBlocks = editable.querySelectorAll('[data-saved-selection]');
         savedBlocks.forEach((block) => {
           block.removeAttribute('data-saved-selection');
-          if ((block as HTMLElement).getAttribute('data-semantic-highlight') === 'true') {
+          if ((block as HTMLElement).getAttribute('data-inference-highlight') === 'true') {
+            (block as HTMLElement).style.setProperty('background-color', '#d8b4fe', 'important');
+          } else if ((block as HTMLElement).getAttribute('data-semantic-highlight') === 'true') {
             (block as HTMLElement).style.setProperty('background-color', '#fef08a', 'important');
           } else {
             (block as HTMLElement).style.removeProperty('background-color');
@@ -4480,12 +4532,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     setSelectedSemanticRows([]);
     setHighlightedSemanticRows([]);
     setSemanticHighlightedLines([]);
+    setInferenceHighlightedLines([]);
     setHighlightedMetaAreas([]);
     setSlideContentContextMenu(null);
     setMetaCognitionContextMenu(null);
     setMetaCognitionLinkArea(null);
     setSelectedRange(null);
-  }, [setSlides, setMarkdown, setSemanticData, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
+  }, [setSlides, setMarkdown, setSemanticData, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setInferenceHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
 
   const handlePeerDatasetImport = useCallback((payload: any) => {
     if (!payload || typeof payload !== 'object') {
@@ -4669,12 +4722,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     let clearedCount = 0;
     blocks.forEach((block, idx) => {
       const hadHighlight = block.hasAttribute('data-semantic-highlight');
+      const hadInference = block.hasAttribute('data-inference-highlight');
       const hasSavedSelection = block.hasAttribute('data-saved-selection');
-      
-      // Remove semantic highlight attributes and classes
+
+      // Remove semantic/inference highlight attributes and classes
       block.classList.remove('bg-yellow-200', 'semantic-highlight');
       block.removeAttribute('data-semantic-highlight');
-      
+      block.removeAttribute('data-inference-highlight');
+
       // Only clear background if it's not a saved selection
       if (!hasSavedSelection) {
         block.style.removeProperty('background-color');
@@ -4682,8 +4737,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           block.style.backgroundColor = '';
         }
       }
-      
-      if (hadHighlight) {
+
+      if (hadHighlight || hadInference) {
         clearedCount++;
         try {
           console.log(`[slide-content highlight] Cleared block[${idx}]: ${block.tagName} "${block.textContent?.substring(0, 20)}"`);
@@ -4695,7 +4750,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       console.log(`[slide-content highlight] Cleared ${clearedCount} blocks, total blocks=${blocks.length}`);
     } catch {}
     
-    if (!semanticHighlightedLines || semanticHighlightedLines.length === 0) return;
+    if (
+      (!semanticHighlightedLines || semanticHighlightedLines.length === 0) &&
+      (!inferenceHighlightedLines || inferenceHighlightedLines.length === 0)
+    ) return;
     
     // Calculate which blocks to highlight based on global line numbers
     const slideStartGlobal = calculateSlideStartLine(currentSlideIndex, markdown);
@@ -4761,7 +4819,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       console.log('[slide-content highlight] blockTexts:', blockTexts.map((t, i) => `[${i}]="${t.substring(0, 15)}"`).join(', '));
     } catch {}
     
-    semanticHighlightedLines.forEach(globalLineIdx => {
+    const applyBlockHighlight = (globalLineIdx: number, options: { color: string; semantic: boolean; inference: boolean }) => {
       // globalLineIdx is 0-based global line number in the entire markdown
       // slideStartGlobal is also 0-based (the line number where this slide begins)
       const relativeLineIdx = globalLineIdx - slideStartGlobal;
@@ -4778,10 +4836,15 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       } catch {}
       
       if (blockIdx >= 0 && blockIdx < blocks.length) {
-        blocks[blockIdx].classList.add('semantic-highlight');
+        if (options.semantic) {
+          blocks[blockIdx].classList.add('semantic-highlight');
+          blocks[blockIdx].setAttribute('data-semantic-highlight', 'true');
+        }
+        if (options.inference) {
+          blocks[blockIdx].setAttribute('data-inference-highlight', 'true');
+        }
         // より強力にスタイルを適用（!importantでも上書きされる場合の対策）
-        blocks[blockIdx].style.setProperty('background-color', '#fef08a', 'important');
-        blocks[blockIdx].setAttribute('data-semantic-highlight', 'true');
+        blocks[blockIdx].style.setProperty('background-color', options.color, 'important');
         try {
           console.log(`  -> Highlighted block[${blockIdx}]: ${blocks[blockIdx].tagName} "${blocks[blockIdx].textContent?.substring(0, 30)}"`);
         } catch {}
@@ -4790,8 +4853,26 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           console.warn(`  -> Block index out of range: blockIdx=${blockIdx}, blocks.length=${blocks.length}`);
         } catch {}
       }
+    };
+
+    const semanticSet = new Set(semanticHighlightedLines || []);
+    const inferenceSet = new Set(inferenceHighlightedLines || []);
+    const combinedLines = new Set<number>([...semanticSet, ...inferenceSet]);
+    combinedLines.forEach((globalLineIdx) => {
+      const hasSemantic = semanticSet.has(globalLineIdx);
+      const hasInference = inferenceSet.has(globalLineIdx);
+      const color = hasSemantic && hasInference
+        ? '#fed7aa'
+        : hasInference
+          ? '#e9d5ff'
+          : '#fef08a';
+      applyBlockHighlight(globalLineIdx, {
+        color,
+        semantic: hasSemantic,
+        inference: hasInference
+      });
     });
-  }, [semanticHighlightedLines, currentSlideIndex, markdown, slideEditableRef]);
+  }, [semanticHighlightedLines, inferenceHighlightedLines, currentSlideIndex, markdown, slideEditableRef]);
 
   // Re-apply saved-selection visuals when slide changes (so they persist across rerenders)
   useEffect(() => {
@@ -4810,8 +4891,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           if (b.hasAttribute('data-saved-selection')) {
             console.log(`[saved-selection cleanup] Removing from block[${idx}]`);
             b.removeAttribute('data-saved-selection');
-            // Restore semantic highlight if present, otherwise clear
-            if (b.getAttribute('data-semantic-highlight') === 'true') {
+            // Restore inference/semantic highlight if present, otherwise clear
+            if (b.getAttribute('data-inference-highlight') === 'true') {
+              b.style.setProperty('background-color', '#d8b4fe', 'important');
+            } else if (b.getAttribute('data-semantic-highlight') === 'true') {
               b.style.setProperty('background-color', '#fef08a', 'important');
             } else {
               b.style.removeProperty('background-color');
@@ -5198,6 +5281,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       setSelectedSemanticRows([]);
       setSelectedSemanticRow(null);
       setSemanticHighlightedLines([]);
+      setInferenceHighlightedLines([]);
       setMetaCognitionContextMenu(null);
       return;
     }
@@ -5228,7 +5312,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       setSelectedSemanticRow(null);
       setHighlightedMetaAreas([areaIndex0]);
     }
-  }, [slides, semanticData, setSelectedSemanticRows, setSelectedSemanticRow, setSemanticHighlightedLines, setMetaCognitionContextMenu]);
+  }, [slides, semanticData, setSelectedSemanticRows, setSelectedSemanticRow, setSemanticHighlightedLines, setInferenceHighlightedLines, setMetaCognitionContextMenu]);
 
   // マークダウンのハイライト行に合わせてスライドプレビュー内の対応要素をハイライトする
   useEffect(() => {
@@ -6326,16 +6410,18 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
         const searchRoot = slideContent || wrapper;
         const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
-        blocks.forEach(b => {
-          if (b.hasAttribute('data-saved-selection')) {
-            b.removeAttribute('data-saved-selection');
-            if (b.getAttribute('data-semantic-highlight') === 'true') {
-              b.style.setProperty('background-color', '#fef08a', 'important');
-            } else {
-              b.style.removeProperty('background-color');
-            }
-          }
-        });
+            blocks.forEach(b => {
+              if (b.hasAttribute('data-saved-selection')) {
+                b.removeAttribute('data-saved-selection');
+                if (b.getAttribute('data-inference-highlight') === 'true') {
+                  b.style.setProperty('background-color', '#d8b4fe', 'important');
+                } else if (b.getAttribute('data-semantic-highlight') === 'true') {
+                  b.style.setProperty('background-color', '#fef08a', 'important');
+                } else {
+                  b.style.removeProperty('background-color');
+                }
+              }
+            });
       }
     } catch (e) {}
     savedSelectionRangeRef.current = null;
@@ -7638,8 +7724,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         blocks.forEach(b => {
           if (b.hasAttribute('data-saved-selection')) {
             b.removeAttribute('data-saved-selection');
-            // restore semantic highlight if present, otherwise clear
-            if (b.getAttribute('data-semantic-highlight') === 'true') {
+            // restore inference/semantic highlight if present, otherwise clear
+            if (b.getAttribute('data-inference-highlight') === 'true') {
+              b.style.setProperty('background-color', '#d8b4fe', 'important');
+            } else if (b.getAttribute('data-semantic-highlight') === 'true') {
               b.style.setProperty('background-color', '#fef08a', 'important');
             } else {
               b.style.removeProperty('background-color');
@@ -7770,7 +7858,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       if (lastHoveredEl.current && lastHoveredEl.current !== shapeEl) {
         try {
           if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
-              !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+              !lastHoveredEl.current.hasAttribute('data-semantic-highlight') &&
+              !lastHoveredEl.current.hasAttribute('data-inference-highlight')) {
             lastHoveredEl.current.style.backgroundColor = '';
           }
           (lastHoveredEl.current.style as any).outline = '';
@@ -7807,7 +7896,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       if (lastHoveredEl.current) {
         try {
           if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
-              !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+              !lastHoveredEl.current.hasAttribute('data-semantic-highlight') &&
+              !lastHoveredEl.current.hasAttribute('data-inference-highlight')) {
             lastHoveredEl.current.style.backgroundColor = '';
           }
           (lastHoveredEl.current.style as any).outline = '';
@@ -7825,7 +7915,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       try {
         // 以前のハイライトをクリア（保存選択やsemantic highlightは残す）
         if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
-            !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+            !lastHoveredEl.current.hasAttribute('data-semantic-highlight') &&
+            !lastHoveredEl.current.hasAttribute('data-inference-highlight')) {
           lastHoveredEl.current.style.backgroundColor = '';
         }
         (lastHoveredEl.current.style as any).outline = '';
@@ -7844,7 +7935,11 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
 
     // 保存選択やsemantic highlightがある場合はマウスオーバーハイライトをスキップ
-    if (el.hasAttribute('data-saved-selection') || el.hasAttribute('data-semantic-highlight')) {
+    if (
+      el.hasAttribute('data-saved-selection') ||
+      el.hasAttribute('data-semantic-highlight') ||
+      el.hasAttribute('data-inference-highlight')
+    ) {
       lastHoveredEl.current = el;
       // Markdown側のハイライトも行わない
       setHighlightedLines([]);
@@ -7904,7 +7999,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       try {
         // 保存選択やsemantic highlightは残す
         if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
-            !lastHoveredEl.current.hasAttribute('data-semantic-highlight')) {
+            !lastHoveredEl.current.hasAttribute('data-semantic-highlight') &&
+            !lastHoveredEl.current.hasAttribute('data-inference-highlight')) {
           lastHoveredEl.current.style.backgroundColor = '';
         }
         (lastHoveredEl.current.style as any).outline = '';
@@ -8830,7 +8926,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                               blocks.forEach(b => {
                                 if (b.hasAttribute('data-saved-selection')) {
                                   b.removeAttribute('data-saved-selection');
-                                  if (b.getAttribute('data-semantic-highlight') === 'true') {
+                                  if (b.getAttribute('data-inference-highlight') === 'true') {
+                                    b.style.setProperty('background-color', '#d8b4fe', 'important');
+                                  } else if (b.getAttribute('data-semantic-highlight') === 'true') {
                                     b.style.setProperty('background-color', '#fef08a', 'important');
                                   } else {
                                     b.style.removeProperty('background-color');
@@ -9189,6 +9287,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 onRowHover={() => {}}
                 setHighlightedMetaAreas={setHighlightedMetaAreas}
                 setSemanticHighlightedLines={setSemanticHighlightedLines}
+                setInferenceHighlightedLines={setInferenceHighlightedLines}
                 metaCognitionAreaCount={META_COGNITION_AREA_COUNT} // MetaCognitionPanelのareas配列長と合わせる
                 metaCognitionNotes={metaCognitionNotes}
                 highlightedSemanticRows={highlightedSemanticRows}

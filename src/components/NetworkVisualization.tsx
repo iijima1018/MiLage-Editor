@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useRef, useCallback } from 'react';
+﻿import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Plus, Settings, Trash2 } from 'lucide-react';
 import { DataSet, Network } from 'vis-network/standalone';
 
@@ -314,7 +314,13 @@ export default function NetworkVisualization({
   const hoveredBadgeIdRef = useRef<string | null>(null);
   const orphanNodesRef = useRef<Set<string>>(new Set(Array.isArray(standaloneNodes) ? standaloneNodes : []));
   const standaloneNodesSnapshotRef = useRef<string[]>(Array.isArray(standaloneNodes) ? [...standaloneNodes] : []);
-  const semanticDataRef = useRef(semanticData);
+  const effectiveSemanticData = useMemo(() => {
+    if (isViewingPeerMetaKnowledge && peerSemanticData && Object.keys(peerSemanticData).length > 0) {
+      return peerSemanticData;
+    }
+    return semanticData;
+  }, [isViewingPeerMetaKnowledge, peerSemanticData, semanticData]);
+  const semanticDataRef = useRef(effectiveSemanticData);
   const rebuildNetworkDataRef = useRef<() => void>(() => {});
   const getRowTripleId = useCallback((row: any, slideIndex: number, rowIndex: number) => {
     if (!row) {
@@ -602,11 +608,6 @@ export default function NetworkVisualization({
       const edges: any[] = [];
       const nodeMap = new Map<string, any>();
 
-      // When viewing peer meta knowledge, use peerSemanticData for tripleId matching
-      const effectiveSemanticData = isViewingPeerMetaKnowledge && peerSemanticData && Object.keys(peerSemanticData).length > 0
-        ? peerSemanticData
-        : semanticData;
-
       const selectedNodeIds = new Set<string>();
       try {
         if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
@@ -859,8 +860,7 @@ export default function NetworkVisualization({
       console.error('[NetworkVisualization] rebuildNetworkData error:', error);
     }
   }, [
-    semanticData,
-    peerSemanticData,
+    effectiveSemanticData,
     selectedSemanticRow,
     updateEdgeMetaInfo,
     setIsLoading,
@@ -870,8 +870,7 @@ export default function NetworkVisualization({
     metaInferenceAttributesByTriple,
     shouldApplyInferenceVisibility,
     metaInferenceMetaByTriple,
-    shouldUseMetaInferenceMeta,
-    isViewingPeerMetaKnowledge
+    shouldUseMetaInferenceMeta
   ]);
 
   useEffect(() => {
@@ -940,8 +939,8 @@ export default function NetworkVisualization({
 
 
   useEffect(() => {
-    semanticDataRef.current = semanticData;
-  }, [semanticData]);
+    semanticDataRef.current = effectiveSemanticData;
+  }, [effectiveSemanticData]);
 
   useEffect(() => {
     updateEdgeMetaInfo();

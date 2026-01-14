@@ -1,6 +1,6 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Upload, Plus, Copy, Trash2, Palette, Users, FileJson } from 'lucide-react';
+import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Type, Image, Save, Download, Plus, Copy, Trash2, Users, FileJson } from 'lucide-react';
 
 const ToolbarButtonGroup = ({ buttons, className = "" }: any) => (
   <div className={`flex items-center space-x-1 ${className}`}>
@@ -141,34 +141,6 @@ const ShapePicker = ({ onSelect }: any) => {
   );
 };
 
-const ColorPicker = ({ onSelect }: any) => {
-  const colors = [
-    { id: 'blue', hex: '#2563eb' },
-    { id: 'green', hex: '#16a34a' },
-    { id: 'purple', hex: '#7c3aed' },
-    { id: 'red', hex: '#ef4444' },
-    { id: 'yellow', hex: '#f59e0b' },
-    { id: 'pink', hex: '#ec4899' },
-    { id: 'cyan', hex: '#06b6d4' },
-    { id: 'gray', hex: '#6b7280' }
-  ];
-
-  return (
-    <div className="absolute top-10 left-0 bg-white border border-gray-200 rounded-lg p-2 shadow-lg z-10">
-      <div className="grid grid-cols-4 gap-2">
-        {colors.map(c => (
-          <button
-            key={c.id}
-            onClick={() => onSelect && onSelect(c.hex)}
-            aria-label={`色: ${c.id}`}
-            className="w-6 h-6 rounded focus:outline-none"
-            style={{ background: c.hex }}
-          />
-        ))}
-      </div>
-    </div>
-  );
-};
 
 const ListPicker = ({ onInsert }: any) => {
   const [open, setOpen] = useState(false);
@@ -338,7 +310,6 @@ const Toolbar = ({
   peerInferenceResultUser,
   onOpenPeerInferenceResultSelector
 }: any) => {
-  const [showColorPicker, setShowColorPicker] = useState(false);
   
   const formatButtons = [
     { icon: Bold, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); onFormat('**', '**'); }, tooltip: '太字' },
@@ -392,7 +363,6 @@ const Toolbar = ({
       label: 'JSON読み込み',
       disabled: typeof onImportJson !== 'function'
     },
-    { icon: Upload, action: () => {}, tooltip: 'アップロード' },
   ];
 
   const handleMetaCognitionActivityToggle = (newChecked: boolean) => {
@@ -619,30 +589,6 @@ const Toolbar = ({
       }} />
       <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
       <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
-      
-      <div className="flex items-center space-x-1">
-        <div className="relative">
-          <button
-            onMouseDown={(e) => { try { e.preventDefault(); } catch (er) {} ; /* save selection before opening color picker */ document.dispatchEvent(new CustomEvent('melage-save-selection')); setShowColorPicker(v => !v); }}
-            className={'p-2 hover:bg-gray-100 rounded tooltip'}
-            title="テーマ色"
-          >
-            <Palette size={16} />
-          </button>
-          {showColorPicker && (
-            <ColorPicker onSelect={(hex: string) => {
-              /* restore selection before applying color selection */
-              document.dispatchEvent(new CustomEvent('melage-restore-selection'));
-              // defer the color event slightly so restored selection is active
-              setTimeout(() => {
-                const ev = new CustomEvent('melage-color-selected', { detail: { color: hex } });
-                document.dispatchEvent(ev as any);
-                setShowColorPicker(false);
-              }, 0);
-            }} />
-          )}
-        </div>
-      </div>
     </div>
   );
 };
