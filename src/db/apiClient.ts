@@ -156,6 +156,12 @@ export type PeerTripleRecordResponse = {
   error?: string;
 };
 
+export type PeerInferenceAuthorsResponse = {
+  success: boolean;
+  users?: Array<{ username: string; createdAt?: string }>;
+  error?: string;
+};
+
 export const loadPeerTripleRecordsApi = async (ownUsername: string, peerUsername: string): Promise<PeerTripleRecordResponse> => {
   try {
     const params = new URLSearchParams({ ownUsername, peerUsername });
@@ -164,6 +170,18 @@ export const loadPeerTripleRecordsApi = async (ownUsername: string, peerUsername
     return data;
   } catch (error) {
     console.error('[API] Load peer triples error:', error);
+    return { success: false, error: 'サーバーに接続できません' };
+  }
+};
+
+export const loadPeerInferenceAuthorsApi = async (peerUsername: string): Promise<PeerInferenceAuthorsResponse> => {
+  try {
+    const params = new URLSearchParams({ peerUsername });
+    const response = await fetch(`${API_BASE_URL}/api/peer-triples/authors?${params.toString()}`);
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error('[API] Load peer inference authors error:', error);
     return { success: false, error: 'サーバーに接続できません' };
   }
 };

@@ -6,6 +6,7 @@ interface ComparisonUserModalProps {
   onClose: () => void;
   onSelectUser: (username: string) => Promise<void>;
   initialSelectedUser?: string | null;
+  usersOverride?: UserInfo[];
   heading?: string;
   description?: string;
   confirmLabel?: string;
@@ -19,6 +20,7 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({
   onClose,
   onSelectUser,
   initialSelectedUser,
+  usersOverride,
   heading = '比較活動ユーザーを選択',
   description = 'データベースに保存されたユーザーを選んで比較活動モードを開始します。',
   confirmLabel = 'このユーザーを読み込む',
@@ -35,6 +37,9 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const fetchUsers = useCallback(async () => {
+    if (usersOverride) {
+      return;
+    }
     setIsLoadingUsers(true);
     setError(null);
     try {
@@ -53,8 +58,13 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({
   }, []);
 
   useEffect(() => {
+    if (usersOverride) {
+      setUsers(usersOverride);
+      setIsLoadingUsers(false);
+      return;
+    }
     fetchUsers();
-  }, [fetchUsers]);
+  }, [fetchUsers, usersOverride]);
 
   useEffect(() => {
     setSelectedUser(initialSelectedUser || '');

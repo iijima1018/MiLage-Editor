@@ -357,6 +357,33 @@ app.get('/api/peer-triples/list', (req, res) => {
   }
 });
 
+// 推察結果の提供者一覧
+app.get('/api/peer-triples/authors', (req, res) => {
+  const peerUsername = (req.query.peerUsername || req.query.peer || '').trim();
+  if (!peerUsername) {
+    return res.status(400).json({ success: false, error: 'peerUsername が必要です' });
+  }
+  try {
+    const escapedPeer = escapeSql(peerUsername);
+    const query = `
+      SELECT own_username, MAX(updated_at) AS latest_at
+      FROM peer_triple_records
+      WHERE peer_username = '${escapedPeer}'
+      GROUP BY own_username
+      ORDER BY latest_at DESC
+    `;
+    const result = db.exec(query);
+    const users = (result[0]?.values || []).map((row) => ({
+      username: row[0],
+      createdAt: row[1]
+    }));
+    res.json({ success: true, users });
+  } catch (error) {
+    console.error('[Server] Failed to list peer inference authors:', error);
+    res.status(500).json({ success: false, error: '推察ユーザー一覧の取得に失敗しました' });
+  }
+});
+
 // ヘルスチェック
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });

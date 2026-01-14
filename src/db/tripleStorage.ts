@@ -313,7 +313,6 @@ export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, a
       query += ` AND own_username = $own`;
       params.$own = authorUsername;
     }
-    query += ` AND is_inference = 1`;
     query += ` ORDER BY updated_at DESC;`;
     const stmt = db.prepare(query);
     stmt.bind(params);
@@ -346,6 +345,33 @@ export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, a
     return results;
   } catch (error) {
     console.warn('[tripleStorage] Failed to load peer triple records targeting user', error);
+    return [];
+  }
+};
+
+export const loadPeerInferenceAuthorsForUser = async (peerUsername: string): Promise<{ username: string; createdAt: string }[]> => {
+  const db = await getDatabase();
+  if (!db) return [];
+  try {
+    const query = `SELECT own_username, MAX(updated_at) AS latest_at
+      FROM ${PEER_TRIPLE_TABLE}
+      WHERE peer_username = $peer
+      GROUP BY own_username
+      ORDER BY latest_at DESC;`;
+    const stmt = db.prepare(query);
+    stmt.bind({ $peer: peerUsername });
+    const results: { username: string; createdAt: string }[] = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      results.push({
+        username: String(row.own_username),
+        createdAt: String(row.latest_at || '')
+      });
+    }
+    stmt.free();
+    return results;
+  } catch (error) {
+    console.warn('[tripleStorage] Failed to load peer inference authors', error);
     return [];
   }
 };

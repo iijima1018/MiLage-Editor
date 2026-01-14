@@ -235,6 +235,9 @@ export default function NetworkVisualization({
   isViewingPeerMetaKnowledge,
   metaInferenceAttributesByTriple,
   metaInferenceMetaByTriple,
+  peerInferenceAttributesByTriple,
+  peerInferenceMetaByTriple,
+  isPeerInferenceResultDisplayMode,
   onPersistMetaInferenceVisibility,
   onPersistMetaInferenceMetacognition,
   hoveredSlideContentSelection,
@@ -328,34 +331,48 @@ export default function NetworkVisualization({
     }
     return String(row.tripleId ?? row.triple_id ?? row.id ?? `${slideIndex}-${rowIndex}`);
   }, []);
+  const effectiveInferenceAttributesByTriple = useMemo(() => {
+    if (isPeerInferenceResultDisplayMode && peerInferenceAttributesByTriple instanceof Map) {
+      return peerInferenceAttributesByTriple;
+    }
+    return metaInferenceAttributesByTriple;
+  }, [isPeerInferenceResultDisplayMode, peerInferenceAttributesByTriple, metaInferenceAttributesByTriple]);
+  const effectiveInferenceMetaByTriple = useMemo(() => {
+    if (isPeerInferenceResultDisplayMode && peerInferenceMetaByTriple instanceof Map) {
+      return peerInferenceMetaByTriple;
+    }
+    return metaInferenceMetaByTriple;
+  }, [isPeerInferenceResultDisplayMode, peerInferenceMetaByTriple, metaInferenceMetaByTriple]);
   const canPersistInferenceVisibility = Boolean(
     isComparisonActivityMode &&
     isMetaCognitionActivityMode &&
     typeof onPersistMetaInferenceVisibility === 'function'
   );
   const shouldApplyInferenceVisibility = Boolean(
-    isComparisonActivityMode &&
-    isMetaCognitionActivityMode &&
-    metaInferenceAttributesByTriple instanceof Map
+    (isComparisonActivityMode &&
+      isMetaCognitionActivityMode &&
+      metaInferenceAttributesByTriple instanceof Map) ||
+    (isPeerInferenceResultDisplayMode && peerInferenceAttributesByTriple instanceof Map)
   );
   const shouldUseMetaInferenceMeta = Boolean(
-    isComparisonActivityMode &&
-    isMetaCognitionActivityMode &&
-    metaInferenceMetaByTriple instanceof Map
+    (isComparisonActivityMode &&
+      isMetaCognitionActivityMode &&
+      metaInferenceMetaByTriple instanceof Map) ||
+    (isPeerInferenceResultDisplayMode && peerInferenceMetaByTriple instanceof Map)
   );
   const canPersistMetaAssociation = Boolean(
     isComparisonActivityMode &&
     isMetaCognitionActivityMode &&
     typeof onPersistMetaInferenceMetacognition === 'function'
   );
-  const metaInferenceAttributesRef = useRef(metaInferenceAttributesByTriple);
+  const metaInferenceAttributesRef = useRef(effectiveInferenceAttributesByTriple);
   useEffect(() => {
-    metaInferenceAttributesRef.current = metaInferenceAttributesByTriple;
-  }, [metaInferenceAttributesByTriple]);
-  const metaInferenceMetaRef = useRef(metaInferenceMetaByTriple);
+    metaInferenceAttributesRef.current = effectiveInferenceAttributesByTriple;
+  }, [effectiveInferenceAttributesByTriple]);
+  const metaInferenceMetaRef = useRef(effectiveInferenceMetaByTriple);
   useEffect(() => {
-    metaInferenceMetaRef.current = metaInferenceMetaByTriple;
-  }, [metaInferenceMetaByTriple]);
+    metaInferenceMetaRef.current = effectiveInferenceMetaByTriple;
+  }, [effectiveInferenceMetaByTriple]);
   const shouldApplyInferenceVisibilityRef = useRef(shouldApplyInferenceVisibility);
   useEffect(() => {
     shouldApplyInferenceVisibilityRef.current = shouldApplyInferenceVisibility;
@@ -656,8 +673,8 @@ export default function NetworkVisualization({
           const isInferenceContext = isComparisonActivityMode && isMetaCognitionActivityMode;
           let effectiveVisibility = isInferenceContext ? '' : peerVisibility;
           let inferredVisibility = '';
-          if (metaInferenceAttributesByTriple instanceof Map) {
-            const overrides = metaInferenceAttributesByTriple.get(tripleId);
+          if (effectiveInferenceAttributesByTriple instanceof Map) {
+            const overrides = effectiveInferenceAttributesByTriple.get(tripleId);
             if (overrides && typeof overrides.visibility === 'string' && overrides.visibility.trim() !== '') {
               inferredVisibility = overrides.visibility;
             }
@@ -666,14 +683,14 @@ export default function NetworkVisualization({
             effectiveVisibility = inferredVisibility;
           }
           const hasVisibilityMismatch = Boolean(
-            isViewingPeerMetaKnowledge &&
+            (isViewingPeerMetaKnowledge || isPeerInferenceResultDisplayMode) &&
             inferredVisibility &&
             baseVisibility &&
             inferredVisibility !== baseVisibility
           );
           const metaSource = (() => {
             if (shouldUseMetaInferenceMeta) {
-              const map = metaInferenceMetaByTriple as Map<string, string> | undefined;
+              const map = effectiveInferenceMetaByTriple as Map<string, string> | undefined;
               if (map && typeof map.get === 'function') {
                 const override = map.get(tripleId);
                 if (override && String(override).trim() !== '') {
@@ -867,9 +884,9 @@ export default function NetworkVisualization({
     emitNodePositions,
     emitStandaloneNodesChange,
     getRowTripleId,
-    metaInferenceAttributesByTriple,
+    effectiveInferenceAttributesByTriple,
     shouldApplyInferenceVisibility,
-    metaInferenceMetaByTriple,
+    effectiveInferenceMetaByTriple,
     shouldUseMetaInferenceMeta
   ]);
 
@@ -2565,17 +2582,17 @@ export default function NetworkVisualization({
     }
 
     if (lineRanges.length > 0) {
-      const existingKeys = new Set(
-        updatedRow.lineRanges.map((range: any) => `${range.start}-${range.end}`)
-      );
-      lineRanges.forEach((range: any) => {
-        if (!range || typeof range.start !== 'number' || typeof range.end !== 'number') return;
-        const key = `${range.start}-${range.end}`;
-        if (!existingKeys.has(key)) {
-          updatedRow.lineRanges.push({ start: range.start, end: range.end });
-          existingKeys.add(key);
-        }
-      });
+      const normalizedRanges = lineRanges
+        .filter((range: any) => range && typeof range.start === 'number' && typeof range.end === 'number')
+        .map((range: any) => ({ start: range.start, end: range.end }));
+      if (normalizedRanges.length > 0) {
+        updatedRow.lineRanges = normalizedRanges;
+        const minLine = Math.min(...normalizedRanges.map((range: any) => range.start));
+        const maxLine = Math.max(...normalizedRanges.map((range: any) => range.end));
+        updatedRow.startLine = minLine;
+        updatedRow.endLine = maxLine;
+        updatedRow.lastKnownPosition = minLine;
+      }
     }
 
     if (typeof metacognitionAreaIndex === 'number') {
