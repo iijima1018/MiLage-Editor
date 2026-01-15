@@ -1202,7 +1202,7 @@ export default function NetworkVisualization({
                               const startLine = Math.min(range.start, range.end);
                               const endLine = Math.max(range.start, range.end);
                               for (let i = startLine; i <= endLine; i++) {
-                                lineIndicesToHighlight.push(i);
+                                lineIndicesToHighlight.push(i - 1);
                               }
                             }
                           });

@@ -65,6 +65,106 @@ const splitMarkdownSlidesForEditing = (source: string) => {
   return slides;
 };
 
+const getRowHighlightRanges = (row: any) => {
+  if (!row || typeof row !== 'object') return [];
+  const startLine = typeof row.startLine === 'number' && row.startLine > 0 ? row.startLine : null;
+  const endLine = typeof row.endLine === 'number' && row.endLine > 0 ? row.endLine : null;
+  if (startLine != null) {
+    return [{ start: startLine, end: endLine != null ? endLine : startLine }];
+  }
+  if (Array.isArray(row.lineRanges)) {
+    return row.lineRanges.filter((range: any) =>
+      range && typeof range.start === 'number' && typeof range.end === 'number'
+    );
+  }
+  return [];
+};
+
+const buildLineToBlockMapForHighlight = (markdownLines: string[], blocks: HTMLElement[]) => {
+  const lineToBlockMap = new Map<number, number>();
+  const blockTexts = blocks.map((block) =>
+    (block.textContent || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ').trim()
+  );
+  const usedBlocks = new Set<number>();
+
+  for (let lineIdx = 0; lineIdx < markdownLines.length; lineIdx++) {
+    const rawLine = markdownLines[lineIdx];
+    const line = rawLine.trim();
+    if (!line || /^<!--\s*indent:\d+px\s*-->$/.test(line) || line.startsWith('<!--') || line.startsWith('<div class="shape')) {
+      continue;
+    }
+    let textContent = line;
+    textContent = textContent.replace(/^\d+\.\s+/, '');
+    textContent = textContent.replace(/^[-*・]\s*/, '');
+    textContent = textContent.replace(/^#{1,6}\s+/, '');
+    textContent = textContent.trim();
+    const matchingBlockIdx = blockTexts.findIndex((bt, idx) => !usedBlocks.has(idx) && bt === textContent);
+    if (matchingBlockIdx >= 0) {
+      lineToBlockMap.set(lineIdx, matchingBlockIdx);
+      usedBlocks.add(matchingBlockIdx);
+    }
+  }
+
+  return lineToBlockMap;
+};
+
+const applyThumbnailHighlights = (
+  slideHtml: string,
+  slideMarkdown: string,
+  slideStartGlobal: number,
+  semanticSet: Set<number>,
+  inferenceSet: Set<number>
+) => {
+  if (!slideHtml) return slideHtml;
+  if (typeof DOMParser === 'undefined') return slideHtml;
+
+  const markdownLines = slideMarkdown.split('\n');
+  const slideLineCount = markdownLines.length;
+  if (slideLineCount === 0) return slideHtml;
+
+  const relevantLines = new Set<number>();
+  semanticSet.forEach((globalLineIdx) => {
+    if (globalLineIdx >= slideStartGlobal && globalLineIdx < slideStartGlobal + slideLineCount) {
+      relevantLines.add(globalLineIdx);
+    }
+  });
+  inferenceSet.forEach((globalLineIdx) => {
+    if (globalLineIdx >= slideStartGlobal && globalLineIdx < slideStartGlobal + slideLineCount) {
+      relevantLines.add(globalLineIdx);
+    }
+  });
+  if (relevantLines.size === 0) return slideHtml;
+
+  const doc = new DOMParser().parseFromString(`<div id="__thumb-root">${slideHtml}</div>`, 'text/html');
+  const root = doc.querySelector('#__thumb-root') as HTMLElement | null;
+  if (!root) return slideHtml;
+
+  const slideContent = root.querySelector('.slide-content') as HTMLElement | null;
+  const searchRoot = slideContent || root;
+  const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+  if (blocks.length === 0) return slideHtml;
+
+  const lineToBlockMap = buildLineToBlockMapForHighlight(markdownLines, blocks);
+  relevantLines.forEach((globalLineIdx) => {
+    const relativeLineIdx = globalLineIdx - slideStartGlobal;
+    const blockIdx = lineToBlockMap.get(relativeLineIdx) ?? -1;
+    if (blockIdx < 0 || blockIdx >= blocks.length) return;
+    const hasSemantic = semanticSet.has(globalLineIdx);
+    const hasInference = inferenceSet.has(globalLineIdx);
+    const color = hasSemantic && hasInference
+      ? '#fed7aa'
+      : hasInference
+        ? '#e9d5ff'
+        : '#fef08a';
+    const block = blocks[blockIdx];
+    block.style.setProperty('background-color', color, 'important');
+    if (hasSemantic) block.setAttribute('data-semantic-highlight', 'true');
+    if (hasInference) block.setAttribute('data-inference-highlight', 'true');
+  });
+
+  return root.innerHTML;
+};
+
 const initialMarkdown = '';
 
 const normalizeRowWithTripleId = (row: any = {}) => {
@@ -289,10 +389,11 @@ const MarkdownContextMenu = ({ x, y, onClose, onCreateNew, onAttachExisting, sel
 );
 
 // ==================== ドラッグ可能なスライドサムネイル ====================
-const DraggableSlide = ({ slide, index, isSelected, onSelect, onDragStart, onDragOver, onDrop, onContextMenu }: any) => {
+const DraggableSlide = ({ slide, index, isSelected, onSelect, onDragStart, onDragOver, onDrop, onContextMenu, highlightedHtml }: any) => {
   const thumbnailClass = `${styles.slide.thumbnail} ${
     isSelected ? styles.slide.selected : styles.slide.notSelected
   }`;
+  const html = highlightedHtml ?? slide?.html ?? slide?.content ?? '';
 
   return (
     <div
@@ -315,7 +416,7 @@ const DraggableSlide = ({ slide, index, isSelected, onSelect, onDragStart, onDra
       >
         <div 
           className="bg-white p-8"
-          dangerouslySetInnerHTML={{ __html: slide.html }} 
+          dangerouslySetInnerHTML={{ __html: html }} 
         />
       </div>
       <div className="absolute bottom-1 right-2 text-xs bg-gray-100 px-1 rounded z-10">
@@ -745,15 +846,12 @@ const UnifiedSemanticEditor = ({
               inferenceIndicesSet.add(ln - 1);
             }
           }
-          if (Array.isArray(r.lineRanges)) {
-            r.lineRanges.forEach((rg: any) => {
-              if (typeof rg.start === 'number' && typeof rg.end === 'number') {
-                for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
-                  baseIndicesSet.add(ln - 1);
-                }
-              }
-            });
-          }
+          const ranges = getRowHighlightRanges(r);
+          ranges.forEach((rg: any) => {
+            for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+              baseIndicesSet.add(ln - 1);
+            }
+          });
           return;
         }
         if (useInference) {
@@ -766,26 +864,22 @@ const UnifiedSemanticEditor = ({
               inferenceIndicesSet.add(ln - 1);
             }
           }
-          if (showDualHighlights && Array.isArray(r.lineRanges)) {
-            r.lineRanges.forEach((rg: any) => {
-              if (typeof rg.start === 'number' && typeof rg.end === 'number') {
-                for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
-                  baseIndicesSet.add(ln - 1);
-                }
+          if (showDualHighlights) {
+            const ranges = getRowHighlightRanges(r);
+            ranges.forEach((rg: any) => {
+              for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+                baseIndicesSet.add(ln - 1);
               }
             });
           }
           return;
         }
-        if (Array.isArray(r.lineRanges)) {
-          r.lineRanges.forEach((rg: any) => {
-            if (typeof rg.start === 'number' && typeof rg.end === 'number') {
-              for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
-                baseIndicesSet.add(ln - 1);
-              }
-            }
-          });
-        }
+        const ranges = getRowHighlightRanges(r);
+        ranges.forEach((rg: any) => {
+          for (let ln = Math.min(rg.start, rg.end); ln <= Math.max(rg.start, rg.end); ln++) {
+            baseIndicesSet.add(ln - 1);
+          }
+        });
       });
       setSemanticHighlightedLines(Array.from(baseIndicesSet));
       if (typeof setInferenceHighlightedLines === 'function') {
@@ -1826,7 +1920,7 @@ const UnifiedSemanticEditor = ({
 // NetworkVisualization moved to src/components/NetworkVisualization.tsx
 
 // ==================== スライドサムネイル一覧コンポーネント ====================
-const SlideThumbnails = ({ slides, currentSlideIndex, onSlideSelect, onDragStart, onDragOver, onDrop, onContextMenu, height }) => (
+const SlideThumbnails = ({ slides, currentSlideIndex, onSlideSelect, onDragStart, onDragOver, onDrop, onContextMenu, height, highlightedHtmlByIndex }: any) => (
   <div
     className="border-t border-gray-300 bg-gray-50 p-4 overflow-x-auto"
     style={{ height: `${height}px` }}
@@ -1843,6 +1937,7 @@ const SlideThumbnails = ({ slides, currentSlideIndex, onSlideSelect, onDragStart
           onDragOver={onDragOver}
           onDrop={onDrop}
           onContextMenu={onContextMenu}
+          highlightedHtml={highlightedHtmlByIndex?.[index]}
         />
       ))}
     </div>
@@ -3386,6 +3481,30 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [hoveredSlideContentSelection, setHoveredSlideContentSelection] = useState<{ slideIndex: number; lineIndices: number[] } | null>(null);
   const [semanticHighlightedLines, setSemanticHighlightedLines] = useState<number[]>([]);
   const [inferenceHighlightedLines, setInferenceHighlightedLines] = useState<number[]>([]);
+  const thumbnailHighlightHtmlByIndex = useMemo(() => {
+    const result: Record<number, string> = {};
+    const semanticSet = new Set(semanticHighlightedLines || []);
+    const inferenceSet = new Set(inferenceHighlightedLines || []);
+    if (semanticSet.size === 0 && inferenceSet.size === 0) {
+      return result;
+    }
+    const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
+    slides.forEach((slide: any, index: number) => {
+      const slideHtml = slide && typeof slide.html === 'string'
+        ? slide.html
+        : (slide?.content || '');
+      const slideMarkdown = slideMarkdowns[index] || '';
+      const slideStartGlobal = calculateSlideStartLine(index, markdown);
+      result[index] = applyThumbnailHighlights(
+        slideHtml,
+        slideMarkdown,
+        slideStartGlobal,
+        semanticSet,
+        inferenceSet
+      );
+    });
+    return result;
+  }, [slides, markdown, semanticHighlightedLines, inferenceHighlightedLines]);
   // left panel width percentage (controls slide preview + markdown area)
   // Increased default from 30 -> 42 to make slide-content and markdown editor wider
   const [leftPanelWidth, setLeftPanelWidth] = useState<number>(36);
@@ -9597,6 +9716,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         onDragOver={handleDragOver}
         onDrop={handleDrop}
         onContextMenu={handleContextMenu}
+        highlightedHtmlByIndex={thumbnailHighlightHtmlByIndex}
         height={thumbnailHeight}
       />
       
