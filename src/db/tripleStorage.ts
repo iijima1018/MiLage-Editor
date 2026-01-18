@@ -44,6 +44,8 @@ export type PeerTripleRecord = {
 
 const TRIPLE_TABLE = 'triple_records';
 const PEER_TRIPLE_TABLE = 'peer_triple_records';
+const PEER_EDGE_LINKS_TABLE = 'peer_edge_links';
+const PEER_EDGE_META_TABLE = 'peer_edge_metacognition';
 let dbPromise: Promise<Database> | null = null;
 
 const normalizeVisibility = (value: unknown): 'explicit' | 'implicit' | '' => {
@@ -138,6 +140,29 @@ const getDatabase = async (): Promise<Database | null> => {
         updated_at TEXT DEFAULT (datetime('now')),
         PRIMARY KEY (own_username, peer_username, triple_id)
       );`);
+      db.run(`CREATE TABLE IF NOT EXISTS ${PEER_EDGE_LINKS_TABLE} (
+        own_username TEXT NOT NULL,
+        peer_username TEXT NOT NULL,
+        edge_id TEXT NOT NULL,
+        slide_id INTEGER,
+        highlight_line INTEGER,
+        visibility TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (own_username, peer_username, edge_id, slide_id, highlight_line)
+      );`);
+      db.run(`CREATE TABLE IF NOT EXISTS ${PEER_EDGE_META_TABLE} (
+        own_username TEXT NOT NULL,
+        peer_username TEXT NOT NULL,
+        edge_id TEXT NOT NULL,
+        meta_text TEXT,
+        meta1 TEXT,
+        meta2 TEXT,
+        meta3 TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (own_username, peer_username, edge_id)
+      );`);
       ensureVisibilityColumn(db);
       ensurePeerInferenceFlagColumn(db);
       ensurePeerMetaCognitionColumn(db);
@@ -151,106 +176,51 @@ export const savePeerTripleRecord = async (record: PeerTripleRecord) => {
   const db = await getDatabase();
   if (!db) return;
   try {
-    // 既存のレコードを取得して、undefinedの値は既存の値を保持する
-    let existingRecord: any = null;
-    try {
-      const stmt = db.prepare(
-        `SELECT slide_index, start_line, end_line, visibility, created_at, meta_cognition FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`
+    const slideIndex = record.slideIndex !== undefined ? record.slideIndex : null;
+    const startLine = record.startLine !== undefined ? record.startLine : null;
+    const endLine = record.endLine !== undefined ? record.endLine : startLine;
+    const visibility = record.visibility ?? '';
+
+    if (slideIndex !== null) {
+      db.run(
+        `DELETE FROM ${PEER_EDGE_LINKS_TABLE}
+         WHERE own_username = $own AND peer_username = $peer AND edge_id = $edgeId AND slide_id = $slideId;`,
+        { $own: record.ownUsername, $peer: record.peerUsername, $edgeId: record.tripleId, $slideId: slideIndex }
       );
-      stmt.bind({ $own: record.ownUsername, $peer: record.peerUsername, $tripleId: record.tripleId });
-      if (stmt.step()) {
-        existingRecord = stmt.getAsObject();
+    }
+    if (slideIndex !== null && startLine !== null && startLine > 0) {
+      const resolvedEnd = endLine && endLine > 0 ? endLine : startLine;
+      for (let line = startLine; line <= resolvedEnd; line += 1) {
+        db.run(
+          `INSERT OR REPLACE INTO ${PEER_EDGE_LINKS_TABLE}
+           (own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at)
+           VALUES ($own, $peer, $edgeId, $slideId, $line, $visibility, datetime('now'), datetime('now'));`,
+          {
+            $own: record.ownUsername,
+            $peer: record.peerUsername,
+            $edgeId: record.tripleId,
+            $slideId: slideIndex,
+            $line: line,
+            $visibility: visibility ?? null
+          }
+        );
       }
-      stmt.free();
-    } catch (e) {
-      // 既存レコードの取得に失敗しても続行
     }
 
-    // 渡された値がundefinedの場合は既存の値を使用、既存もなければnull
-    const resolvedSlideIndex = record.slideIndex !== undefined
-      ? record.slideIndex
-      : (existingRecord?.slide_index ?? null);
-    const resolvedStartLine = record.startLine !== undefined
-      ? record.startLine
-      : (existingRecord?.start_line ?? null);
-    const resolvedEndLine = record.endLine !== undefined
-      ? record.endLine
-      : (existingRecord?.end_line ?? null);
-    const resolvedVisibility = record.visibility !== undefined
-      ? record.visibility
-      : (existingRecord?.visibility ?? null);
-    const resolvedMetaCognition = record.metaCognition !== undefined
-      ? record.metaCognition
-      : (existingRecord?.meta_cognition ?? null);
-    const resolvedCreatedAt = existingRecord?.created_at ?? null;
-
-    if (resolvedCreatedAt) {
-      // 既存レコードがある場合はUPDATE
-      db.run(
-        `UPDATE ${PEER_TRIPLE_TABLE} SET
-          slide_index = $slideIndex,
-          start_line = $startLine,
-          end_line = $endLine,
-          subject = $subject,
-          subject_position = $subjectPosition,
-          predicate = $predicate,
-          object = $object,
-          object_position = $objectPosition,
-          visibility = $visibility,
-          meta_cognition = $meta,
-          meta_cognition_1 = $meta1,
-          meta_cognition_2 = $meta2,
-          meta_cognition_3 = $meta3,
-          is_inference = $isInference,
-          updated_at = datetime('now')
-        WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`,
-        {
-          $own: record.ownUsername,
-          $peer: record.peerUsername,
-          $tripleId: record.tripleId,
-          $slideIndex: resolvedSlideIndex,
-          $startLine: resolvedStartLine,
-          $endLine: resolvedEndLine,
-          $subject: record.subject,
-          $subjectPosition: record.subjectPosition,
-          $predicate: record.predicate,
-          $object: record.object,
-          $objectPosition: record.objectPosition,
-          $visibility: resolvedVisibility,
-          $meta: resolvedMetaCognition ?? null,
-          $meta1: record.metaCognition1 ?? null,
-          $meta2: record.metaCognition2 ?? null,
-          $meta3: record.metaCognition3 ?? null,
-          $isInference: record.isInference === false ? 0 : 1
-        }
-      );
-    } else {
-      // 新規レコードの場合はINSERT
-      db.run(
-        `INSERT INTO ${PEER_TRIPLE_TABLE}
-         (own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, is_inference, created_at, updated_at)
-         VALUES ($own, $peer, $tripleId, $slideIndex, $startLine, $endLine, $subject, $subjectPosition, $predicate, $object, $objectPosition, $visibility, $meta, $meta1, $meta2, $meta3, $isInference, datetime('now'), datetime('now'));`,
-        {
-          $own: record.ownUsername,
-          $peer: record.peerUsername,
-          $tripleId: record.tripleId,
-          $slideIndex: resolvedSlideIndex,
-          $startLine: resolvedStartLine,
-          $endLine: resolvedEndLine,
-          $subject: record.subject,
-          $subjectPosition: record.subjectPosition,
-          $predicate: record.predicate,
-          $object: record.object,
-          $objectPosition: record.objectPosition,
-          $visibility: resolvedVisibility,
-          $meta: resolvedMetaCognition ?? null,
-          $meta1: record.metaCognition1 ?? null,
-          $meta2: record.metaCognition2 ?? null,
-          $meta3: record.metaCognition3 ?? null,
-          $isInference: record.isInference === false ? 0 : 1
-        }
-      );
-    }
+    db.run(
+      `INSERT OR REPLACE INTO ${PEER_EDGE_META_TABLE}
+       (own_username, peer_username, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
+       VALUES ($own, $peer, $edgeId, $meta, $meta1, $meta2, $meta3, datetime('now'), datetime('now'));`,
+      {
+        $own: record.ownUsername,
+        $peer: record.peerUsername,
+        $edgeId: record.tripleId,
+        $meta: record.metaCognition ?? null,
+        $meta1: record.metaCognition1 ?? null,
+        $meta2: record.metaCognition2 ?? null,
+        $meta3: record.metaCognition3 ?? null
+      }
+    );
   } catch (error) {
     console.warn('[tripleStorage] Failed to save peer triple record', error);
   }
@@ -260,42 +230,128 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
   const db = await getDatabase();
   if (!db) return [];
   try {
-    let query = `SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, is_inference, created_at, updated_at FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own`;
-    const params: any = { $own: ownUsername };
+    const linkParams: any = { $own: ownUsername };
+    let linkQuery = `SELECT own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at
+      FROM ${PEER_EDGE_LINKS_TABLE} WHERE own_username = $own`;
     if (peerUsername) {
-      query += ` AND peer_username = $peer`;
-      params.$peer = peerUsername;
+      linkQuery += ` AND peer_username = $peer`;
+      linkParams.$peer = peerUsername;
     }
-    query += ` AND is_inference = 1`;
-    query += ` ORDER BY created_at DESC;`;
-    const stmt = db.prepare(query);
-    stmt.bind(params);
-    const results: PeerTripleRecord[] = [];
-    while (stmt.step()) {
-      const row = stmt.getAsObject();
-      results.push({
+    linkQuery += ` ORDER BY updated_at DESC;`;
+    const linkStmt = db.prepare(linkQuery);
+    linkStmt.bind(linkParams);
+    const linkMap = new Map<string, any>();
+    while (linkStmt.step()) {
+      const row: any = linkStmt.getAsObject();
+      const edgeId = String(row.edge_id);
+      const key = `${edgeId}-${row.slide_id}`;
+      const existing = linkMap.get(key);
+      const line = Number(row.highlight_line) || 0;
+      if (!existing) {
+        linkMap.set(key, {
+          ownUsername: String(row.own_username),
+          peerUsername: String(row.peer_username),
+          tripleId: edgeId,
+          slideIndex: Number(row.slide_id) || 0,
+          startLine: line,
+          endLine: line,
+          visibility: normalizeVisibility(row.visibility),
+          createdAt: String(row.created_at),
+          updatedAt: String(row.updated_at)
+        });
+      } else {
+        existing.startLine = Math.min(existing.startLine, line);
+        existing.endLine = Math.max(existing.endLine, line);
+        if (row.visibility) {
+          existing.visibility = normalizeVisibility(row.visibility);
+        }
+        existing.updatedAt = String(row.updated_at || existing.updatedAt);
+      }
+    }
+    linkStmt.free();
+
+    const metaParams: any = { $own: ownUsername };
+    let metaQuery = `SELECT own_username, peer_username, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at
+      FROM ${PEER_EDGE_META_TABLE} WHERE own_username = $own`;
+    if (peerUsername) {
+      metaQuery += ` AND peer_username = $peer`;
+      metaParams.$peer = peerUsername;
+    }
+    metaQuery += ` ORDER BY updated_at DESC;`;
+    const metaStmt = db.prepare(metaQuery);
+    metaStmt.bind(metaParams);
+    const metaMap = new Map<string, any>();
+    while (metaStmt.step()) {
+      const row: any = metaStmt.getAsObject();
+      const edgeId = String(row.edge_id);
+      metaMap.set(edgeId, {
         ownUsername: String(row.own_username),
         peerUsername: String(row.peer_username),
-        tripleId: String(row.triple_id),
-        slideIndex: Number(row.slide_index) || 0,
-        startLine: Number(row.start_line) || 0,
-        endLine: Number(row.end_line) || 0,
-        subject: String(row.subject) || '',
-        subjectPosition: Number(row.subject_position) || 0,
-        predicate: String(row.predicate) || '',
-        object: String(row.object) || '',
-        objectPosition: Number(row.object_position) || 0,
-        visibility: normalizeVisibility(row.visibility),
-        metaCognition: row.meta_cognition ? String(row.meta_cognition) : undefined,
-        metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
-        metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
-        metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
-        isInference: row.is_inference ? Boolean(row.is_inference) : false,
+        tripleId: edgeId,
+        metaCognition: row.meta_text ? String(row.meta_text) : undefined,
+        metaCognition1: row.meta1 ? String(row.meta1) : undefined,
+        metaCognition2: row.meta2 ? String(row.meta2) : undefined,
+        metaCognition3: row.meta3 ? String(row.meta3) : undefined,
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at)
       });
     }
-    stmt.free();
+    metaStmt.free();
+
+    const results: PeerTripleRecord[] = [];
+    const linkEdgeIds = new Set<string>();
+    linkMap.forEach((link) => {
+      const edgeId = link.tripleId;
+      linkEdgeIds.add(edgeId);
+      const meta = metaMap.get(edgeId);
+      results.push({
+        ownUsername: link.ownUsername,
+        peerUsername: link.peerUsername,
+        tripleId: edgeId,
+        slideIndex: link.slideIndex ?? 0,
+        startLine: link.startLine ?? 0,
+        endLine: link.endLine ?? 0,
+        subject: '',
+        subjectPosition: 0,
+        predicate: '',
+        object: '',
+        objectPosition: 0,
+        visibility: link.visibility || '',
+        metaCognition: meta?.metaCognition,
+        metaCognition1: meta?.metaCognition1,
+        metaCognition2: meta?.metaCognition2,
+        metaCognition3: meta?.metaCognition3,
+        isInference: true,
+        createdAt: meta?.createdAt || link.createdAt || '',
+        updatedAt: meta?.updatedAt || link.updatedAt || ''
+      });
+    });
+    metaMap.forEach((meta, edgeId) => {
+      if (linkEdgeIds.has(edgeId)) {
+        return;
+      }
+      results.push({
+        ownUsername: meta.ownUsername || ownUsername,
+        peerUsername: meta.peerUsername || peerUsername || '',
+        tripleId: edgeId,
+        slideIndex: 0,
+        startLine: 0,
+        endLine: 0,
+        subject: '',
+        subjectPosition: 0,
+        predicate: '',
+        object: '',
+        objectPosition: 0,
+        visibility: '',
+        metaCognition: meta.metaCognition,
+        metaCognition1: meta.metaCognition1,
+        metaCognition2: meta.metaCognition2,
+        metaCognition3: meta.metaCognition3,
+        isInference: true,
+        createdAt: meta.createdAt || '',
+        updatedAt: meta.updatedAt || ''
+      });
+    });
     return results;
   } catch (error) {
     console.warn('[tripleStorage] Failed to load peer triple records', error);
@@ -307,41 +363,126 @@ export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, a
   const db = await getDatabase();
   if (!db) return [];
   try {
-    let query = `SELECT own_username, peer_username, triple_id, slide_index, start_line, end_line, subject, subject_position, predicate, object, object_position, visibility, meta_cognition, meta_cognition_1, meta_cognition_2, meta_cognition_3, is_inference, created_at, updated_at FROM ${PEER_TRIPLE_TABLE} WHERE peer_username = $peer`;
-    const params: any = { $peer: peerUsername };
+    const linkParams: any = { $peer: peerUsername };
+    let linkQuery = `SELECT own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at
+      FROM ${PEER_EDGE_LINKS_TABLE} WHERE peer_username = $peer`;
     if (authorUsername) {
-      query += ` AND own_username = $own`;
-      params.$own = authorUsername;
+      linkQuery += ` AND own_username = $own`;
+      linkParams.$own = authorUsername;
     }
-    query += ` ORDER BY updated_at DESC;`;
-    const stmt = db.prepare(query);
-    stmt.bind(params);
-    const results: PeerTripleRecord[] = [];
-    while (stmt.step()) {
-      const row = stmt.getAsObject();
-      results.push({
+    linkQuery += ` ORDER BY updated_at DESC;`;
+    const linkStmt = db.prepare(linkQuery);
+    linkStmt.bind(linkParams);
+    const linkMap = new Map<string, any>();
+    while (linkStmt.step()) {
+      const row: any = linkStmt.getAsObject();
+      const edgeId = String(row.edge_id);
+      const key = `${edgeId}-${row.slide_id}`;
+      const existing = linkMap.get(key);
+      const line = Number(row.highlight_line) || 0;
+      if (!existing) {
+        linkMap.set(key, {
+          ownUsername: String(row.own_username),
+          peerUsername: String(row.peer_username),
+          tripleId: edgeId,
+          slideIndex: Number(row.slide_id) || 0,
+          startLine: line,
+          endLine: line,
+          visibility: normalizeVisibility(row.visibility),
+          createdAt: String(row.created_at),
+          updatedAt: String(row.updated_at)
+        });
+      } else {
+        existing.startLine = Math.min(existing.startLine, line);
+        existing.endLine = Math.max(existing.endLine, line);
+        if (row.visibility) {
+          existing.visibility = normalizeVisibility(row.visibility);
+        }
+        existing.updatedAt = String(row.updated_at || existing.updatedAt);
+      }
+    }
+    linkStmt.free();
+
+    const metaParams: any = { $peer: peerUsername };
+    let metaQuery = `SELECT own_username, peer_username, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at
+      FROM ${PEER_EDGE_META_TABLE} WHERE peer_username = $peer`;
+    if (authorUsername) {
+      metaQuery += ` AND own_username = $own`;
+      metaParams.$own = authorUsername;
+    }
+    metaQuery += ` ORDER BY updated_at DESC;`;
+    const metaStmt = db.prepare(metaQuery);
+    metaStmt.bind(metaParams);
+    const metaMap = new Map<string, any>();
+    while (metaStmt.step()) {
+      const row: any = metaStmt.getAsObject();
+      const edgeId = String(row.edge_id);
+      metaMap.set(edgeId, {
         ownUsername: String(row.own_username),
         peerUsername: String(row.peer_username),
-        tripleId: String(row.triple_id),
-        slideIndex: Number(row.slide_index) || 0,
-        startLine: Number(row.start_line) || 0,
-        endLine: Number(row.end_line) || 0,
-        subject: String(row.subject) || '',
-        subjectPosition: Number(row.subject_position) || 0,
-        predicate: String(row.predicate) || '',
-        object: String(row.object) || '',
-        objectPosition: Number(row.object_position) || 0,
-        visibility: normalizeVisibility(row.visibility),
-        metaCognition: row.meta_cognition ? String(row.meta_cognition) : undefined,
-        metaCognition1: row.meta_cognition_1 ? String(row.meta_cognition_1) : undefined,
-        metaCognition2: row.meta_cognition_2 ? String(row.meta_cognition_2) : undefined,
-        metaCognition3: row.meta_cognition_3 ? String(row.meta_cognition_3) : undefined,
-        isInference: row.is_inference ? Boolean(row.is_inference) : false,
+        tripleId: edgeId,
+        metaCognition: row.meta_text ? String(row.meta_text) : undefined,
+        metaCognition1: row.meta1 ? String(row.meta1) : undefined,
+        metaCognition2: row.meta2 ? String(row.meta2) : undefined,
+        metaCognition3: row.meta3 ? String(row.meta3) : undefined,
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at)
       });
     }
-    stmt.free();
+    metaStmt.free();
+
+    const results: PeerTripleRecord[] = [];
+    const linkEdgeIds = new Set<string>();
+    linkMap.forEach((link) => {
+      const edgeId = link.tripleId;
+      linkEdgeIds.add(edgeId);
+      const meta = metaMap.get(edgeId);
+      results.push({
+        ownUsername: link.ownUsername,
+        peerUsername: link.peerUsername,
+        tripleId: edgeId,
+        slideIndex: link.slideIndex ?? 0,
+        startLine: link.startLine ?? 0,
+        endLine: link.endLine ?? 0,
+        subject: '',
+        subjectPosition: 0,
+        predicate: '',
+        object: '',
+        objectPosition: 0,
+        visibility: link.visibility || '',
+        metaCognition: meta?.metaCognition,
+        metaCognition1: meta?.metaCognition1,
+        metaCognition2: meta?.metaCognition2,
+        metaCognition3: meta?.metaCognition3,
+        isInference: true,
+        createdAt: meta?.createdAt || link.createdAt || '',
+        updatedAt: meta?.updatedAt || link.updatedAt || ''
+      });
+    });
+    metaMap.forEach((meta, edgeId) => {
+      if (linkEdgeIds.has(edgeId)) return;
+      results.push({
+        ownUsername: meta.ownUsername || authorUsername || '',
+        peerUsername: meta.peerUsername || peerUsername,
+        tripleId: edgeId,
+        slideIndex: 0,
+        startLine: 0,
+        endLine: 0,
+        subject: '',
+        subjectPosition: 0,
+        predicate: '',
+        object: '',
+        objectPosition: 0,
+        visibility: '',
+        metaCognition: meta.metaCognition,
+        metaCognition1: meta.metaCognition1,
+        metaCognition2: meta.metaCognition2,
+        metaCognition3: meta.metaCognition3,
+        isInference: true,
+        createdAt: meta.createdAt || '',
+        updatedAt: meta.updatedAt || ''
+      });
+    });
     return results;
   } catch (error) {
     console.warn('[tripleStorage] Failed to load peer triple records targeting user', error);
@@ -354,8 +495,11 @@ export const loadPeerInferenceAuthorsForUser = async (peerUsername: string): Pro
   if (!db) return [];
   try {
     const query = `SELECT own_username, MAX(updated_at) AS latest_at
-      FROM ${PEER_TRIPLE_TABLE}
-      WHERE peer_username = $peer
+      FROM (
+        SELECT own_username, updated_at FROM ${PEER_EDGE_LINKS_TABLE} WHERE peer_username = $peer
+        UNION ALL
+        SELECT own_username, updated_at FROM ${PEER_EDGE_META_TABLE} WHERE peer_username = $peer
+      )
       GROUP BY own_username
       ORDER BY latest_at DESC;`;
     const stmt = db.prepare(query);
@@ -381,8 +525,12 @@ export const deletePeerTripleRecord = async (ownUsername: string, peerUsername: 
   if (!db) return;
   try {
     db.run(
-      `DELETE FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer AND triple_id = $tripleId;`,
-      { $own: ownUsername, $peer: peerUsername, $tripleId: tripleId }
+      `DELETE FROM ${PEER_EDGE_LINKS_TABLE} WHERE own_username = $own AND peer_username = $peer AND edge_id = $edgeId;`,
+      { $own: ownUsername, $peer: peerUsername, $edgeId: tripleId }
+    );
+    db.run(
+      `DELETE FROM ${PEER_EDGE_META_TABLE} WHERE own_username = $own AND peer_username = $peer AND edge_id = $edgeId;`,
+      { $own: ownUsername, $peer: peerUsername, $edgeId: tripleId }
     );
   } catch (error) {
     console.warn('[tripleStorage] Failed to delete peer triple record', error);
@@ -394,7 +542,11 @@ export const deleteAllPeerTripleRecordsForPair = async (ownUsername: string, pee
   if (!db) return;
   try {
     db.run(
-      `DELETE FROM ${PEER_TRIPLE_TABLE} WHERE own_username = $own AND peer_username = $peer;`,
+      `DELETE FROM ${PEER_EDGE_LINKS_TABLE} WHERE own_username = $own AND peer_username = $peer;`,
+      { $own: ownUsername, $peer: peerUsername }
+    );
+    db.run(
+      `DELETE FROM ${PEER_EDGE_META_TABLE} WHERE own_username = $own AND peer_username = $peer;`,
       { $own: ownUsername, $peer: peerUsername }
     );
   } catch (error) {

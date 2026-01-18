@@ -848,7 +848,7 @@ export default function NetworkVisualization({
       orphanNodesRef.current = remainingOrphans;
       emitStandaloneNodesChange(remainingOrphans);
 
-      console.debug('[NetworkVisualization] rebuilt nodes=', nodes.length, 'edges=', edges.length);
+      void 0 && console.debug('[NetworkVisualization] rebuilt nodes=', nodes.length, 'edges=', edges.length);
 
       nodesDS.update(nodes);
       const currentNodes = nodesDS.get();
@@ -1557,7 +1557,7 @@ export default function NetworkVisualization({
           if (!edge) return null;
 
           // Debug: Log edge properties to verify melageSlideIndex/melageRowIndex are present
-          console.debug('[locateEdgeContext] edge=', edgeId, 'melageSlideIndex=', edge.melageSlideIndex, 'melageRowIndex=', edge.melageRowIndex, 'melageTripleId=', edge.melageTripleId);
+          void 0 && console.debug('[locateEdgeContext] edge=', edgeId, 'melageSlideIndex=', edge.melageSlideIndex, 'melageRowIndex=', edge.melageRowIndex, 'melageTripleId=', edge.melageTripleId);
 
           // First, check if edge has embedded slide/row info (most reliable)
           if (typeof edge.melageSlideIndex === 'number' && typeof edge.melageRowIndex === 'number') {
@@ -2825,7 +2825,7 @@ export default function NetworkVisualization({
           }
           return undefined;
         })();
-        console.debug('[handleEdgeOpenMetaCognition] edgeContextMenu=', edgeContextMenu, 'rowContext=', rowContext, 'derivedTripleId=', derivedTripleId);
+        void 0 && console.debug('[handleEdgeOpenMetaCognition] edgeContextMenu=', edgeContextMenu, 'rowContext=', rowContext, 'derivedTripleId=', derivedTripleId);
         setMetaCognitionContextMenu({
           areaIndex: fallbackAreaIndex,
           anchor,

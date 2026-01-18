@@ -45,11 +45,16 @@ export const authenticateUserApi = async (username: string, password: string): P
 
 export type EditorStatePayload = {
   username: string;
-  markdown: string;
+  markdown?: string;
   semanticData: Record<string, any>;
   standaloneNodes?: string[];
   networkNodePositions?: Record<string, { x: number; y: number }>;
   currentSlideIndex: number;
+  nodes?: Array<{ node_id: string; label: string; x?: number; y?: number }>;
+  edges?: Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string }>;
+  edgePositions?: Array<{ edge_id: string; slide_id: number; highlight_line: number }>;
+  edgeMetacognition?: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string }>;
+  markdownLines?: Array<{ line_number: number; content: string }>;
 };
 
 export type PersistedEditorState = EditorStatePayload & {

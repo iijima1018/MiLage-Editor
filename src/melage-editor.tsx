@@ -40,6 +40,33 @@ const generateTripleId = () => {
   return `tri-${timestamp}-${random}`;
 };
 
+const generateNodeId = () => {
+  const timestamp = Date.now();
+  const random = Math.random().toString(36).slice(2, 8);
+  return `node-${timestamp}-${random}`;
+};
+
+const deriveRowMetaNotes = (row: any) => {
+  const metaText = normalizeSingleMetaAreaValue(row?.metacognition || '');
+  const idx = metaText ? parseInt(metaText, 10) - 1 : NaN;
+  const entry = Number.isInteger(idx) && idx >= 0 ? row?.metaNotes?.[idx] : null;
+  return {
+    meta_text: metaText,
+    meta1: entry?.goal || '',
+    meta2: entry?.means || '',
+    meta3: entry?.reason || ''
+  };
+};
+
+const buildMarkdownLinesPayload = (source: string) => (
+  source
+    .split(/\r?\n/)
+    .map((line, index) => ({
+      line_number: index + 1,
+      content: line
+    }))
+);
+
 const getSlideSeparator = (_source: string) => '\n---\n';
 
 const joinSlidesMarkdown = (slidesRaw: string[], baseMarkdown: string) => {
@@ -78,6 +105,119 @@ const getRowHighlightRanges = (row: any) => {
     );
   }
   return [];
+};
+
+const buildLineRangesFromLines = (lines: number[]) => {
+  const sorted = Array.from(new Set(lines)).filter((ln) => typeof ln === 'number' && ln > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return [];
+  const ranges: Array<{ start: number; end: number }> = [];
+  let rangeStart = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const current = sorted[i];
+    if (current === prev + 1) {
+      prev = current;
+      continue;
+    }
+    ranges.push({ start: rangeStart, end: prev });
+    rangeStart = current;
+    prev = current;
+  }
+  ranges.push({ start: rangeStart, end: prev });
+  return ranges;
+};
+
+const buildSemanticDataFromNormalizedTables = (
+  nodes: Array<{ node_id: string; label: string; x?: number; y?: number }>,
+  edges: Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string }>,
+  edgePositions: Array<{ edge_id: string; slide_id: number; highlight_line: number }>,
+  edgeMetacognition: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string }>
+) => {
+  if (!Array.isArray(edges) || edges.length === 0) return {};
+  const nodeLabelById = new Map<string, string>();
+  (nodes || []).forEach((node) => {
+    if (node?.node_id) {
+      nodeLabelById.set(String(node.node_id), String(node.label || node.node_id));
+    }
+  });
+
+  const metaByEdge = new Map<string, { meta_text: string; meta1: string; meta2: string; meta3: string }>();
+  (edgeMetacognition || []).forEach((meta) => {
+    if (!meta?.edge_id) return;
+    metaByEdge.set(String(meta.edge_id), {
+      meta_text: String(meta.meta_text || ''),
+      meta1: String(meta.meta1 || ''),
+      meta2: String(meta.meta2 || ''),
+      meta3: String(meta.meta3 || '')
+    });
+  });
+
+  const positionsByEdge = new Map<string, Map<number, number[]>>();
+  (edgePositions || []).forEach((pos) => {
+    const edgeId = String(pos?.edge_id || '');
+    if (!edgeId) return;
+    const slideId = Number(pos?.slide_id);
+    const line = Number(pos?.highlight_line);
+    if (!Number.isFinite(slideId) || !Number.isFinite(line)) return;
+    const slideMap = positionsByEdge.get(edgeId) || new Map<number, number[]>();
+    const lines = slideMap.get(slideId) || [];
+    lines.push(line);
+    slideMap.set(slideId, lines);
+    positionsByEdge.set(edgeId, slideMap);
+  });
+
+  const semanticData: Record<number, any[]> = {};
+  edges.forEach((edge) => {
+    if (!edge?.edge_id) return;
+    const edgeId = String(edge.edge_id);
+    const sourceLabel = nodeLabelById.get(String(edge.source_node_id)) || String(edge.source_node_id || '');
+    const targetLabel = nodeLabelById.get(String(edge.target_node_id)) || String(edge.target_node_id || '');
+    const meta = metaByEdge.get(edgeId);
+    const slideMap = positionsByEdge.get(edgeId);
+    const slideIds = slideMap ? Array.from(slideMap.keys()) : [0];
+
+    slideIds.forEach((slideId) => {
+      const lines = slideMap?.get(slideId) || [];
+      const lineRanges = buildLineRangesFromLines(lines);
+      const startLine = lineRanges.length > 0 ? lineRanges[0].start : undefined;
+      const endLine = lineRanges.length > 0 ? lineRanges[lineRanges.length - 1].end : undefined;
+      const row: any = {
+        id: edgeId,
+        tripleId: edgeId,
+        subject: sourceLabel,
+        subjectPosition: 0,
+        predicate: String(edge.label || ''),
+        object: targetLabel,
+        objectPosition: 0,
+        visibility: String(edge.visibility || ''),
+        metacognition: meta?.meta_text || '',
+        lineRanges: lineRanges
+      };
+      if (typeof startLine === 'number') {
+        row.startLine = startLine;
+        row.endLine = typeof endLine === 'number' ? endLine : startLine;
+        row.lastKnownPosition = startLine;
+      }
+      if (meta && (meta.meta1 || meta.meta2 || meta.meta3)) {
+        const metaIndex = parseInt(normalizeSingleMetaAreaValue(meta.meta_text || ''), 10);
+        if (!Number.isNaN(metaIndex) && metaIndex > 0) {
+          row.metaNotes = {
+            [metaIndex - 1]: {
+              goal: meta.meta1 || '',
+              means: meta.meta2 || '',
+              reason: meta.meta3 || ''
+            }
+          };
+        }
+      }
+      if (!semanticData[slideId]) {
+        semanticData[slideId] = [];
+      }
+      semanticData[slideId].push(row);
+    });
+  });
+
+  return semanticData;
 };
 
 const buildLineToBlockMapForHighlight = (markdownLines: string[], blocks: HTMLElement[]) => {
@@ -148,7 +288,18 @@ const applyThumbnailHighlights = (
 
   const slideContent = root.querySelector('.slide-content') as HTMLElement | null;
   const searchRoot = slideContent || root;
-  const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+                        const candidateBlocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, div')) as HTMLElement[];
+                        const blocks = candidateBlocks.filter((el) => {
+                          if (el === searchRoot) return false;
+                          if (el.classList.contains('slide-content')) return false;
+                          if (el.classList.contains('slide-blank')) return false;
+                          if (el.classList.contains('shape')) return false;
+                          if (el.tagName === 'DIV') {
+                            const text = (el.textContent || '').trim();
+                            if (!text) return false;
+                          }
+                          return true;
+                        });
   if (blocks.length === 0) return slideHtml;
 
   const lineToBlockMap = buildLineToBlockMapForHighlight(markdownLines, blocks);
@@ -246,10 +397,22 @@ const getRowTripleId = (row: any, slideIndex: number, rowIndex: number) => {
 
 const parseMetaAreaIndices = (source?: string | null): number[] => {
   if (!source) return [];
-  return String(source)
+  const first = String(source)
     .split(',')
-    .map((token) => parseInt(token.trim(), 10) - 1)
-    .filter((idx) => Number.isInteger(idx) && idx >= 0);
+    .map((token) => token.trim())
+    .find((token) => token !== '');
+  if (!first) return [];
+  const idx = parseInt(first, 10) - 1;
+  return Number.isInteger(idx) && idx >= 0 ? [idx] : [];
+};
+
+const normalizeSingleMetaAreaValue = (value?: string | null) => {
+  if (!value) return '';
+  const first = String(value)
+    .split(',')
+    .map((token) => token.trim())
+    .find((token) => token !== '');
+  return first || '';
 };
 
 const areStringArraysEqual = (a: string[], b: string[]) => {
@@ -487,7 +650,7 @@ interface SemanticRow {
   [key: string]: any;
 }
 
-type SemanticTableViewMode = 'curriculum' | 'meta';
+type SemanticTableViewMode = 'curriculum' | 'meta' | 'nodes' | 'edges' | 'edge_positions' | 'edge_metacognition' | 'peer_edge_links' | 'peer_edge_metacognition' | 'markdown';
 
 const META_COGNITION_AREA_COUNT = 7;
 
@@ -543,10 +706,12 @@ const UnifiedSemanticEditor = ({
   onPersistMetaInferenceMetacognition,
   isViewingPeerMetaKnowledge = false,
   pendingMetaInferenceNotes = new Map(),
+  normalizedDbPayload = { markdownLines: [] },
+  nodeIdByLabel = {},
   hoveredSlideContentSelection = null,
   clearHoveredSlideContentSelection
 }: any) => {
-  console.debug('[UnifiedSemanticEditor] Component rendered');
+  void 0 && console.debug('[UnifiedSemanticEditor] Component rendered');
 
   // 行削除関数
   const deleteRow = (globalIndex) => {
@@ -797,6 +962,77 @@ const UnifiedSemanticEditor = ({
     return combinedData;
   }, [slides, semanticData, markdown, getSlideIndexFromLineNumber]);
 
+  const normalizedNodes = useMemo(() => {
+    const map = new Map<string, { node_id: string; label: string; x?: number; y?: number }>();
+    const addNode = (label?: string | null) => {
+      const key = (label || '').trim();
+      if (!key) return;
+      if (map.has(key)) return;
+      const pos = nodePositions && typeof nodePositions === 'object' ? (nodePositions as any)[key] : null;
+      map.set(key, {
+        node_id: nodeIdByLabel[key] || key,
+        label: key,
+        x: pos && typeof pos.x === 'number' ? pos.x : undefined,
+        y: pos && typeof pos.y === 'number' ? pos.y : undefined
+      });
+    };
+    allSemanticData.forEach((row: any) => {
+      addNode(row?.subject);
+      addNode(row?.object);
+    });
+    (standaloneNodes || []).forEach((label: string) => addNode(label));
+    return Array.from(map.values());
+  }, [allSemanticData, standaloneNodes, nodePositions, nodeIdByLabel]);
+
+  const normalizedEdges = useMemo(() => {
+    return allSemanticData.map((row: any) => {
+      const edge_id = getRowTripleId(row, row?.originalSlideIndex ?? row?.slideIndex ?? 0, row?.localIndex ?? 0);
+      return {
+        edge_id,
+        label: row?.predicate || '',
+        source_node_id: nodeIdByLabel[(row?.subject || '').trim()] || row?.subject || '',
+        target_node_id: nodeIdByLabel[(row?.object || '').trim()] || row?.object || '',
+        visibility: getDisplayVisibility(row) || ''
+      };
+    });
+  }, [allSemanticData, getDisplayVisibility, nodeIdByLabel]);
+
+  const normalizedEdgePositions = useMemo(() => {
+    const rows: Array<{ edge_id: string; slide_id: number; highlight_line: number }> = [];
+    const seen = new Set<string>();
+    allSemanticData.forEach((row: any) => {
+      const edge_id = getRowTripleId(row, row?.originalSlideIndex ?? row?.slideIndex ?? 0, row?.localIndex ?? 0);
+      const slide_id = typeof row?.originalSlideIndex === 'number'
+        ? row.originalSlideIndex
+        : (typeof row?.slideIndex === 'number' ? row.slideIndex : 0);
+      const ranges = getRowHighlightRanges(row);
+      ranges.forEach((rg: any) => {
+        const start = Math.min(rg.start, rg.end);
+        const end = Math.max(rg.start, rg.end);
+        for (let ln = start; ln <= end; ln++) {
+          const key = `${edge_id}-${slide_id}-${ln}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          rows.push({ edge_id, slide_id, highlight_line: ln });
+        }
+      });
+    });
+    return rows;
+  }, [allSemanticData]);
+
+  const normalizedEdgeMetacognition = useMemo(() => {
+    return allSemanticData.map((row: any) => {
+      const edge_id = getRowTripleId(row, row?.originalSlideIndex ?? row?.slideIndex ?? 0, row?.localIndex ?? 0);
+      return {
+        edge_id,
+        meta_text: normalizeSingleMetaAreaValue(row?.metacognition || ''),
+        meta1: getMetaNotesText(row, 'goal'),
+        meta2: getMetaNotesText(row, 'means'),
+        meta3: getMetaNotesText(row, 'reason')
+      };
+    });
+  }, [allSemanticData, getMetaNotesText]);
+
   // 現在のスライドのセマンティクス行を自動スクロール
   useEffect(() => {
     if (tableRef.current) {
@@ -911,7 +1147,7 @@ const UnifiedSemanticEditor = ({
     const row = allSemanticData[globalIndex];
     if (!row) return;
     
-    // console.log('[UnifiedSemanticEditor] startEditing called, field:', field, 'globalIndex:', globalIndex);
+    // void 0 && console.log('[UnifiedSemanticEditor] startEditing called, field:', field, 'globalIndex:', globalIndex);
     setEditingCell({ 
       globalIndex, 
       field, 
@@ -934,7 +1170,7 @@ const UnifiedSemanticEditor = ({
   }, [allSemanticData]);
 
   const finishEditing = useCallback(() => {
-    // console.log('[UnifiedSemanticEditor] finishEditing called, editingCell:', editingCell);
+    // void 0 && console.log('[UnifiedSemanticEditor] finishEditing called, editingCell:', editingCell);
     if (!editingCell) return;
     
     const { slideIndex, localIndex, field, originalSlideIndex } = editingCell;
@@ -964,11 +1200,11 @@ const UnifiedSemanticEditor = ({
     newSlideData[localIndex] = updateTextContentForRow(updatedRow, originalSlideIndex);
     // DEBUG: log the updated row before sending to parent
     try {
-      console.debug('[UnifiedSemanticEditor.finishEditing] originalSlideIndex=', originalSlideIndex, 'localIndex=', localIndex, 'updatedRow=', JSON.parse(JSON.stringify(updatedRow)));
-      console.debug('[UnifiedSemanticEditor.finishEditing] newSlideData=', JSON.parse(JSON.stringify(newSlideData)));
+      void 0 && console.debug('[UnifiedSemanticEditor.finishEditing] originalSlideIndex=', originalSlideIndex, 'localIndex=', localIndex, 'updatedRow=', JSON.parse(JSON.stringify(updatedRow)));
+      void 0 && console.debug('[UnifiedSemanticEditor.finishEditing] newSlideData=', JSON.parse(JSON.stringify(newSlideData)));
     } catch (e) {
-      console.debug('[UnifiedSemanticEditor.finishEditing] updatedRow=', updatedRow);
-      console.debug('[UnifiedSemanticEditor.finishEditing] newSlideData=', newSlideData);
+      void 0 && console.debug('[UnifiedSemanticEditor.finishEditing] updatedRow=', updatedRow);
+      void 0 && console.debug('[UnifiedSemanticEditor.finishEditing] newSlideData=', newSlideData);
     }
 
     onSemanticChange(originalSlideIndex, newSlideData);
@@ -978,22 +1214,22 @@ const UnifiedSemanticEditor = ({
 
   const addRow = useCallback((slideIndex: any) => {
     try {
-      console.log('addRow called with slideIndex:', slideIndex);
+      void 0 && console.log('addRow called with slideIndex:', slideIndex);
       const slideStartLine = calculateSlideStartLine(slideIndex, markdown);
-      const newRow = {
-        id: Date.now() + Math.random(),
-        tripleId: generateTripleId(),
-        subject: '',
-        predicate: '',
-        object: '',
-        metacognition: '',
-        visibility: '',
-        lineRanges: [{ start: slideStartLine + 1, end: slideStartLine + 1 }],
-        textContent: '',
-        lastKnownPosition: slideStartLine + 1
+        const newRow = {
+          id: Date.now() + Math.random(),
+          tripleId: generateTripleId(),
+          subject: '',
+          predicate: '',
+          object: '',
+          metacognition: '',
+          visibility: '',
+          lineRanges: [{ start: slideStartLine + 1, end: slideStartLine + 1 }],
+          textContent: '',
+          lastKnownPosition: slideStartLine + 1
       };
       const currentSlideData = semanticData[slideIndex] || [];
-      // console.log('currentSlideData:', currentSlideData);
+      // void 0 && console.log('currentSlideData:', currentSlideData);
       onSemanticChange(slideIndex, [...currentSlideData, newRow]);
     } catch (e) {
       const err = e as any;
@@ -1435,19 +1671,130 @@ const UnifiedSemanticEditor = ({
   }, [highlightedSemanticRows, getDisplayVisibility]);
 
   const isTableVisible = showTable ?? true;
-  const tableViewLabel = tableView === 'meta' ? 'メタ認知的推察一覧' : 'セマンティクス一覧';
+  const tableViewLabels: Record<SemanticTableViewMode, string> = {
+    curriculum: 'セマンティクス一覧',
+    meta: 'メタ認知的推察一覧',
+    nodes: 'nodes',
+    edges: 'edges',
+    edge_positions: 'edge_positions',
+    edge_metacognition: 'edge_metacognition',
+    peer_edge_links: 'peer_edge_links',
+    peer_edge_metacognition: 'peer_edge_metacognition',
+    markdown: 'markdown'
+  };
+  const tableViewLabel = tableViewLabels[tableView] || 'セマンティクス一覧';
+  const tableViewOptions: Array<{ key: SemanticTableViewMode; label: string }> = [
+    { key: 'curriculum', label: 'セマンティクス' },
+    { key: 'meta', label: 'メタ認知推察' },
+    { key: 'nodes', label: 'nodes' },
+    { key: 'edges', label: 'edges' },
+    { key: 'edge_positions', label: 'edge_positions' },
+    { key: 'edge_metacognition', label: 'edge_metacognition' },
+    { key: 'peer_edge_links', label: 'peer_edge_links' },
+    { key: 'peer_edge_metacognition', label: 'peer_edge_metacognition' },
+    { key: 'markdown', label: 'markdown' }
+  ];
+
+  const metaInferenceNotesByTriple = useMemo(() => {
+    const map = new Map<string, { goal: string; means: string; reason: string }>();
+    metaInferenceRows.forEach((record: PeerTripleRecord) => {
+      map.set(record.tripleId, {
+        goal: record.metaCognition1 || '',
+        means: record.metaCognition2 || '',
+        reason: record.metaCognition3 || ''
+      });
+    });
+    pendingMetaInferenceNotes.forEach((note, tripleId) => {
+      map.set(tripleId, { ...note });
+    });
+    return map;
+  }, [metaInferenceRows, pendingMetaInferenceNotes]);
+
+  const peerEdgeLinks = useMemo(() => {
+    const rows: Array<{ own_username: string; peer_username: string; edge_id: string; slide_id: number; highlight_line: number; visibility: string }> = [];
+    const seen = new Set<string>();
+    metaInferenceRows.forEach((record: PeerTripleRecord) => {
+      if (!record?.tripleId) return;
+      const hasInference = Boolean(
+        record.createdAt ||
+        record.updatedAt ||
+        record.visibility ||
+        record.metaCognition ||
+        record.metaCognition1 ||
+        record.metaCognition2 ||
+        record.metaCognition3 ||
+        pendingMetaInferenceNotes.has(record.tripleId)
+      );
+      if (!hasInference) return;
+      const attrs = metaInferenceAttributesByTriple?.get
+        ? metaInferenceAttributesByTriple.get(record.tripleId) || {}
+        : {};
+      const slideIndex = typeof attrs.slideIndex === 'number' ? attrs.slideIndex : record.slideIndex;
+      const startLine = typeof attrs.startLine === 'number' ? attrs.startLine : record.startLine;
+      const endLine = typeof attrs.endLine === 'number' ? attrs.endLine : record.endLine;
+      const visibility = typeof attrs.visibility === 'string' && attrs.visibility.trim() !== ''
+        ? attrs.visibility
+        : (record.visibility || '');
+      if (typeof slideIndex !== 'number' || typeof startLine !== 'number' || startLine <= 0) {
+        return;
+      }
+      const resolvedEnd = typeof endLine === 'number' && endLine > 0 ? endLine : startLine;
+      for (let line = startLine; line <= resolvedEnd; line += 1) {
+        const key = `${record.ownUsername}-${record.peerUsername}-${record.tripleId}-${slideIndex}-${line}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({
+          own_username: record.ownUsername,
+          peer_username: record.peerUsername,
+          edge_id: record.tripleId,
+          slide_id: slideIndex,
+          highlight_line: line,
+          visibility
+        });
+      }
+    });
+    return rows;
+  }, [metaInferenceRows, metaInferenceAttributesByTriple, pendingMetaInferenceNotes]);
+
+  const peerEdgeMetacognition = useMemo(() => {
+    const rows: Array<{ own_username: string; peer_username: string; edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string }> = [];
+    const seen = new Set<string>();
+    metaInferenceRows.forEach((record: PeerTripleRecord) => {
+      if (!record?.tripleId) return;
+      const metaText = metaInferenceMetaByTriple?.get
+        ? (metaInferenceMetaByTriple.get(record.tripleId) ?? record.metaCognition ?? '')
+        : (record.metaCognition || '');
+      const resolvedNote = isPeerInferenceResultDisplayMode
+        ? { goal: record.metaCognition1 || '', means: record.metaCognition2 || '', reason: record.metaCognition3 || '' }
+        : (metaInferenceNotesByTriple.get(record.tripleId) || { goal: record.metaCognition1 || '', means: record.metaCognition2 || '', reason: record.metaCognition3 || '' });
+      const hasMeta = Boolean(metaText || resolvedNote.goal || resolvedNote.means || resolvedNote.reason);
+      if (!hasMeta) return;
+      const key = `${record.ownUsername}-${record.peerUsername}-${record.tripleId}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      rows.push({
+        own_username: record.ownUsername,
+        peer_username: record.peerUsername,
+        edge_id: record.tripleId,
+        meta_text: metaText,
+        meta1: resolvedNote.goal,
+        meta2: resolvedNote.means,
+        meta3: resolvedNote.reason
+      });
+    });
+    return rows;
+  }, [metaInferenceRows, metaInferenceMetaByTriple, metaInferenceNotesByTriple, isPeerInferenceResultDisplayMode]);
 
   const tableViewButtons = typeof onTableViewToggle === 'function' ? (
-    <div className="flex gap-2">
-      {(['curriculum', 'meta'] as SemanticTableViewMode[]).map((viewKey) => {
-        const isActiveView = tableView === viewKey;
+    <div className="flex flex-wrap gap-2">
+      {tableViewOptions.map(({ key, label }) => {
+        const isActiveView = tableView === key;
         const isPressed = isActiveView && isTableVisible;
-        const label = viewKey === 'curriculum' ? '教材セマンティクスを表示' : 'メタ認知的推察活動';
         return (
           <button
             type="button"
-            key={viewKey}
-            onClick={() => onTableViewToggle(viewKey)}
+            key={key}
+            onClick={() => onTableViewToggle(key)}
             className={`text-sm px-3 py-1 border rounded transition-colors ${isPressed ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'}`}
             aria-pressed={isPressed}
           >
@@ -1489,8 +1836,8 @@ const UnifiedSemanticEditor = ({
       onContextMenu={(e) => e.preventDefault()}
     >
       {isTableVisible ? (
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="text-lg font-semibold">{tableViewLabel}</h3>
+        <div className="flex flex-wrap items-center gap-2 mb-4">
+          <h3 className="text-lg font-semibold mr-auto">{tableViewLabel}</h3>
           <div className="flex items-center gap-2">
             {tableViewButtons}
           </div>
@@ -1564,7 +1911,7 @@ const UnifiedSemanticEditor = ({
                         const indices: number[] = [];
                         if (Array.isArray(row.lineRanges)) {
                           try {
-                            console.log('[checkbox] row.lineRanges=', row.lineRanges);
+                            void 0 && console.log('[checkbox] row.lineRanges=', row.lineRanges);
                           } catch {}
                           row.lineRanges.forEach(rg => {
                             if (typeof rg.start === 'number' && typeof rg.end === 'number') {
@@ -1576,7 +1923,7 @@ const UnifiedSemanticEditor = ({
                         }
                         
                         try {
-                          console.log('[checkbox] computed indices (0-based)=', indices);
+                          void 0 && console.log('[checkbox] computed indices (0-based)=', indices);
                         } catch {}
 
                         if (isSelected) {
@@ -1699,7 +2046,7 @@ const UnifiedSemanticEditor = ({
                 <button
                   type="button"
                   onClick={(e) => {
-                    // console.log('[UnifiedSemanticEditor] 行を追加 button clicked', e.target);
+                    // void 0 && console.log('[UnifiedSemanticEditor] 行を追加 button clicked', e.target);
                     addRow(currentSlideIndex);
                   }}
                   className="flex items-center justify-center w-full py-1 text-blue-600 hover:text-blue-800 font-medium"
@@ -1722,7 +2069,7 @@ const UnifiedSemanticEditor = ({
               <tr>
                 <th className="border border-gray-300 p-2 text-center">自身のユーザ名</th>
                 <th className="border border-gray-300 p-2 text-center">他者のユーザ名</th>
-                <th className="border border-gray-300 p-2 text-center">トリプルID</th>
+                <th className="border border-gray-300 p-2 text-center">edge_id</th>
                 <th className="border border-gray-300 p-2 text-center">スライド</th>
                 <th className="border border-gray-300 p-2 text-center">開始行</th>
                 <th className="border border-gray-300 p-2 text-center">終了行</th>
@@ -1814,6 +2161,244 @@ const UnifiedSemanticEditor = ({
                     </tr>
                   );
                 })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'nodes' && (
+        <div className="overflow-auto border border-gray-300 rounded" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100 sticky top-0">
+              <tr>
+                <th className="border border-gray-300 p-2 text-center">node_id</th>
+                <th className="border border-gray-300 p-2 text-center">label</th>
+                <th className="border border-gray-300 p-2 text-center">x</th>
+                <th className="border border-gray-300 p-2 text-center">y</th>
+              </tr>
+            </thead>
+            <tbody>
+              {normalizedNodes.map((node) => (
+                <tr key={node.node_id} className="hover:bg-gray-50">
+                  <td className="border border-gray-300 p-2">{node.node_id}</td>
+                  <td className="border border-gray-300 p-2">{node.label}</td>
+                  <td className="border border-gray-300 p-2 text-center">{typeof node.x === 'number' ? Math.round(node.x) : ''}</td>
+                  <td className="border border-gray-300 p-2 text-center">{typeof node.y === 'number' ? Math.round(node.y) : ''}</td>
+                </tr>
+              ))}
+              {normalizedNodes.length === 0 && (
+                <tr>
+                  <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={4}>
+                    データがありません
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'edges' && (
+        <div className="overflow-auto border border-gray-300 rounded" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100 sticky top-0">
+              <tr>
+                <th className="border border-gray-300 p-2 text-center">edge_id</th>
+                <th className="border border-gray-300 p-2 text-center">label</th>
+                <th className="border border-gray-300 p-2 text-center">source_node_id</th>
+                <th className="border border-gray-300 p-2 text-center">target_node_id</th>
+                <th className="border border-gray-300 p-2 text-center">visibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              {normalizedEdges.map((edge) => (
+                <tr key={edge.edge_id} className="hover:bg-gray-50">
+                  <td className="border border-gray-300 p-2">{edge.edge_id}</td>
+                  <td className="border border-gray-300 p-2">{edge.label}</td>
+                  <td className="border border-gray-300 p-2">{edge.source_node_id}</td>
+                  <td className="border border-gray-300 p-2">{edge.target_node_id}</td>
+                  <td className="border border-gray-300 p-2 text-center">{edge.visibility}</td>
+                </tr>
+              ))}
+              {normalizedEdges.length === 0 && (
+                <tr>
+                  <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={5}>
+                    データがありません
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'edge_positions' && (
+        <div className="overflow-auto border border-gray-300 rounded" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100 sticky top-0">
+              <tr>
+                <th className="border border-gray-300 p-2 text-center">edge_id</th>
+                <th className="border border-gray-300 p-2 text-center">slide_id</th>
+                <th className="border border-gray-300 p-2 text-center">highlight_line</th>
+              </tr>
+            </thead>
+            <tbody>
+              {normalizedEdgePositions.map((row) => (
+                <tr key={`${row.edge_id}-${row.slide_id}-${row.highlight_line}`} className="hover:bg-gray-50">
+                  <td className="border border-gray-300 p-2">{row.edge_id}</td>
+                  <td className="border border-gray-300 p-2 text-center">{row.slide_id}</td>
+                  <td className="border border-gray-300 p-2 text-center">{row.highlight_line}</td>
+                </tr>
+              ))}
+              {normalizedEdgePositions.length === 0 && (
+                <tr>
+                  <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={3}>
+                    データがありません
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'edge_metacognition' && (
+        <div className="flex gap-4" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <div className="overflow-auto border border-gray-300 rounded flex-1">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-100 sticky top-0">
+                <tr>
+                  <th className="border border-gray-300 p-2 text-center">edge_id</th>
+                  <th className="border border-gray-300 p-2 text-center">meta_text</th>
+                  <th className="border border-gray-300 p-2 text-center">meta1</th>
+                  <th className="border border-gray-300 p-2 text-center">meta2</th>
+                  <th className="border border-gray-300 p-2 text-center">meta3</th>
+                </tr>
+              </thead>
+              <tbody>
+                {normalizedEdgeMetacognition.map((row) => (
+                  <tr key={row.edge_id} className="hover:bg-gray-50">
+                    <td className="border border-gray-300 p-2">{row.edge_id}</td>
+                    <td className="border border-gray-300 p-2">{row.meta_text}</td>
+                    <td className="border border-gray-300 p-2">{row.meta1}</td>
+                    <td className="border border-gray-300 p-2">{row.meta2}</td>
+                    <td className="border border-gray-300 p-2">{row.meta3}</td>
+                  </tr>
+                ))}
+                {normalizedEdgeMetacognition.length === 0 && (
+                  <tr>
+                    <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={5}>
+                      データがありません
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'peer_edge_links' && (
+        <div className="overflow-auto border border-gray-300 rounded" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100 sticky top-0">
+              <tr>
+                <th className="border border-gray-300 p-2 text-center">own_username</th>
+                <th className="border border-gray-300 p-2 text-center">peer_username</th>
+                <th className="border border-gray-300 p-2 text-center">edge_id</th>
+                <th className="border border-gray-300 p-2 text-center">slide_id</th>
+                <th className="border border-gray-300 p-2 text-center">highlight_line</th>
+                <th className="border border-gray-300 p-2 text-center">visibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              {peerEdgeLinks.length === 0 ? (
+                <tr>
+                  <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={6}>
+                    データがありません
+                  </td>
+                </tr>
+              ) : (
+                peerEdgeLinks.map((row) => (
+                  <tr key={`${row.own_username}-${row.peer_username}-${row.edge_id}-${row.slide_id}-${row.highlight_line}`} className="hover:bg-gray-50">
+                    <td className="border border-gray-300 p-2">{row.own_username}</td>
+                    <td className="border border-gray-300 p-2">{row.peer_username}</td>
+                    <td className="border border-gray-300 p-2">{row.edge_id}</td>
+                    <td className="border border-gray-300 p-2 text-center">{row.slide_id + 1}</td>
+                    <td className="border border-gray-300 p-2 text-center">{row.highlight_line}</td>
+                    <td className="border border-gray-300 p-2 text-center">
+                      {row.visibility === 'explicit' ? '明示' : row.visibility === 'implicit' ? '暗黙' : ''}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'peer_edge_metacognition' && (
+        <div className="overflow-auto border border-gray-300 rounded" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100 sticky top-0">
+              <tr>
+                <th className="border border-gray-300 p-2 text-center">own_username</th>
+                <th className="border border-gray-300 p-2 text-center">peer_username</th>
+                <th className="border border-gray-300 p-2 text-center">edge_id</th>
+                <th className="border border-gray-300 p-2 text-center">meta_text</th>
+                <th className="border border-gray-300 p-2 text-center">meta1</th>
+                <th className="border border-gray-300 p-2 text-center">meta2</th>
+                <th className="border border-gray-300 p-2 text-center">meta3</th>
+              </tr>
+            </thead>
+            <tbody>
+              {peerEdgeMetacognition.length === 0 ? (
+                <tr>
+                  <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={7}>
+                    データがありません
+                  </td>
+                </tr>
+              ) : (
+                peerEdgeMetacognition.map((row) => (
+                  <tr key={`${row.own_username}-${row.peer_username}-${row.edge_id}`} className="hover:bg-gray-50">
+                    <td className="border border-gray-300 p-2">{row.own_username}</td>
+                    <td className="border border-gray-300 p-2">{row.peer_username}</td>
+                    <td className="border border-gray-300 p-2">{row.edge_id}</td>
+                    <td className="border border-gray-300 p-2">{row.meta_text}</td>
+                    <td className="border border-gray-300 p-2">{row.meta1}</td>
+                    <td className="border border-gray-300 p-2">{row.meta2}</td>
+                    <td className="border border-gray-300 p-2">{row.meta3}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {isTableVisible && tableView === 'markdown' && (
+        <div className="overflow-auto border border-gray-300 rounded" style={{ flex: '0 0 45%', minHeight: 0 }}>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100 sticky top-0">
+              <tr>
+                <th className="border border-gray-300 p-2 text-center">line_number</th>
+                <th className="border border-gray-300 p-2 text-center">content</th>
+              </tr>
+            </thead>
+            <tbody>
+              {normalizedDbPayload.markdownLines.map((row) => (
+                <tr key={row.line_number} className="hover:bg-gray-50">
+                  <td className="border border-gray-300 p-2 text-center">{row.line_number}</td>
+                  <td className="border border-gray-300 p-2 break-words">{row.content}</td>
+                </tr>
+              ))}
+              {normalizedDbPayload.markdownLines.length === 0 && (
+                <tr>
+                  <td className="border border-gray-300 p-4 text-center text-gray-500" colSpan={2}>
+                    データがありません
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
@@ -2662,7 +3247,7 @@ const OntologyGraphViewer = ({ data, filterConfig = { includeResearchCognitive: 
 {/* <div className="flex-1 p-4 bg-white overflow-hidden flex flex-col" style={{ minWidth: 0 }}></div>の中にMetaCognitionPanelやUnfiedSemanticEditorが配置されている */}
 
 // ==================== メタ認知知識パネル ====================
-const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, peerRowContextNotes, peerInferenceContext, showPeerNotes, isMetaCognitionActivityMode, activeRowContext }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerRowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerInferenceContext?: { notes: Record<number, { goal: string; means: string; reason: string }>; author: string | null; areaIndices: number[] }, showPeerNotes?: boolean, isMetaCognitionActivityMode?: boolean, activeRowContext?: { slideIndex: number; rowIndex: number } | null }) => {
+const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu, onShowGeneralStructure, menuRequest, metaCognitionNotes, setMetaCognitionNotes, onPersistAreaNote, rowContextNotes, peerRowContextNotes, peerInferenceContext, showPeerNotes, isMetaCognitionActivityMode, activeRowContext, showPanel = true }: { highlightedIndices: number[], onAreaClick?: (index: number) => void, onAreaContextMenu?: (index: number) => void, onShowGeneralStructure?: () => void, menuRequest?: { areaIndex: number; anchor?: { x: number; y: number }; suppressHighlight?: boolean; rowContext?: { slideIndex: number; rowIndex: number }; tripleId?: string | null } | null, metaCognitionNotes: Record<number, { goal: string; means: string; reason: string }>, setMetaCognitionNotes: (updater: any) => void, onPersistAreaNote?: (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => void, rowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerRowContextNotes?: Record<number, { goal: string; means: string; reason: string }>, peerInferenceContext?: { notes: Record<number, { goal: string; means: string; reason: string }>; author: string | null; areaIndices: number[] }, showPeerNotes?: boolean, isMetaCognitionActivityMode?: boolean, activeRowContext?: { slideIndex: number; rowIndex: number } | null, showPanel?: boolean }) => {
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [areaMenu, setAreaMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const areas = [
@@ -3343,48 +3928,49 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
 
   return (
     <>
-      <div 
-        className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col"
-        onClick={handlePanelClick}
-        onContextMenu={handlePanelContextMenu}
-      >
-      <div
-        className="flex items-center justify-between mb-4"
-        onClick={(e) => {
-          e.stopPropagation();
-          clearSelection();
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          clearSelection();
-        }}
-      >
-        <h2 className="text-lg font-semibold text-blue-800">メタ認知知識 (Meta-cognitive Knowledge)</h2>
-        {onShowGeneralStructure && (
-          <button
-            className="px-3 py-1 text-sm font-medium bg-blue-500 text-white hover:bg-blue-600 transition-colors rounded"
-            onClick={onShowGeneralStructure}
-          >
-            一般構造を表示
-          </button>
-        )}
-      </div>
-      <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto">
-        {areas.map((area, idx) => (
+      {showPanel && (
+        <div 
+          className="meta-cognition-panel w-full h-full bg-white border border-gray-200 rounded-lg shadow p-4 flex flex-col"
+          onClick={handlePanelClick}
+          onContextMenu={handlePanelContextMenu}
+        >
           <div
-            key={idx}
-            className={`border rounded p-3 cursor-pointer transition-colors ${selectedIndices.includes(idx) ? 'bg-blue-200 border-blue-500' : 'bg-gray-50'}`}
-              onClick={(e) => { e.stopPropagation(); handleClick(idx); }}
-            onContextMenu={(e) => handleContextMenu(idx, e)}
+            className="flex items-center justify-between mb-4"
+            onClick={(e) => {
+              e.stopPropagation();
+              clearSelection();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              clearSelection();
+            }}
           >
-            <div className="font-semibold mb-2">{area.title}</div>
-            {area.content && <div className="mt-2">{area.content}</div>}
+            <h2 className="text-lg font-semibold text-blue-800">メタ認知知識 (Meta-cognitive Knowledge)</h2>
+            {onShowGeneralStructure && (
+              <button
+                className="px-3 py-1 text-sm font-medium bg-blue-500 text-white hover:bg-blue-600 transition-colors rounded"
+                onClick={onShowGeneralStructure}
+              >
+                一般構造を表示
+              </button>
+            )}
           </div>
-        ))}
-      </div>
-      
-      </div>
+          <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto">
+            {areas.map((area, idx) => (
+              <div
+                key={idx}
+                className={`border rounded p-3 cursor-pointer transition-colors ${selectedIndices.includes(idx) ? 'bg-blue-200 border-blue-500' : 'bg-gray-50'}`}
+                  onClick={(e) => { e.stopPropagation(); handleClick(idx); }}
+                onContextMenu={(e) => handleContextMenu(idx, e)}
+              >
+                <div className="font-semibold mb-2">{area.title}</div>
+                {area.content && <div className="mt-2">{area.content}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {popover && (typeof document !== 'undefined' ? createPortal(popover, document.body) : popover)}
     </>
   );
@@ -3710,6 +4296,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   
   // slide-content上の選択範囲を保存（semantic rowのドラッグ時に使用）
   const savedSelectionRangeRef = useRef<{ startBlockIdx: number; endBlockIdx: number } | null>(null);
+  const savedSelectionLineIndicesRef = useRef<number[] | null>(null);
 
   // ログイン時に保存されたエディター状態を復元
   useEffect(() => {
@@ -3717,19 +4304,73 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     const loadSavedState = async () => {
       if (!username) return;
       try {
-        console.log('[MelageEditor] Loading saved state for user:', username);
+        void 0 && console.log('[MelageEditor] Loading saved state for user:', username);
         const restored = await loadEditorStateApi(username);
         if (!isMounted) return;
         if (restored) {
-          console.log('[MelageEditor] Restored editor state:', {
+          void 0 && console.log('[MelageEditor] Restored editor state:', {
             markdownLength: restored.markdown?.length || 0,
             semanticDataKeys: Object.keys(restored.semanticData || {}),
             currentSlideIndex: restored.currentSlideIndex
           });
-          setMarkdown(restored.markdown || '');
-          setSemanticData(restored.semanticData || {});
-          setStandaloneNodes(normalizeStandaloneNodes(restored.standaloneNodes));
-          setNetworkNodePositions(restored.networkNodePositions || {});
+          const restoredNodes = Array.isArray((restored as any).nodes) ? (restored as any).nodes : [];
+          const restoredEdges = Array.isArray((restored as any).edges) ? (restored as any).edges : [];
+          const restoredEdgePositions = Array.isArray((restored as any).edgePositions) ? (restored as any).edgePositions : [];
+          const restoredEdgeMetacognition = Array.isArray((restored as any).edgeMetacognition) ? (restored as any).edgeMetacognition : [];
+          const normalizedSemanticData = buildSemanticDataFromNormalizedTables(
+            restoredNodes,
+            restoredEdges,
+            restoredEdgePositions,
+            restoredEdgeMetacognition
+          );
+          const shouldUseNormalized = Object.keys(normalizedSemanticData).length > 0;
+          const derivedNodeIdMap: Record<string, string> = {};
+          const derivedPositions: Record<string, { x: number; y: number }> = {};
+          restoredNodes.forEach((node: any) => {
+            const label = (node?.label || '').trim();
+            if (!label) return;
+            const nodeId = (node?.node_id || label).toString();
+            derivedNodeIdMap[label] = nodeId;
+            if (typeof node.x === 'number' && typeof node.y === 'number') {
+              derivedPositions[label] = { x: node.x, y: node.y };
+            }
+          });
+          const derivedStandaloneLabels = (() => {
+            if (restoredNodes.length === 0) return [];
+            const usedIds = new Set<string>();
+            restoredEdges.forEach((edge: any) => {
+              if (edge?.source_node_id) usedIds.add(String(edge.source_node_id));
+              if (edge?.target_node_id) usedIds.add(String(edge.target_node_id));
+            });
+            return restoredNodes
+              .filter((node: any) => {
+                const nodeId = node?.node_id || node?.label;
+                return nodeId && !usedIds.has(String(nodeId));
+              })
+              .map((node: any) => node?.label)
+              .filter((label: any) => typeof label === 'string' && label.trim() !== '');
+          })();
+
+          const restoredLines = Array.isArray((restored as any).markdownLines) ? (restored as any).markdownLines : [];
+          const derivedMarkdown = restoredLines.length > 0
+            ? restoredLines
+                .slice()
+                .sort((a: any, b: any) => (a?.line_number ?? 0) - (b?.line_number ?? 0))
+                .map((row: any) => String(row?.content ?? ''))
+                .join('\n')
+            : '';
+          const nextMarkdown = (restored.markdown && String(restored.markdown).length > 0) ? restored.markdown : derivedMarkdown;
+          setMarkdown(nextMarkdown || '');
+          setSemanticData(shouldUseNormalized ? normalizedSemanticData : (restored.semanticData || {}));
+          const restoredStandalone = normalizeStandaloneNodes(restored.standaloneNodes);
+          const finalStandalone = restoredStandalone.length > 0 ? restoredStandalone : derivedStandaloneLabels;
+          setStandaloneNodes(finalStandalone);
+          const restoredPositions = restored.networkNodePositions || {};
+          const finalPositions = Object.keys(restoredPositions).length > 0 ? restoredPositions : derivedPositions;
+          setNetworkNodePositions(finalPositions);
+          if (Object.keys(derivedNodeIdMap).length > 0) {
+            setNodeIdByLabel((prev) => ({ ...derivedNodeIdMap, ...prev }));
+          }
           setCurrentSlideIndex(Math.max(0, restored.currentSlideIndex || 0));
           if (restored.updatedAt) {
             const parsed = new Date(restored.updatedAt);
@@ -3738,7 +4379,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             }
           }
         } else {
-          console.log('[MelageEditor] No saved state found for user:', username);
+          void 0 && console.log('[MelageEditor] No saved state found for user:', username);
         }
       } catch (error) {
         console.warn('[MelageEditor] Failed to load saved editor state', error);
@@ -3768,9 +4409,20 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     
     const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
     const searchRoot = slideContent || wrapper;
-    const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+    const candidateBlocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, div')) as HTMLElement[];
+    const blocks = candidateBlocks.filter((el) => {
+      if (el === searchRoot) return false;
+      if (el.classList.contains('slide-content')) return false;
+      if (el.classList.contains('slide-blank')) return false;
+      if (el.classList.contains('shape')) return false;
+      if (el.tagName === 'DIV') {
+        const text = (el.textContent || '').trim();
+        if (!text) return false;
+      }
+      return true;
+    });
     
-    console.log(`[cleanup] Found ${blocks.length} blocks on slide ${currentSlideIndex}`);
+    void 0 && console.log(`[cleanup] Found ${blocks.length} blocks on slide ${currentSlideIndex}`);
     
     // Clear any stale attributes/styles that shouldn't persist
     blocks.forEach((block, idx) => {
@@ -3782,14 +4434,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const computedBg = window.getComputedStyle(block).backgroundColor;
       
       if (idx === 0) {
-        console.log(`[cleanup] Block[0] DETAILED: semantic=${hasSemantic}, inference=${hasInference}, saved=${hasSaved}, inline-bg="${currentBg}", computed-bg="${computedBg}", classes="${block.className}"`);
-        console.log(`[cleanup] Block[0] element:`, block);
-        console.log(`[cleanup] Block[0] all inline styles:`, block.getAttribute('style'));
+        void 0 && console.log(`[cleanup] Block[0] DETAILED: semantic=${hasSemantic}, inference=${hasInference}, saved=${hasSaved}, inline-bg="${currentBg}", computed-bg="${computedBg}", classes="${block.className}"`);
+        void 0 && console.log(`[cleanup] Block[0] element:`, block);
+        void 0 && console.log(`[cleanup] Block[0] all inline styles:`, block.getAttribute('style'));
         
         // Check all CSS properties
         const computed = window.getComputedStyle(block);
-        console.log(`[cleanup] Block[0] computed background:`, computed.background);
-        console.log(`[cleanup] Block[0] computed backgroundColor:`, computed.backgroundColor);
+        void 0 && console.log(`[cleanup] Block[0] computed background:`, computed.background);
+        void 0 && console.log(`[cleanup] Block[0] computed backgroundColor:`, computed.backgroundColor);
       }
       
       if (!hasSemantic && !hasInference && !hasSaved) {
@@ -3797,7 +4449,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         block.removeAttribute('data-inference-highlight');
         block.removeAttribute('data-saved-selection');
         if (currentBg && currentBg !== '') {
-          console.log(`[cleanup] Clearing background from block[${idx}]`);
+          void 0 && console.log(`[cleanup] Clearing background from block[${idx}]`);
           block.style.removeProperty('background-color');
           block.style.backgroundColor = '';
         }
@@ -3955,6 +4607,112 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [peerSemanticData, setPeerSemanticData] = useState<Record<number, any[]>>({});
   const [peerNetworkNodePositions, setPeerNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const [peerInferenceAuthorFilter, setPeerInferenceAuthorFilter] = useState<string | null>(null);
+  const [nodeIdByLabel, setNodeIdByLabel] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const labels = new Set<string>();
+    Object.values(semanticData || {}).forEach((rows: any) => {
+      if (!Array.isArray(rows)) return;
+      rows.forEach((row: any) => {
+        const subject = (row?.subject || '').trim();
+        const object = (row?.object || '').trim();
+        if (subject) labels.add(subject);
+        if (object) labels.add(object);
+      });
+    });
+    (standaloneNodes || []).forEach((label) => {
+      const key = (label || '').trim();
+      if (key) labels.add(key);
+    });
+    setNodeIdByLabel((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      labels.forEach((label) => {
+        if (!next[label]) {
+          next[label] = generateNodeId();
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [semanticData, standaloneNodes]);
+
+  const normalizedDbPayload = useMemo(() => {
+    const baseMarkdown = markdown && String(markdown).trim() !== ''
+      ? markdown
+      : slidesToMarkdown(slides || []);
+    const nodesMap = new Map<string, { node_id: string; label: string; x?: number; y?: number }>();
+    const edges: Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string }> = [];
+    const edgePositions: Array<{ edge_id: string; slide_id: number; highlight_line: number }> = [];
+    const edgeMetacognition: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string }> = [];
+    const edgePositionSeen = new Set<string>();
+
+    const addNode = (label?: string | null) => {
+      const key = (label || '').trim();
+      if (!key) return;
+      if (nodesMap.has(key)) return;
+      const pos = networkNodePositions && typeof networkNodePositions === 'object' ? (networkNodePositions as any)[key] : null;
+      nodesMap.set(key, {
+        node_id: nodeIdByLabel[key] || key,
+        label: key,
+        x: pos && typeof pos.x === 'number' ? pos.x : undefined,
+        y: pos && typeof pos.y === 'number' ? pos.y : undefined
+      });
+    };
+
+    Object.entries(semanticData || {}).forEach(([slideKey, rows]) => {
+      const slideIndex = Number(slideKey);
+      if (!Array.isArray(rows)) return;
+      rows.forEach((row: any, rowIndex: number) => {
+        const edge_id = getRowTripleId(row, Number.isNaN(slideIndex) ? 0 : slideIndex, rowIndex);
+        const subject = (row?.subject || '').trim();
+        const object = (row?.object || '').trim();
+        addNode(subject);
+        addNode(object);
+        edges.push({
+          edge_id,
+          label: row?.predicate || '',
+          source_node_id: nodeIdByLabel[subject] || subject,
+          target_node_id: nodeIdByLabel[object] || object,
+          visibility: row?.visibility || ''
+        });
+        const ranges = getRowHighlightRanges(row);
+        ranges.forEach((rg: any) => {
+          const start = Math.min(rg.start, rg.end);
+          const end = Math.max(rg.start, rg.end);
+          for (let ln = start; ln <= end; ln++) {
+            const key = `${edge_id}-${slideIndex}-${ln}`;
+            if (edgePositionSeen.has(key)) continue;
+            edgePositionSeen.add(key);
+            edgePositions.push({ edge_id, slide_id: Number.isNaN(slideIndex) ? 0 : slideIndex, highlight_line: ln });
+          }
+        });
+        const meta = deriveRowMetaNotes(row);
+        edgeMetacognition.push({
+          edge_id,
+          meta_text: meta.meta_text,
+          meta1: meta.meta1,
+          meta2: meta.meta2,
+          meta3: meta.meta3
+        });
+      });
+    });
+
+    (standaloneNodes || []).forEach((label) => addNode(label));
+
+    return {
+      nodes: Array.from(nodesMap.values()),
+      edges,
+      edgePositions,
+      edgeMetacognition,
+      markdownLines: baseMarkdown
+        .split(/\r?\n/)
+        .map((line, index) => ({
+          line_number: index + 1,
+          content: line
+        }))
+    };
+  }, [semanticData, standaloneNodes, networkNodePositions, nodeIdByLabel, markdown, slides]);
   const [isPeerInferenceUserModalOpen, setIsPeerInferenceUserModalOpen] = useState(false);
   const peerInferenceUserPendingRef = useRef(false);
   const previousComparisonActivityModeRef = useRef(isComparisonActivityMode);
@@ -4123,7 +4881,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     // First try to use tripleId from context menu to look up notes directly
     const tripleFromMenu = metaCognitionContextMenu?.tripleId;
-    console.debug('[activeRowMetaNotes] tripleFromMenu=', tripleFromMenu, 'activeRowContext=', activeRowContext, 'metaNotesByTriple size=', metaNotesByTriple.size);
+    void 0 && console.debug('[activeRowMetaNotes] tripleFromMenu=', tripleFromMenu, 'activeRowContext=', activeRowContext, 'metaNotesByTriple size=', metaNotesByTriple.size);
 
     const resolvedRow = (() => {
       if (!activeRowContext) {
@@ -4163,14 +4921,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     if (tripleFromMenu) {
       const notesFromMap = metaNotesByTriple.get(String(tripleFromMenu));
-      console.debug('[activeRowMetaNotes] notesFromMap=', notesFromMap);
+      void 0 && console.debug('[activeRowMetaNotes] notesFromMap=', notesFromMap);
       if (notesFromMap) {
         return normalizeAreaNotes(notesFromMap);
       }
     }
 
     // Direct notes from resolved row
-    console.debug('[activeRowMetaNotes] resolvedRow=', resolvedRow, 'derivedTripleId=', derivedTripleId);
+    void 0 && console.debug('[activeRowMetaNotes] resolvedRow=', resolvedRow, 'derivedTripleId=', derivedTripleId);
     if (resolvedRow?.metaNotes) {
       return normalizeAreaNotes(resolvedRow.metaNotes);
     }
@@ -5073,7 +5831,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const markerExists = el.querySelector('[data-melage-selection-marker]');
       if (markerExists) {
         if (!slideChanged) {
-          try { console.log('[slide sync] skipping innerHTML update because selection marker exists'); } catch (e) {}
+          try { void 0 && console.log('[slide sync] skipping innerHTML update because selection marker exists'); } catch (e) {}
           return;
         }
         markerExists.parentNode?.removeChild(markerExists);
@@ -5151,13 +5909,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       if (hadHighlight || hadInference) {
         clearedCount++;
         try {
-          console.log(`[slide-content highlight] Cleared block[${idx}]: ${block.tagName} "${block.textContent?.substring(0, 20)}"`);
+          void 0 && console.log(`[slide-content highlight] Cleared block[${idx}]: ${block.tagName} "${block.textContent?.substring(0, 20)}"`);
         } catch {}
       }
     });
     
     try {
-      console.log(`[slide-content highlight] Cleared ${clearedCount} blocks, total blocks=${blocks.length}`);
+      void 0 && console.log(`[slide-content highlight] Cleared ${clearedCount} blocks, total blocks=${blocks.length}`);
     } catch {}
     
     if (
@@ -5169,14 +5927,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     const slideStartGlobal = calculateSlideStartLine(currentSlideIndex, markdown);
     
     try {
-      console.log('[slide-content highlight] slideStartGlobal=', slideStartGlobal, 'semanticHighlightedLines=', semanticHighlightedLines, 'blocks.length=', blocks.length);
-      console.log('[slide-content highlight] All blocks:', blocks.map((b, i) => `[${i}]="${b.textContent?.substring(0, 15)}"`).join(', '));
+      void 0 && console.log('[slide-content highlight] slideStartGlobal=', slideStartGlobal, 'semanticHighlightedLines=', semanticHighlightedLines, 'blocks.length=', blocks.length);
+      void 0 && console.log('[slide-content highlight] All blocks:', blocks.map((b, i) => `[${i}]="${b.textContent?.substring(0, 15)}"`).join(', '));
       
       // マークダウンの対応する行を表示
       const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
       const currentSlideMarkdown = slideMarkdowns[currentSlideIndex] || '';
       const markdownLines = currentSlideMarkdown.split('\n');
-      console.log('[slide-content highlight] Markdown lines:', markdownLines.map((line, i) => `[${i}]="${line.substring(0, 15)}"`).join(', '));
+      void 0 && console.log('[slide-content highlight] Markdown lines:', markdownLines.map((line, i) => `[${i}]="${line.substring(0, 15)}"`).join(', '));
     } catch {}
     
     const slideMarkdowns = splitMarkdownSlidesForEditing(markdown);
@@ -5225,8 +5983,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
     
     try {
-      console.log('[slide-content highlight] lineToBlockMap:', Array.from(lineToBlockMap.entries()));
-      console.log('[slide-content highlight] blockTexts:', blockTexts.map((t, i) => `[${i}]="${t.substring(0, 15)}"`).join(', '));
+      void 0 && console.log('[slide-content highlight] lineToBlockMap:', Array.from(lineToBlockMap.entries()));
+      void 0 && console.log('[slide-content highlight] blockTexts:', blockTexts.map((t, i) => `[${i}]="${t.substring(0, 15)}"`).join(', '));
     } catch {}
     
     const applyBlockHighlight = (globalLineIdx: number, options: { color: string; semantic: boolean; inference: boolean }) => {
@@ -5235,14 +5993,14 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const relativeLineIdx = globalLineIdx - slideStartGlobal;
       
       try {
-        console.log(`[slide-content highlight] globalLineIdx=${globalLineIdx}, slideStartGlobal=${slideStartGlobal} -> relativeLineIdx=${relativeLineIdx}`);
+        void 0 && console.log(`[slide-content highlight] globalLineIdx=${globalLineIdx}, slideStartGlobal=${slideStartGlobal} -> relativeLineIdx=${relativeLineIdx}`);
       } catch {}
       
       // Look up the block index from the map
       const blockIdx = lineToBlockMap.get(relativeLineIdx) ?? -1;
       
       try {
-        console.log(`  -> relativeLineIdx=${relativeLineIdx} maps to blockIdx=${blockIdx} (blocks.length=${blocks.length})`);
+        void 0 && console.log(`  -> relativeLineIdx=${relativeLineIdx} maps to blockIdx=${blockIdx} (blocks.length=${blocks.length})`);
       } catch {}
       
       if (blockIdx >= 0 && blockIdx < blocks.length) {
@@ -5256,7 +6014,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         // より強力にスタイルを適用（!importantでも上書きされる場合の対策）
         blocks[blockIdx].style.setProperty('background-color', options.color, 'important');
         try {
-          console.log(`  -> Highlighted block[${blockIdx}]: ${blocks[blockIdx].tagName} "${blocks[blockIdx].textContent?.substring(0, 30)}"`);
+          void 0 && console.log(`  -> Highlighted block[${blockIdx}]: ${blocks[blockIdx].tagName} "${blocks[blockIdx].textContent?.substring(0, 30)}"`);
         } catch {}
       } else {
         try {
@@ -5299,7 +6057,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         // Clear all saved-selection attributes if there's no saved selection
         blocks.forEach((b, idx) => {
           if (b.hasAttribute('data-saved-selection')) {
-            console.log(`[saved-selection cleanup] Removing from block[${idx}]`);
+            void 0 && console.log(`[saved-selection cleanup] Removing from block[${idx}]`);
             b.removeAttribute('data-saved-selection');
             // Restore inference/semantic highlight if present, otherwise clear
             if (b.getAttribute('data-inference-highlight') === 'true') {
@@ -5391,7 +6149,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       }
       
       // 青いハイライトの視覚的表示は無効化
-      // console.log(`[saved-selection] Applying to blocks ${sel.startBlockIdx}-${sel.endBlockIdx}`);
+      // void 0 && console.log(`[saved-selection] Applying to blocks ${sel.startBlockIdx}-${sel.endBlockIdx}`);
     } catch (e) {}
   }, [currentSlideIndex, slides]);
 
@@ -5875,18 +6633,28 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const handleManualSave = useCallback(async () => {
     if (isSaving) return;
     setIsSaving(true);
+    const markdownSource = (() => {
+      const taValue = textareaRef.current?.value;
+      if (taValue && taValue.trim() !== '') return taValue;
+      if (markdown && String(markdown).trim() !== '') return markdown;
+      return slidesToMarkdown(slides || []);
+    })();
+    const markdownLinesPayload = buildMarkdownLinesPayload(markdownSource || '');
     try {
       const result = await saveEditorStateApi({
         username: username,
-        markdown,
+        markdown: markdownSource,
         semanticData,
-        standaloneNodes,
-        networkNodePositions,
-        currentSlideIndex
+        currentSlideIndex,
+        nodes: normalizedDbPayload.nodes,
+        edges: normalizedDbPayload.edges,
+        edgePositions: normalizedDbPayload.edgePositions,
+        edgeMetacognition: normalizedDbPayload.edgeMetacognition,
+        markdownLines: markdownLinesPayload
       });
       if (result.success) {
         setLastSavedAt(new Date());
-        console.log('[MelageEditor] Saved editor state successfully');
+        void 0 && console.log('[MelageEditor] Saved editor state successfully');
       } else {
         console.error('[MelageEditor] Failed to save editor state:', result.error);
         alert('保存に失敗しました: ' + (result.error || ''));
@@ -5897,7 +6665,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     } finally {
       setIsSaving(false);
     }
-  }, [isSaving, username, markdown, semanticData, standaloneNodes, networkNodePositions, currentSlideIndex]);
+  }, [isSaving, username, markdown, semanticData, currentSlideIndex, normalizedDbPayload, slides, textareaRef]);
+
 
   const handleExportEditorStateJson = useCallback(() => {
     exportEditorStateJson({
@@ -6084,7 +6853,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       }
     } catch (e) {}
 
-  try { console.log('[handleInsertList] selectionInSlide=', selectionInSlide); } catch (e) {}
+  try { void 0 && console.log('[handleInsertList] selectionInSlide=', selectionInSlide); } catch (e) {}
 
     // Fallback: if the current window.getSelection() didn't point inside the slide,
     // try the saved range stored by the melage-save-selection handler (document.__melage_lastRange).
@@ -6274,7 +7043,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       } catch (e) {}
 
       setTimeout(() => {
-  try { console.log('[handleInsertList] retry after restore: checking selection'); } catch (e) {}
+  try { void 0 && console.log('[handleInsertList] retry after restore: checking selection'); } catch (e) {}
         try {
           const selRetry = window.getSelection();
           let rangeRetry: Range | null = null;
@@ -6326,7 +7095,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
-              try { console.log('[handleInsertList] sync after append done'); } catch (e) {}
+              try { void 0 && console.log('[handleInsertList] sync after append done'); } catch (e) {}
             } catch (err) {}
             triggerSlideInputSync(container);
             requestPlaceholderFocus();
@@ -6406,7 +7175,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               setMarkdown(newMarkdown);
               const parsed = parseMarkdown(newMarkdown);
               setSlides(parsed);
-              try { console.log('[handleInsertList] inserted via restored range'); } catch (e) {}
+              try { void 0 && console.log('[handleInsertList] inserted via restored range'); } catch (e) {}
             } catch (err) {}
             triggerSlideInputSync(container);
             requestPlaceholderFocus();
@@ -6432,13 +7201,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                   wrapBareTextNodes(cleanupTarget);
                 }
                 const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
-                console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
-                console.log('[handleInsertList] htmlContent after insert=', htmlContent.substring(0, 400));
+                void 0 && console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
+                void 0 && console.log('[handleInsertList] htmlContent after insert=', htmlContent.substring(0, 400));
                 setEditingSlideHTML(htmlContent);
                 const converted = htmlToMarkdown(htmlContent);
                 const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
                 const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
-                console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
+                void 0 && console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
                 setMarkdown(newMarkdown);
                 const parsed = parseMarkdown(newMarkdown);
                 setSlides(parsed);
@@ -6534,7 +7303,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         }
       }
       container.focus();
-  try { console.log('[handleInsertList] inserted via current range'); } catch (e) {}
+  try { void 0 && console.log('[handleInsertList] inserted via current range'); } catch (e) {}
       // sync slide HTML -> markdown immediately so external clicks don't lose the change
             try {
               // Prefer `.slide-content` and ensure the inserted node is inside it.
@@ -6559,13 +7328,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 wrapBareTextNodes(cleanupTarget);
               }
               const htmlContent = wrapper ? wrapper.innerHTML : container.innerHTML;
-              console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
-              console.log('[handleInsertList] htmlContent after restored insert=', htmlContent.substring(0, 400));
+              void 0 && console.log('[handleInsertList] currentSlideIndex=', currentSlideIndex);
+              void 0 && console.log('[handleInsertList] htmlContent after restored insert=', htmlContent.substring(0, 400));
               setEditingSlideHTML(htmlContent);
               const converted = htmlToMarkdown(htmlContent);
               const newSlidesRaw = (slides || []).map((s: any, idx: number) => idx === currentSlideIndex ? converted : (s.content || ''));
             const newMarkdown = joinSlidesMarkdown(newSlidesRaw, markdown);
-            console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
+            void 0 && console.log('[handleInsertList] newMarkdown fragment=', newMarkdown.split('\n').slice(0,10).join('\n'));
             setMarkdown(newMarkdown);
             const parsed = parseMarkdown(newMarkdown);
             setSlides(parsed);
@@ -6710,10 +7479,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
     
     // try {
-    //   console.debug('[semantic-drop] slideScale=', slideScale, 'blocks.length=', blocks.length, 'clientY=', e.clientY);
+    //   void 0 && console.debug('[semantic-drop] slideScale=', slideScale, 'blocks.length=', blocks.length, 'clientY=', e.clientY);
     //   blocks.forEach((b, i) => {
     //     const r = b.getBoundingClientRect();
-    //     console.debug(`  block[${i}]: tag=${b.tagName} top=${r.top} bottom=${r.bottom} text="${b.textContent?.substring(0, 20)}"`);
+    //     void 0 && console.debug(`  block[${i}]: tag=${b.tagName} top=${r.top} bottom=${r.bottom} text="${b.textContent?.substring(0, 20)}"`);
     //   });
     // } catch {}
     
@@ -6727,7 +7496,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       rEmpty.lineRanges = [{ start: globalLineEmpty, end: globalLineEmpty }];
       rEmpty.slideIndex = currentSlideIndex;
       setSemanticData(prev => ({ ...prev, [currentSlideIndex]: rowsEmpty }));
-      // try { console.debug('[semantic-drop] empty slide assigned globalLine=', globalLineEmpty); } catch {}
+      // try { void 0 && console.debug('[semantic-drop] empty slide assigned globalLine=', globalLineEmpty); } catch {}
       return;
     }
 
@@ -6740,7 +7509,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       startBlockIdx = savedSelectionRangeRef.current.startBlockIdx;
       endBlockIdx = savedSelectionRangeRef.current.endBlockIdx;
       // try {
-      //   console.debug('[semantic-drop] Using saved selection: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
+      //   void 0 && console.debug('[semantic-drop] Using saved selection: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
       // } catch {}
     } else {
       // 保存された選択範囲がない場合は現在の選択範囲を確認
@@ -6772,7 +7541,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             [startBlockIdx, endBlockIdx] = [endBlockIdx, startBlockIdx];
           }
           // try {
-          //   console.debug('[semantic-drop] Current selection detected: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
+          //   void 0 && console.debug('[semantic-drop] Current selection detected: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
           // } catch {}
         } else {
           // 選択範囲が見つからない場合はドロップ位置のみ使用
@@ -6799,7 +7568,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
     
     // try {
-    //   console.debug('[semantic-drop] final range: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
+    //   void 0 && console.debug('[semantic-drop] final range: startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx);
     // } catch {}
     
     const slideStartGlobal = calculateSlideStartLine(currentSlideIndex, markdown);
@@ -6807,7 +7576,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     const globalEndLine = slideStartGlobal + endBlockIdx + 1;
     
     try {
-      console.log('[semantic-drop] slideStartGlobal=', slideStartGlobal, 'startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx, '=> globalStartLine=', globalStartLine, 'globalEndLine=', globalEndLine);
+      void 0 && console.log('[semantic-drop] slideStartGlobal=', slideStartGlobal, 'startBlockIdx=', startBlockIdx, 'endBlockIdx=', endBlockIdx, '=> globalStartLine=', globalStartLine, 'globalEndLine=', globalEndLine);
     } catch {}
     // グローバルインデックスから元データ行を特定（全スライド走査）
     let foundSlideIdx: number | null = null;
@@ -6868,7 +7637,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         row.lastKnownPosition = globalStartLine;
       }
     } catch {}
-    try { console.log('[semantic-drop] globalIndex=', info.globalIndex, '-> globalStartLine=', globalStartLine, 'globalEndLine=', globalEndLine, 'slideIndex=', currentSlideIndex); } catch {}
+    try { void 0 && console.log('[semantic-drop] globalIndex=', info.globalIndex, '-> globalStartLine=', globalStartLine, 'globalEndLine=', globalEndLine, 'slideIndex=', currentSlideIndex); } catch {}
     if (selectedSemanticRow === info.globalIndex && typeof setSemanticHighlightedLines === 'function') {
       try {
         const highlightLines = [];
@@ -6902,7 +7671,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     } catch (e) {}
     savedSelectionRangeRef.current = null;
     // try {
-    //   console.debug('[semantic-drop] Cleared saved selection');
+    //   void 0 && console.debug('[semantic-drop] Cleared saved selection');
     // } catch {}
   }, [markdown, currentSlideIndex, semanticData, selectedSemanticRow, setSemanticHighlightedLines, slides]);
 
@@ -6916,7 +7685,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     let lastInsertedShapeId: string | null = null;
 
     (window as any).__melage_insert_shape = (type: string) => {
-      try { console.log('[__melage_insert_shape] type=', type); } catch (e) {}
+      try { void 0 && console.log('[__melage_insert_shape] type=', type); } catch (e) {}
       const w = 160;
       const h = 100;
       let svg = '';
@@ -6965,7 +7734,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       // Try to use saved marker for precise insertion at original caret
       const markerIdNow = (document as any).__melage_saved_markerId;
       const markerElNow = markerIdNow ? document.querySelector(`[data-melage-selection-marker="${markerIdNow}"]`) : null;
-      try { console.log('[__melage_insert_shape] markerId=', markerIdNow, 'markerEl exists=', !!markerElNow, 'hasRange=', !!range); } catch (e) {}
+      try { void 0 && console.log('[__melage_insert_shape] markerId=', markerIdNow, 'markerEl exists=', !!markerElNow, 'hasRange=', !!range); } catch (e) {}
       
       if (markerElNow && markerElNow.parentNode) {
         try {
@@ -6998,7 +7767,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           newRange.collapse(true);
           sel.addRange(newRange);
           lastInsertedShapeId = shapeId;
-          try { console.log('[__melage_insert_shape] inserted via marker'); } catch (e) {}
+          try { void 0 && console.log('[__melage_insert_shape] inserted via marker'); } catch (e) {}
         } catch (e) {
           // fallback to range or append
           if (range) {
@@ -7014,7 +7783,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                   try { wrapper.appendChild(shapeEl); } catch (e) {}
                 }
               } catch (e) {}
-              try { console.log('[__melage_insert_shape] inserted via current range'); } catch (er) {}
+              try { void 0 && console.log('[__melage_insert_shape] inserted via current range'); } catch (er) {}
             } catch (err) { el.insertAdjacentHTML('beforeend', shapeHtml); }
           } else {
             el.insertAdjacentHTML('beforeend', shapeHtml);
@@ -7029,7 +7798,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             sr.collapse(false);
             const frag2 = (document.createRange()).createContextualFragment(shapeHtml);
             sr.insertNode(frag2);
-            try { console.log('[__melage_insert_shape] inserted via saved range'); } catch (e) {}
+            try { void 0 && console.log('[__melage_insert_shape] inserted via saved range'); } catch (e) {}
             // ensure inserted shape resides inside .slide-content
             try {
               const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
@@ -7053,7 +7822,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             newRange.collapse(true);
             sel.addRange(newRange);
             lastInsertedShapeId = shapeId; // remember for consecutive inserts
-            try { console.log('[__melage_insert_shape] inserted via range fallback'); } catch (e) {}
+            try { void 0 && console.log('[__melage_insert_shape] inserted via range fallback'); } catch (e) {}
             // ensure inserted shape resides inside .slide-content
             try {
               const wrapper = el.querySelector && el.querySelector('.slide-content') as HTMLElement | null;
@@ -7076,25 +7845,25 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             const lastShape = lastInsertedShapeId ? document.querySelector(`[data-shape-id="${lastInsertedShapeId}"]`) : null;
             if (lastShape && wrapper.contains(lastShape) && lastShape.nextSibling) {
               wrapper.insertBefore(frag, lastShape.nextSibling);
-              try { console.log('[__melage_insert_shape] inserted after last shape id=', lastInsertedShapeId); } catch (e) {}
+              try { void 0 && console.log('[__melage_insert_shape] inserted after last shape id=', lastInsertedShapeId); } catch (e) {}
             } else if (lastShape && wrapper.contains(lastShape)) {
               wrapper.appendChild(frag);
-              try { console.log('[__melage_insert_shape] appended after last shape id=', lastInsertedShapeId); } catch (e) {}
+              try { void 0 && console.log('[__melage_insert_shape] appended after last shape id=', lastInsertedShapeId); } catch (e) {}
             } else {
               // first insert or last shape not found: append at end for more natural placement
               wrapper.appendChild(frag);
-              try { console.log('[__melage_insert_shape] appended at slide-content end (first insert)'); } catch (e) {}
+              try { void 0 && console.log('[__melage_insert_shape] appended at slide-content end (first insert)'); } catch (e) {}
             }
             lastInsertedShapeId = shapeId;
           } else {
             el.insertAdjacentHTML('beforeend', shapeHtml);
             lastInsertedShapeId = shapeId;
-            try { console.log('[__melage_insert_shape] appended at end (no wrapper)'); } catch (e) {}
+            try { void 0 && console.log('[__melage_insert_shape] appended at end (no wrapper)'); } catch (e) {}
           }
         } catch (err) {
           el.insertAdjacentHTML('beforeend', shapeHtml);
           lastInsertedShapeId = shapeId;
-          try { console.log('[__melage_insert_shape] appended after error'); } catch (e) {}
+          try { void 0 && console.log('[__melage_insert_shape] appended after error'); } catch (e) {}
         }
       }
 
@@ -7966,7 +8735,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     const saveHandler = () => {
       try {
-  try { console.log('[melage-save-selection] invoked'); } catch (e) {}
+  try { void 0 && console.log('[melage-save-selection] invoked'); } catch (e) {}
   try { showDebugMessage('[melage-save-selection] invoked', 'info'); } catch (e) {}
         // save DOM Range if present
         const sel = window.getSelection();
@@ -7978,7 +8747,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             const r = sel.getRangeAt(0).cloneRange();
             const common = r.commonAncestorContainer as Node | null;
             const insideSlide = !!(common && slideEditableRef.current && slideEditableRef.current.contains(common));
-            try { console.log('[melage-save-selection] range present, insideSlide=', insideSlide); } catch (e) {}
+            try { void 0 && console.log('[melage-save-selection] range present, insideSlide=', insideSlide); } catch (e) {}
             if (insideSlide) {
               // remove previous marker if any
               try { removeMarkerById(lastMarkerId); } catch (e) {}
@@ -8000,7 +8769,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 r.insertNode(marker);
                 lastMarkerId = markerId;
                 lastSelectionTarget = 'slide';
-                try { console.log('[melage-save-selection] marker inserted id=', markerId); } catch (e) {}
+                try { void 0 && console.log('[melage-save-selection] marker inserted id=', markerId); } catch (e) {}
                 try { showDebugMessage(`[melage-save-selection] marker inserted id=${markerId}`, 'info'); } catch (e) {}
               } catch (e) {
                 // insert may fail in some contexts; ignore and keep lastRange as fallback
@@ -8030,12 +8799,12 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     const restoreSelection = () => {
       try {
-    try { console.log('[melage-restore-selection] invoked'); } catch (e) {}
+    try { void 0 && console.log('[melage-restore-selection] invoked'); } catch (e) {}
     try { showDebugMessage('[melage-restore-selection] invoked', 'info'); } catch (e) {}
         // Decide restore order based on where the selection was saved from.
         const savedTarget: 'slide' | 'textarea' | null = (document as any).__melage_selection_target || lastSelectionTarget || null;
         const sel = window.getSelection();
-  try { console.log('[melage-restore-selection] savedTarget=', savedTarget, 'lastMarkerId=', lastMarkerId, 'hasLastRange=', !!lastRange); } catch (e) {}
+  try { void 0 && console.log('[melage-restore-selection] savedTarget=', savedTarget, 'lastMarkerId=', lastMarkerId, 'hasLastRange=', !!lastRange); } catch (e) {}
   try { showDebugMessage('[melage-restore-selection] savedTarget=' + String(savedTarget), 'info'); } catch (e) {}
         // If the saved target was textarea, try textarea first
         if (savedTarget === 'textarea') {
@@ -8073,7 +8842,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               sel.addRange(r);
               // ensure the editable slide has focus so further DOM operations insert at caret
               try { if (slideEditableRef.current && typeof slideEditableRef.current.focus === 'function') slideEditableRef.current.focus(); } catch (e) {}
-              try { console.log('[melage-restore-selection] restored via marker id=', markerId); } catch (e) {}
+              try { void 0 && console.log('[melage-restore-selection] restored via marker id=', markerId); } catch (e) {}
               try { showDebugMessage('[melage-restore-selection] restored via marker id=' + markerId, 'info'); } catch (e) {}
               // NOTE: do NOT remove the marker here. Leave it in the DOM so
               // insertion code can locate the exact caret spot and insert
@@ -8092,7 +8861,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           sel.removeAllRanges();
           sel.addRange(lastRange);
           try { if (slideEditableRef.current && typeof slideEditableRef.current.focus === 'function') slideEditableRef.current.focus(); } catch (e) {}
-          try { console.log('[melage-restore-selection] restored via lastRange'); } catch (e) {}
+          try { void 0 && console.log('[melage-restore-selection] restored via lastRange'); } catch (e) {}
           try { showDebugMessage('[melage-restore-selection] restored via lastRange', 'info'); } catch (e) {}
           return;
         }
@@ -8105,7 +8874,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
             sel.removeAllRanges();
             sel.addRange(r2);
             try { if (slideEditableRef.current && typeof slideEditableRef.current.focus === 'function') slideEditableRef.current.focus(); } catch (e) {}
-            try { console.log('[melage-restore-selection] restored via document.__melage_lastRange'); } catch (e) {}
+            try { void 0 && console.log('[melage-restore-selection] restored via document.__melage_lastRange'); } catch (e) {}
           }
         } catch (e) {}
       } catch (e) {}
@@ -8118,13 +8887,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       try { (document as any).__melage_saved_markerId = lastMarkerId; } catch (e) {}
       try { (document as any).__melage_textarea_selection = lastTextareaSel; } catch (e) {}
       try { (document as any).__melage_selection_target = lastSelectionTarget; } catch (e) {}
-  try { console.log('[melage-save-selection] exposed saved', { lastSelectionTarget, lastMarkerId, hasLastRange: !!lastRange, lastTextareaSel }); } catch (e) {}
+  try { void 0 && console.log('[melage-save-selection] exposed saved', { lastSelectionTarget, lastMarkerId, hasLastRange: !!lastRange, lastTextareaSel }); } catch (e) {}
   try { showDebugMessage('[melage-save-selection] exposed saved target=' + String(lastSelectionTarget), 'info'); } catch (e) {}
     };
 
     const restoreSelectionExposed = () => {
       try {
-        try { console.log('[melage-restore-selection] exposed called'); } catch (e) {}
+        try { void 0 && console.log('[melage-restore-selection] exposed called'); } catch (e) {}
         try { showDebugMessage('[melage-restore-selection] exposed called', 'info'); } catch (e) {}
         // attempt immediate restore via textarea / marker / range
         restoreSelection();
@@ -8191,6 +8960,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   // saved-selectionをクリアする関数
   const clearSavedSelection = useCallback(() => {
     savedSelectionRangeRef.current = null;
+    savedSelectionLineIndicesRef.current = null;
     try {
       const wrapper = slideEditableRef.current as HTMLElement | null;
       if (wrapper) {
@@ -8230,10 +9000,51 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     let startBlockIdx = -1;
     let endBlockIdx = -1;
-    let globalLineIndices: number[] = [];
+    const globalLineIndexSet = new Set<number>();
+    const savedLineIndices = savedSelectionLineIndicesRef.current;
+
+    // Right-click時点の選択範囲があれば優先して使う
+    try {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const selectedBlocks: number[] = [];
+        blocks.forEach((block, idx) => {
+          try {
+            if (range.intersectsNode(block)) {
+              selectedBlocks.push(idx);
+            }
+          } catch (e) {}
+        });
+        if (selectedBlocks.length > 0) {
+          const selStartIdx = Math.min(...selectedBlocks);
+          const selEndIdx = Math.max(...selectedBlocks);
+          startBlockIdx = selStartIdx;
+          endBlockIdx = selEndIdx;
+          savedSelectionRangeRef.current = { startBlockIdx, endBlockIdx };
+          const slideContentText = slides[currentSlideIndex]?.content || '';
+          const lines = slideContentText.split('\n');
+          const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
+          const lineSet = new Set<number>();
+          selectedBlocks.forEach((blockIdx) => {
+            const lineIdx = getMarkdownLineIndexForBlock(lines, blockIdx);
+            if (lineIdx !== -1) {
+              lineSet.add(slideStartLine + lineIdx + 1);
+            }
+          });
+          const newLineIndices = Array.from(lineSet).sort((a, b) => a - b);
+          savedSelectionLineIndicesRef.current = newLineIndices;
+          newLineIndices.forEach((lineIdx) => {
+            if (typeof lineIdx === 'number' && lineIdx > 0) {
+              globalLineIndexSet.add(lineIdx);
+            }
+          });
+        }
+      }
+    } catch (e) {}
 
     // 保存された選択範囲があればそれを使用
-    if (savedSelectionRangeRef.current) {
+    if (savedSelectionRangeRef.current && startBlockIdx === -1 && endBlockIdx === -1) {
       startBlockIdx = savedSelectionRangeRef.current.startBlockIdx;
       endBlockIdx = savedSelectionRangeRef.current.endBlockIdx;
     } else if (lastHoveredEl.current) {
@@ -8246,41 +9057,32 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       return;
     }
 
-    // 各ブロックに対応するMarkdown行を取得
-    const slideContentText = slides[currentSlideIndex]?.content || '';
-    const lines = slideContentText.split('\n');
-    const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
-
-    for (let blockIdx = startBlockIdx; blockIdx <= endBlockIdx; blockIdx++) {
-      const block = blocks[blockIdx];
-      if (!block) continue;
-
-      const elementText = (block.textContent || '').trim();
-      if (!elementText || elementText.length === 0) continue;
-
-      // テキストに対応するMarkdown行を探す
-      const pos = findTextPosition(lines, elementText);
-      let targetLineInSlide = -1;
-      if (pos !== -1) {
-        targetLineInSlide = pos;
-      } else {
-        // 部分一致で探す
-        const snippet = elementText.substring(0, 20);
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].includes(snippet)) {
-            targetLineInSlide = i;
-            break;
-          }
+    if (Array.isArray(savedLineIndices) && savedLineIndices.length > 0) {
+      savedLineIndices.forEach((lineIdx) => {
+        if (typeof lineIdx === 'number' && lineIdx > 0) {
+          globalLineIndexSet.add(lineIdx);
         }
-      }
+      });
+    } else {
+      // 各ブロックに対応するMarkdown行を取得
+      const slideContentText = slides[currentSlideIndex]?.content || '';
+      const lines = slideContentText.split('\n');
+      const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
 
-      if (targetLineInSlide !== -1) {
-        // globalLineIdxは1-basedにする（semantic rowsのlineRangesは1-based）
-        const globalLineIdx = slideStartLine + targetLineInSlide + 1;
-        globalLineIndices.push(globalLineIdx);
+      for (let blockIdx = startBlockIdx; blockIdx <= endBlockIdx; blockIdx++) {
+        const block = blocks[blockIdx];
+        if (!block) continue;
+
+        const targetLineInSlide = getMarkdownLineIndexForBlock(lines, blockIdx);
+        if (targetLineInSlide !== -1) {
+          // globalLineIdxは1-basedにする（semantic rowsのlineRangesは1-based）
+          const globalLineIdx = slideStartLine + targetLineInSlide + 1;
+          globalLineIndexSet.add(globalLineIdx);
+        }
       }
     }
 
+    const globalLineIndices = Array.from(globalLineIndexSet).sort((a, b) => a - b);
     if (globalLineIndices.length === 0) return;
 
     // これらの行を含むsemantic rowsを検索（globalIndexベース）
@@ -8360,9 +9162,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     
     // DEBUG: ホバー時のブロック検出ログ
     try {
-      console.log('[hover] rawTarget:', rawTarget?.tagName, rawTarget?.textContent?.substring(0, 20));
-      console.log('[hover] el:', el?.tagName, el?.textContent?.substring(0, 20));
-      console.log('[hover] el === rawTarget:', el === rawTarget, 'el.contains(rawTarget):', el?.contains(rawTarget));
+      void 0 && console.log('[hover] rawTarget:', rawTarget?.tagName, rawTarget?.textContent?.substring(0, 20));
+      void 0 && console.log('[hover] el:', el?.tagName, el?.textContent?.substring(0, 20));
+      void 0 && console.log('[hover] el === rawTarget:', el === rawTarget, 'el.contains(rawTarget):', el?.contains(rawTarget));
     } catch {}
     
     // CRITICAL FIX: Only highlight if the rawTarget itself is the block element or a direct child
@@ -8531,9 +9333,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     // DEBUG: log migrated data so we can verify subject/predicate/object are present
     try {
-      console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', JSON.parse(JSON.stringify(migratedData)));
+      void 0 && console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', JSON.parse(JSON.stringify(migratedData)));
     } catch (e) {
-      console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', migratedData);
+      void 0 && console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', migratedData);
     }
 
     setSemanticData(prev => ({
@@ -8659,13 +9461,12 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
             await saveEditorStateApi({
               username: comparisonActivityUser,
-              markdown: peerState.markdown || '',
               semanticData: peerSemanticData,
               standaloneNodes: peerState.standaloneNodes || [],
               networkNodePositions: peerState.networkNodePositions || {},
               currentSlideIndex: peerState.currentSlideIndex || 0
             });
-            console.log('[MelageEditor] Saved meta note to comparison user:', comparisonActivityUser);
+            void 0 && console.log('[MelageEditor] Saved meta note to comparison user:', comparisonActivityUser);
           }
         }
       } catch (error) {
@@ -8720,7 +9521,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           metaCognition2: nextNote.means || '',
           metaCognition3: nextNote.reason || ''
         });
-        console.log('[MelageEditor] Saved peer annotation to local peer triple DB', tripleId);
+        void 0 && console.log('[MelageEditor] Saved peer annotation to local peer triple DB', tripleId);
         // Note: Don't call refreshMetaInferenceRows here - pending notes keep the UI updated
         // and will be synced on next natural refresh (comparison user change, etc.)
       } catch (e) {
@@ -8859,6 +9660,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       setIsSavingPeerMetaKnowledge(false);
     }
   }, [username, isComparisonActivityMode, comparisonActivityUser, refreshMetaInferenceRows]);
+
+  const handleUnifiedSave = useCallback(async () => {
+    await handleManualSave();
+    if (isComparisonActivityMode && comparisonActivityUser) {
+      await handleSavePeerMetaKnowledge();
+    }
+  }, [handleManualSave, isComparisonActivityMode, comparisonActivityUser, handleSavePeerMetaKnowledge]);
 
   // ドラッグ中ハイライト管理（スライド内ドロップターゲット用）
   const dragHoverElRef = useRef<HTMLElement | null>(null);
@@ -9153,9 +9961,19 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         onSlideAction={handleSlideAction}
         onExportSlide={exportSlideAsPNG}
         isMetaPanelVisible={isMetaPanelVisible}
-        onToggleMetaPanel={() => setIsMetaPanelVisible(v => !v)}
+        onToggleMetaPanel={() => {
+          setIsMetaPanelVisible((prev) => {
+            const next = !prev;
+            if (next) {
+              setMetaCognitionContextMenu(null);
+              setMetaCognitionLinkArea(null);
+              setHighlightedMetaAreas([]);
+            }
+            return next;
+          });
+        }}
         onInsertImage={handleInsertImage}
-        onSave={handleManualSave}
+        onSave={handleUnifiedSave}
         isSaving={isSaving}
         onOpenPeerComparison={handleOpenPeerComparisonDialog}
         onExportJson={handleExportEditorStateJson}
@@ -9340,34 +10158,32 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                           const searchRoot = slideContent || wrapper;
                           const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
                           
-                          const range = sel.getRangeAt(0);
-                          const startNode = range.startContainer;
-                          const endNode = range.endContainer;
-                          
-                          const findBlockIndex = (node: Node): number => {
-                            let current: Node | null = node;
-                            while (current && current !== searchRoot) {
-                              if (current instanceof HTMLElement) {
-                                const idx = blocks.indexOf(current);
-                                if (idx !== -1) return idx;
-                              }
-                              current = current.parentNode;
+                        const range = sel.getRangeAt(0);
+                        const selectedBlocks: number[] = [];
+                        blocks.forEach((block, idx) => {
+                          try {
+                            if (range.intersectsNode(block)) {
+                              selectedBlocks.push(idx);
                             }
-                            return -1;
-                          };
-                          
-                          let startBlockIdx = findBlockIndex(startNode);
-                          let endBlockIdx = findBlockIndex(endNode);
-                          
-                          if (startBlockIdx !== -1 && endBlockIdx !== -1) {
-                            if (startBlockIdx > endBlockIdx) {
-                              [startBlockIdx, endBlockIdx] = [endBlockIdx, startBlockIdx];
+                          } catch (e) {}
+                        });
+                        if (selectedBlocks.length > 0) {
+                          const startBlockIdx = Math.min(...selectedBlocks);
+                          const endBlockIdx = Math.max(...selectedBlocks);
+                          savedSelectionRangeRef.current = { startBlockIdx, endBlockIdx };
+                          const slideContentText = slides[currentSlideIndex]?.content || '';
+                          const lines = slideContentText.split('\n');
+                          const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
+                          const lineSet = new Set<number>();
+                          selectedBlocks.forEach((blockIdx) => {
+                            const lineIdx = getMarkdownLineIndexForBlock(lines, blockIdx);
+                            if (lineIdx !== -1) {
+                              lineSet.add(slideStartLine + lineIdx + 1);
                             }
-                            savedSelectionRangeRef.current = { startBlockIdx, endBlockIdx };
-                            // 青いハイライトの視覚的表示は無効化
-                            // console.debug('[slide-content] Selection saved:', savedSelectionRangeRef.current);
-                          }
-                        } else {
+                          });
+                          savedSelectionLineIndicesRef.current = Array.from(lineSet).sort((a, b) => a - b);
+                        }
+                      } else {
                           // clear saved selection visuals
                           try {
                             const wrapper = slideEditableRef.current as HTMLElement | null;
@@ -9389,8 +10205,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                               });
                             }
                           } catch (e) {}
-                          savedSelectionRangeRef.current = null;
-                        }
+                        savedSelectionRangeRef.current = null;
+                        savedSelectionLineIndicesRef.current = null;
+                      }
                       } catch (e) {
                         console.error('[slide-content] Error saving selection:', e);
                       }
@@ -9708,6 +10525,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 onPersistMetaInferenceMetacognition={persistMetaInferenceMetacognition}
                 pendingMetaInferenceNotes={pendingMetaInferenceNotes}
                 isViewingPeerMetaKnowledge={isViewingPeerMetaKnowledge}
+                normalizedDbPayload={normalizedDbPayload}
+                nodeIdByLabel={nodeIdByLabel}
               />
             </div>
           </div>
@@ -9788,6 +10607,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
               showPeerNotes={isViewingPeerMetaKnowledge}
               isMetaCognitionActivityMode={isMetaCognitionActivityMode}
               activeRowContext={activeRowContext}
+              showPanel={true}
             />
           </div>
           <div
@@ -9804,6 +10624,35 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           />
         </div>,
         document.body
+      )}
+
+      {!isMetaPanelVisible && metaCognitionContextMenu && (
+        <MetaCognitionPanel
+          highlightedIndices={highlightedMetaAreas}
+          onAreaClick={handleMetaAreaClick}
+          onAreaContextMenu={(index) => {
+            if (index === -1) {
+              setMetaCognitionContextMenu(null);
+              setMetaCognitionLinkArea(null);
+              setHighlightedMetaAreas([]);
+            } else {
+              setMetaCognitionLinkArea(index);
+              setMetaCognitionContextMenu(null);
+              setHighlightedMetaAreas([index]);
+            }
+          }}
+          menuRequest={metaCognitionContextMenu}
+          metaCognitionNotes={metaCognitionNotes}
+          setMetaCognitionNotes={setMetaCognitionNotes}
+          onPersistAreaNote={persistMetaNoteForRow}
+          rowContextNotes={activeRowMetaNotes}
+          peerRowContextNotes={activeRowPeerMetaNotes}
+          peerInferenceContext={activePeerInferenceContext}
+          showPeerNotes={isViewingPeerMetaKnowledge}
+          isMetaCognitionActivityMode={isMetaCognitionActivityMode}
+          activeRowContext={activeRowContext}
+          showPanel={false}
+        />
       )}
       
       {contextMenu && (

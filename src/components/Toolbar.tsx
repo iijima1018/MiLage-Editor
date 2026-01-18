@@ -359,7 +359,7 @@ const Toolbar = ({
   ];
 
   const saveButtons = [
-    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', label: '保存', disabled: !onSave || isSaving }
+    { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', label: '', disabled: !onSave || isSaving }
   ];
 
   const fileButtons = [
@@ -471,12 +471,6 @@ const Toolbar = ({
     </div>
   );
 
-  const canSavePeerMetaKnowledge = Boolean(
-    isComparisonActivityMode &&
-    typeof onSavePeerMetaKnowledge === 'function' &&
-    !isPeerMetaKnowledgeSaving
-  );
-
   const peerMetaKnowledgeControls = (
     <div className="flex items-center flex-nowrap space-x-1 ml-3 text-xs">
       <label className={`flex items-center space-x-1 whitespace-nowrap ${isComparisonActivityMode ? 'text-blue-700' : 'text-gray-400 opacity-60'}`}>
@@ -499,22 +493,6 @@ const Toolbar = ({
           解除
         </button>
       )}
-      <button
-        type="button"
-        onClick={() => {
-          if (canSavePeerMetaKnowledge && typeof onSavePeerMetaKnowledge === 'function') {
-            onSavePeerMetaKnowledge();
-          }
-        }}
-        disabled={!canSavePeerMetaKnowledge}
-        className={`ml-2 px-3 py-1 rounded border text-xs font-semibold transition whitespace-nowrap shrink-0 ${
-          canSavePeerMetaKnowledge
-            ? 'border-blue-500 text-blue-600 hover:bg-blue-50'
-            : 'border-gray-200 text-gray-400 cursor-not-allowed opacity-60'
-        }`}
-      >
-        {isPeerMetaKnowledgeSaving ? '保存中…' : '推察したメタ認知知識の保存'}
-      </button>
     </div>
   );
 
