@@ -49,12 +49,24 @@ const generateNodeId = () => {
 const deriveRowMetaNotes = (row: any) => {
   const metaText = normalizeSingleMetaAreaValue(row?.metacognition || '');
   const idx = metaText ? parseInt(metaText, 10) - 1 : NaN;
-  const entry = Number.isInteger(idx) && idx >= 0 ? row?.metaNotes?.[idx] : null;
+  let entry = Number.isInteger(idx) && idx >= 0 ? row?.metaNotes?.[idx] : null;
+
+  if (!entry && row?.metaNotes && typeof row.metaNotes === 'object') {
+    const keys = Object.keys(row.metaNotes)
+      .map((key) => parseInt(key, 10))
+      .filter((key) => Number.isInteger(key) && key >= 0)
+      .sort((a, b) => a - b);
+    if (keys.length > 0) {
+      entry = row?.metaNotes?.[keys[0]] || null;
+    }
+  }
+
+  const finalEntry = entry && (entry.goal || entry.means || entry.reason) ? entry : null;
   return {
     meta_text: metaText,
-    meta1: entry?.goal || '',
-    meta2: entry?.means || '',
-    meta3: entry?.reason || ''
+    meta1: finalEntry?.goal || '',
+    meta2: finalEntry?.means || '',
+    meta3: finalEntry?.reason || ''
   };
 };
 
@@ -200,15 +212,14 @@ const buildSemanticDataFromNormalizedTables = (
       }
       if (meta && (meta.meta1 || meta.meta2 || meta.meta3)) {
         const metaIndex = parseInt(normalizeSingleMetaAreaValue(meta.meta_text || ''), 10);
-        if (!Number.isNaN(metaIndex) && metaIndex > 0) {
-          row.metaNotes = {
-            [metaIndex - 1]: {
-              goal: meta.meta1 || '',
-              means: meta.meta2 || '',
-              reason: meta.meta3 || ''
-            }
-          };
-        }
+        const targetIndex = (!Number.isNaN(metaIndex) && metaIndex > 0) ? (metaIndex - 1) : 0;
+        row.metaNotes = {
+          [targetIndex]: {
+            goal: meta.meta1 || '',
+            means: meta.meta2 || '',
+            reason: meta.meta3 || ''
+          }
+        };
       }
       if (!semanticData[slideId]) {
         semanticData[slideId] = [];
@@ -4052,7 +4063,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [contextMenu, setContextMenu] = useState(null);
   const [draggedSlide, setDraggedSlide] = useState(null);
-  const [semanticData, setSemanticData] = useState({});
+  const [semanticData, setSemanticData] = useState<Record<number, any[]>>({});
   const [standaloneNodes, setStandaloneNodes] = useState<string[]>([]);
   const [selectedSemanticRow, setSelectedSemanticRow] = useState<number | null>(null);
   // 複数選択対応: MetaCognitionPanel の領域クリック時に複数行を選択するための配列
@@ -4608,6 +4619,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [peerNetworkNodePositions, setPeerNetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
   const [peerInferenceAuthorFilter, setPeerInferenceAuthorFilter] = useState<string | null>(null);
   const [nodeIdByLabel, setNodeIdByLabel] = useState<Record<string, string>>({});
+
+  const applySemanticDataUpdate = useCallback((nextSemanticData: Record<number, any[]>) => {
+    setSemanticData(nextSemanticData);
+  }, []);
 
   useEffect(() => {
     const labels = new Set<string>();
@@ -5641,6 +5656,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     }
 
     const normalizedSemantic = normalizeSemanticData(payload.semanticData);
+    const importedNodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+    const importedEdges = Array.isArray(payload.edges) ? payload.edges : [];
+    const importedEdgePositions = Array.isArray(payload.edgePositions) ? payload.edgePositions : [];
+    const importedEdgeMetacognition = Array.isArray(payload.edgeMetacognition) ? payload.edgeMetacognition : [];
     const normalizedStandaloneNodes = normalizeStandaloneNodes(payload.standaloneNodes);
     const normalizedNodePositions = payload.networkNodePositions && typeof payload.networkNodePositions === 'object'
       ? payload.networkNodePositions
@@ -5684,7 +5703,16 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     setSlides(parsedSlides);
     setMarkdown(resolvedMarkdown);
-    setSemanticData(normalizedSemantic);
+    if (importedNodes.length > 0 || importedEdges.length > 0 || importedEdgePositions.length > 0 || importedEdgeMetacognition.length > 0) {
+      setSemanticData(buildSemanticDataFromNormalizedTables(
+        importedNodes,
+        importedEdges,
+        importedEdgePositions,
+        importedEdgeMetacognition
+      ));
+    } else {
+      applySemanticDataUpdate(normalizedSemantic);
+    }
     setStandaloneNodes(normalizedStandaloneNodes);
     setCurrentSlideIndex(clampSlideIndex(payload.currentSlideIndex, parsedSlides.length));
     setNetworkNodePositions(normalizedNodePositions);
@@ -5699,7 +5727,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     setMetaCognitionContextMenu(null);
     setMetaCognitionLinkArea(null);
     setSelectedRange(null);
-  }, [setSlides, setMarkdown, setSemanticData, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setInferenceHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
+  }, [setSlides, setMarkdown, applySemanticDataUpdate, setCurrentSlideIndex, setNetworkNodePositions, setSelectedSemanticRow, setSelectedSemanticRows, setHighlightedSemanticRows, setSemanticHighlightedLines, setInferenceHighlightedLines, setHighlightedMetaAreas, setSlideContentContextMenu, setMetaCognitionContextMenu, setMetaCognitionLinkArea, setSelectedRange]);
 
   const handlePeerDatasetImport = useCallback((payload: any) => {
     if (!payload || typeof payload !== 'object') {
@@ -6597,8 +6625,9 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       return { ...acc, [slideIndex]: updatedData };
     }, {});
     
-    setSemanticData(updatedSemanticData);
-  }, [semanticData]);
+    applySemanticDataUpdate(updatedSemanticData);
+  }, [semanticData, applySemanticDataUpdate]);
+
 
   const handleMarkdownChange = useCallback((e) => {
     const newMarkdown = e.target.value;
@@ -7495,7 +7524,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       if (!rEmpty) return;
       rEmpty.lineRanges = [{ start: globalLineEmpty, end: globalLineEmpty }];
       rEmpty.slideIndex = currentSlideIndex;
-      setSemanticData(prev => ({ ...prev, [currentSlideIndex]: rowsEmpty }));
+      applySemanticDataUpdate({ ...semanticData, [currentSlideIndex]: rowsEmpty });
       // try { void 0 && console.debug('[semantic-drop] empty slide assigned globalLine=', globalLineEmpty); } catch {}
       return;
     }
@@ -7619,10 +7648,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const newSource = targetRows.filter((_, idx) => idx !== foundLocalIdx);
       const destRows = Array.isArray(semanticData[currentSlideIndex]) ? [...semanticData[currentSlideIndex]] : [];
       destRows.push(row);
-      setSemanticData(prev => ({ ...prev, [foundSlideIdx]: newSource, [currentSlideIndex]: destRows }));
+      applySemanticDataUpdate({ ...semanticData, [foundSlideIdx]: newSource, [currentSlideIndex]: destRows });
     } else {
       targetRows[foundLocalIdx] = row;
-      setSemanticData(prev => ({ ...prev, [currentSlideIndex]: targetRows }));
+      applySemanticDataUpdate({ ...semanticData, [currentSlideIndex]: targetRows });
     }
 
     // textContent 更新（スライド内の該当行抽出）
@@ -7673,7 +7702,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     // try {
     //   void 0 && console.debug('[semantic-drop] Cleared saved selection');
     // } catch {}
-  }, [markdown, currentSlideIndex, semanticData, selectedSemanticRow, setSemanticHighlightedLines, slides]);
+  }, [markdown, currentSlideIndex, semanticData, selectedSemanticRow, setSemanticHighlightedLines, slides, applySemanticDataUpdate]);
 
   const handleSemanticRowDragOverOnSlide = useCallback((e: React.DragEvent) => {
     try { e.preventDefault(); } catch {}
@@ -9111,7 +9140,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       y: event.clientY,
       startBlockIdx,
       endBlockIdx,
-      globalLineIndices, // 複数行の場合は配列
+      globalLineIndices,
       lineSelectionSlideIndex: currentSlideIndex
     });
     setHoveredSlideContentSelection({
@@ -9338,11 +9367,11 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       void 0 && console.debug('[handleSemanticChange] slideIndex=', slideIndex, 'migratedData=', migratedData);
     }
 
-    setSemanticData(prev => ({
-      ...prev,
+    applySemanticDataUpdate({
+      ...semanticData,
       [slideIndex]: migratedData
-    }));
-  }, [getCurrentSlideStartLine]);
+    });
+  }, [getCurrentSlideStartLine, semanticData, applySemanticDataUpdate]);
 
   const persistMetaNoteForRow = useCallback(async (areaIndex: number, field: 'goal' | 'means' | 'reason', value: string, rowContext?: { slideIndex: number; rowIndex: number }) => {
     if (!rowContext || typeof areaIndex !== 'number' || areaIndex < 0) {
