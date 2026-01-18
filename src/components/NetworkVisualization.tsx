@@ -3120,9 +3120,6 @@ export default function NetworkVisualization({
             <Settings size={14} />
             位置を整理
           </button>
-          <div className="text-xs text-gray-500 bg-white px-2 py-1 rounded shadow">
-            マウスホイール: ズーム | ドラッグ: ノード移動
-          </div>
         </div>
         {edgeContextMenu && (
           <EdgeContextMenu

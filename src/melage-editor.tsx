@@ -82,30 +82,37 @@ const getRowHighlightRanges = (row: any) => {
 
 const buildLineToBlockMapForHighlight = (markdownLines: string[], blocks: HTMLElement[]) => {
   const lineToBlockMap = new Map<number, number>();
-  const blockTexts = blocks.map((block) =>
-    (block.textContent || '').replace(/\u200b/g, '').replace(/\u00a0/g, ' ').trim()
-  );
-  const usedBlocks = new Set<number>();
-
+  let blockCursor = 0;
   for (let lineIdx = 0; lineIdx < markdownLines.length; lineIdx++) {
     const rawLine = markdownLines[lineIdx];
     const line = rawLine.trim();
     if (!line || /^<!--\s*indent:\d+px\s*-->$/.test(line) || line.startsWith('<!--') || line.startsWith('<div class="shape')) {
       continue;
     }
-    let textContent = line;
-    textContent = textContent.replace(/^\d+\.\s+/, '');
-    textContent = textContent.replace(/^[-*・]\s*/, '');
-    textContent = textContent.replace(/^#{1,6}\s+/, '');
-    textContent = textContent.trim();
-    const matchingBlockIdx = blockTexts.findIndex((bt, idx) => !usedBlocks.has(idx) && bt === textContent);
-    if (matchingBlockIdx >= 0) {
-      lineToBlockMap.set(lineIdx, matchingBlockIdx);
-      usedBlocks.add(matchingBlockIdx);
+    if (blockCursor >= blocks.length) {
+      break;
     }
+    lineToBlockMap.set(lineIdx, blockCursor);
+    blockCursor += 1;
   }
-
   return lineToBlockMap;
+};
+
+const getMarkdownLineIndexForBlock = (markdownLines: string[], blockIdx: number) => {
+  if (blockIdx < 0) return -1;
+  let cursor = 0;
+  for (let lineIdx = 0; lineIdx < markdownLines.length; lineIdx++) {
+    const rawLine = markdownLines[lineIdx];
+    const line = rawLine.trim();
+    if (!line || /^<!--\s*indent:\d+px\s*-->$/.test(line) || line.startsWith('<!--') || line.startsWith('<div class="shape')) {
+      continue;
+    }
+    if (cursor === blockIdx) {
+      return lineIdx;
+    }
+    cursor += 1;
+  }
+  return -1;
 };
 
 const applyThumbnailHighlights = (
@@ -3512,9 +3519,12 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const [thumbnailHeight, setThumbnailHeight] = useState<number>(120);
   const [isMetaPanelVisible, setIsMetaPanelVisible] = useState<boolean>(false);
   // make meta panel a bit taller by default
-  const [metaPanelHeight, setMetaPanelHeight] = useState<number>(160);
+  const [metaPanelHeight, setMetaPanelHeight] = useState<number>(380);
+  const [metaPanelWidth, setMetaPanelWidth] = useState<number>(620);
+  const [metaPanelPosition, setMetaPanelPosition] = useState<{ x: number; y: number } | null>(null);
+  const metaPanelRef = useRef<HTMLDivElement | null>(null);
+  const prevMetaPanelVisibleRef = useRef(false);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
-  const [activeTab, setActiveTab] = useState<'markdown'|'metacognition'>('markdown');
   const [isSemanticTableVisible, setIsSemanticTableVisible] = useState<boolean>(false);
   const [semanticTableView, setSemanticTableView] = useState<SemanticTableViewMode>('curriculum');
   const [metaInferenceRows, setMetaInferenceRows] = useState<PeerTripleRecord[]>([]);
@@ -4248,6 +4258,97 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     // delta is px change; adjust metaPanelHeight and semanticEditorHeight accordingly
     setMetaPanelHeight(prev => Math.max(0, prev + delta));
     setSemanticEditorHeight(prev => Math.max(0, prev - delta));
+  }, []);
+
+  useLayoutEffect(() => {
+    const wasVisible = prevMetaPanelVisibleRef.current;
+    prevMetaPanelVisibleRef.current = isMetaPanelVisible;
+    if (!isMetaPanelVisible || wasVisible) return;
+    const fallbackWidth = Math.min(metaPanelWidth, window.innerWidth * 0.9);
+    const fallbackHeight = Math.min(Math.max(metaPanelHeight, 240), window.innerHeight * 0.7);
+    const width = metaPanelRef.current?.offsetWidth || fallbackWidth;
+    const height = metaPanelRef.current?.offsetHeight || fallbackHeight;
+    const x = Math.max(8, Math.round((window.innerWidth - width) / 2));
+    const y = Math.max(8, Math.round((window.innerHeight - height) / 2));
+    setMetaPanelPosition({ x, y });
+  }, [isMetaPanelVisible, metaPanelHeight, metaPanelWidth]);
+
+  const syncMetaPanelSize = useCallback(() => {
+    const el = metaPanelRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const nextWidth = Math.round(rect.width);
+    const nextHeight = Math.round(rect.height);
+    if (nextWidth > 0) setMetaPanelWidth(nextWidth);
+    if (nextHeight > 0) setMetaPanelHeight(nextHeight);
+  }, []);
+
+  const startMetaPanelDrag = useCallback((event: React.MouseEvent) => {
+    if (!metaPanelRef.current) return;
+    event.preventDefault();
+    const rect = metaPanelRef.current.getBoundingClientRect();
+    const offsetX = event.clientX - rect.left;
+    const offsetY = event.clientY - rect.top;
+
+    const handleMove = (moveEvent: MouseEvent) => {
+      if (!metaPanelRef.current) return;
+      const panelRect = metaPanelRef.current.getBoundingClientRect();
+      const panelWidth = panelRect.width;
+      const panelHeight = panelRect.height;
+      let nextX = moveEvent.clientX - offsetX;
+      let nextY = moveEvent.clientY - offsetY;
+      const maxX = window.innerWidth - panelWidth - 8;
+      const maxY = window.innerHeight - panelHeight - 8;
+      nextX = Math.min(Math.max(8, nextX), Math.max(8, maxX));
+      nextY = Math.min(Math.max(8, nextY), Math.max(8, maxY));
+      setMetaPanelPosition({ x: nextX, y: nextY });
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  }, []);
+
+  const startMetaPanelResize = useCallback((event: React.MouseEvent, mode: 'right' | 'bottom' | 'corner') => {
+    if (!metaPanelRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = metaPanelRef.current.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startWidth = rect.width;
+    const startHeight = rect.height;
+
+    const handleMove = (moveEvent: MouseEvent) => {
+      let nextWidth = startWidth;
+      let nextHeight = startHeight;
+      if (mode === 'right' || mode === 'corner') {
+        nextWidth = startWidth + (moveEvent.clientX - startX);
+      }
+      if (mode === 'bottom' || mode === 'corner') {
+        nextHeight = startHeight + (moveEvent.clientY - startY);
+      }
+      const minW = 280;
+      const minH = 220;
+      const maxW = window.innerWidth * 0.9;
+      const maxH = window.innerHeight * 0.7;
+      nextWidth = Math.min(Math.max(minW, nextWidth), Math.max(minW, maxW));
+      nextHeight = Math.min(Math.max(minH, nextHeight), Math.max(minH, maxH));
+      setMetaPanelWidth(Math.round(nextWidth));
+      setMetaPanelHeight(Math.round(nextHeight));
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
   }, []);
 
   const handleSemanticTableViewToggle = useCallback((view: SemanticTableViewMode) => {
@@ -6014,7 +6115,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const container = slideEditableRef.current as HTMLElement | null;
       return Boolean(active && container && container.contains(active));
     })();
-    if (!activeElementInSlide && activeTab !== 'markdown') {
+    const isMarkdownFocused = Boolean(textareaRef.current && document.activeElement === textareaRef.current);
+    if (!activeElementInSlide && !isMarkdownFocused) {
       selectionInSlide = false;
     }
 
@@ -6036,13 +6138,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       }
     })();
 
-    if (!selectionInSlide && activeTab !== 'markdown') {
+    if (!selectionInSlide && !isMarkdownFocused) {
       insertIntoMarkdownAtSlideEnd(listFallbackText);
       return;
     }
 
-    // If markdown tab is active and selection is NOT inside slide, transform textarea selection into a list
-    if (!selectionInSlide && activeTab === 'markdown' && textareaRef.current) {
+    // If markdown editor has focus and selection is NOT inside slide, transform textarea selection into a list
+    if (!selectionInSlide && isMarkdownFocused && textareaRef.current) {
       const ta = textareaRef.current;
       const start = ta.selectionStart;
       const end = ta.selectionEnd;
@@ -6489,7 +6591,6 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       requestPlaceholderFocus();
     }
   }, [
-    activeTab,
     markdown,
     setMarkdown,
     handleInsert,
@@ -6517,8 +6618,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       const reader = new FileReader();
     reader.onload = async () => {
         const dataUrl = reader.result as string;
-        // If markdown tab is active, insert markdown image syntax into textarea instead
-        if (activeTab === 'markdown' && textareaRef.current) {
+        // If markdown editor has focus, insert markdown image syntax into textarea instead
+        if (textareaRef.current && document.activeElement === textareaRef.current) {
           const mdImage = `![${file.name}](${dataUrl})\n`;
           // use handleInsert so cursor/selection is respected
           handleInsert(mdImage);
@@ -6587,7 +6688,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     input.click();
     // cleanup input after selection (onchange will handle)
     setTimeout(() => { try { input.remove(); } catch (e) {} }, 1000);
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, handleInsert, markdown, parseMarkdown]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, handleInsert, markdown, parseMarkdown]);
 
   // セマンティクス行をスライド上にドロップして開始行/終了行を設定する
   const handleSemanticRowDropOnSlide = useCallback((e: React.DragEvent) => {
@@ -6815,7 +6916,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     let lastInsertedShapeId: string | null = null;
 
     (window as any).__melage_insert_shape = (type: string) => {
-      try { console.log('[__melage_insert_shape] type=', type, 'activeTab=', activeTab); } catch (e) {}
+      try { console.log('[__melage_insert_shape] type=', type); } catch (e) {}
       const w = 160;
       const h = 100;
       let svg = '';
@@ -7028,7 +7129,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
     };
 
     return () => { try { delete (window as any).__melage_insert_shape; } catch (e) {} };
-  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, activeTab, textareaRef, handleInsert, markdown, parseMarkdown]);
+  }, [slideEditableRef, htmlToMarkdown, slides, currentSlideIndex, setMarkdown, setSlides, textareaRef, handleInsert, markdown, parseMarkdown]);
 
   // Expose a global helper so the toolbar can insert a large title directly into the slide when it has focus.
   useEffect(() => {
@@ -8327,45 +8428,19 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
 
     const slideContent = slides[currentSlideIndex]?.content || '';
     const lines = slideContent.split('\n');
-    const elementText = (el.textContent || '').trim();
-
-    console.log('[handleSlideMouseOver] elementText:', elementText);
-    console.log('[handleSlideMouseOver] markdown lines:', lines);
-
-    if (elementText && elementText.length > 0) {
-      const pos = findTextPosition(lines, elementText);
-      console.log('[handleSlideMouseOver] findTextPosition result:', pos, 'for text:', elementText);
-      if (pos !== -1) {
-        setHighlightedLines([pos]);
-        const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
-        const globalLineIdx = slideStartLine + pos + 1;
-        setHoveredSlideContentSelection({
-          slideIndex: currentSlideIndex,
-          lineIndices: [globalLineIdx]
-        });
-        return;
-      }
-      const snippet = elementText.substring(0, 20);
-      const matchingLines = lines.reduce((acc: number[], line: string, index: number) => {
-        if (line.includes(snippet)) return [...acc, index];
-        return acc;
-      }, []);
-      if (matchingLines.length > 0) {
-        setHighlightedLines(matchingLines);
-        const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
-        const globalLineIndices = matchingLines.map((idx) => slideStartLine + idx + 1);
-        setHoveredSlideContentSelection({
-          slideIndex: currentSlideIndex,
-          lineIndices: globalLineIndices
-        });
-      } else {
-        setHighlightedLines([]);
-        setHoveredSlideContentSelection(null);
-      }
-    } else {
-      setHighlightedLines([]);
-      setHoveredSlideContentSelection(null);
+    const pos = getMarkdownLineIndexForBlock(lines, blockIdx);
+    if (pos !== -1) {
+      setHighlightedLines([pos]);
+      const slideStartLine = calculateSlideStartLine(currentSlideIndex, markdown);
+      const globalLineIdx = slideStartLine + pos + 1;
+      setHoveredSlideContentSelection({
+        slideIndex: currentSlideIndex,
+        lineIndices: [globalLineIdx]
+      });
+      return;
     }
+    setHighlightedLines([]);
+    setHoveredSlideContentSelection(null);
   };
 
   const handleSlideMouseOut = (event) => {
@@ -9388,9 +9463,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                        }
                      }}
                     onInput={(e: any) => {
-                      const html = e.target.innerHTML || '';
+                      const container = e.currentTarget as HTMLElement;
+                      const html = container.innerHTML || '';
                        // 高さ制限チェック
-                       const target = e.target as HTMLElement;
+                       const target = container as HTMLElement;
                        if (target.scrollHeight > target.clientHeight) {
                          // 超過している場合は元に戻す
                          document.execCommand('undo');
@@ -9429,7 +9505,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                           editingDebounceRef.current = null;
                         }
                       } catch (err) {}
-                      const html = e.target.innerHTML || editingSlideHTML || '';
+                      const html = (e.currentTarget as HTMLElement).innerHTML || editingSlideHTML || '';
                       try {
                         const converted = htmlToMarkdown(html);
                         const newSlidesRaw = (slides || []).map((s: any, idx: number) => {
@@ -9560,88 +9636,18 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           <Divider orientation="horizontal" onResize={handlePreviewResize} />
           
           <div className="flex-1 p-4 flex flex-col" style={{ minHeight: 0 }}>
-            <div className="flex border-b border-gray-300 mb-2">
-              <button
-                className={`px-4 py-2 text-sm font-medium transition-colors ${
-                  activeTab === 'markdown'
-                    ? 'bg-white border-t border-l border-r border-gray-300 -mb-px'
-                    : 'bg-gray-100 border-b border-gray-300 hover:bg-gray-200'
-                }`}
-                onClick={() => setActiveTab('markdown')}
-              >
-                                マークダウンエディタ
-              </button>
-              <button
-                className={`px-4 py-2 text-sm font-medium transition-colors ${
-                  activeTab === 'metacognition'
-                    ? 'bg-white border-t border-l border-r border-gray-300 -mb-px'
-                    : 'bg-gray-100 border-b border-gray-300 hover:bg-gray-200'
-                }`}
-                onClick={() => setActiveTab('metacognition')}
-              >
-                メタ認知知識
-              </button>
-              <div className="flex-1 border-b border-gray-300"></div>
-            </div>
-            
-            <div className="flex-1 relative" style={{ minHeight: 0 }}>
-              <div
-                className={`absolute inset-0 transition-opacity duration-200 ${
-                  activeTab === 'markdown'
-                    ? 'opacity-100 pointer-events-auto'
-                    : 'opacity-0 pointer-events-none'
-                }`}
-              >
-                <LineNumberTextarea
-                  value={markdown}
-                  onChange={handleMarkdownChange}
-                  textareaRef={textareaRef}
-                  placeholder="マークダウンを入力してください..."
-                  highlightedLines={[
-                    ...highlightedLines.map(line => getCurrentSlideStartLine() + line),
-                    ...semanticHighlightedLines
-                  ]}
-                  onContextMenu={handleMarkdownContextMenu}
-                />
-              </div>
-              <div
-                className={`absolute inset-0 transition-opacity duration-200 ${
-                  activeTab === 'metacognition'
-                    ? 'opacity-100 pointer-events-auto'
-                    : 'opacity-0 pointer-events-none'
-                }`}
-              >
-                <div className="h-full overflow-auto">
-                  <MetaCognitionPanel
-                    key={`${activeRowContext ? `${activeRowContext.slideIndex}-${activeRowContext.rowIndex}` : 'no-context'}-${metaCognitionContextMenu?.tripleId ?? 'no-triple'}-${metaCognitionContextMenu?.uid ?? 0}`}
-                    highlightedIndices={highlightedMetaAreas}
-                    onAreaClick={handleMetaAreaClick}
-                    onAreaContextMenu={(index) => {
-                      // -1 が渡された場合は右クリック記憶を解除
-                      if (index === -1) {
-                        setMetaCognitionContextMenu(null);
-                        setMetaCognitionLinkArea(null);
-                        setHighlightedMetaAreas([]);
-                      } else {
-                        setMetaCognitionLinkArea(index);
-                        setMetaCognitionContextMenu(null);
-                        setHighlightedMetaAreas([index]); // 右クリックでハイライト
-                      }
-                    }}
-                    onShowGeneralStructure={() => setShowGeneralStructure(true)}
-                    menuRequest={metaCognitionContextMenu}
-                    metaCognitionNotes={metaCognitionNotes}
-                    setMetaCognitionNotes={setMetaCognitionNotes}
-                    onPersistAreaNote={persistMetaNoteForRow}
-                    rowContextNotes={activeRowMetaNotes}
-                    peerRowContextNotes={activeRowPeerMetaNotes}
-                    peerInferenceContext={activePeerInferenceContext}
-                    showPeerNotes={isViewingPeerMetaKnowledge}
-                    isMetaCognitionActivityMode={isMetaCognitionActivityMode}
-                    activeRowContext={activeRowContext}
-                  />
-                </div>
-              </div>
+            <div className="flex-1 min-h-0">
+              <LineNumberTextarea
+                value={markdown}
+                onChange={handleMarkdownChange}
+                textareaRef={textareaRef}
+                placeholder="マークダウンを入力してください..."
+                highlightedLines={[
+                  ...highlightedLines.map(line => getCurrentSlideStartLine() + line),
+                  ...semanticHighlightedLines
+                ]}
+                onContextMenu={handleMarkdownContextMenu}
+              />
             </div>
           </div>
         </div>
@@ -9719,6 +9725,86 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         highlightedHtmlByIndex={thumbnailHighlightHtmlByIndex}
         height={thumbnailHeight}
       />
+
+      {isMetaPanelVisible && createPortal(
+        <div
+          ref={metaPanelRef}
+          className="fixed z-50 max-w-[90vw] bg-white border border-gray-300 rounded-lg shadow-xl flex flex-col overflow-hidden"
+          style={{
+            width: `${metaPanelWidth}px`,
+            height: `${metaPanelHeight}px`,
+            maxHeight: '70vh',
+            minWidth: '280px',
+            minHeight: '220px',
+            left: metaPanelPosition ? `${metaPanelPosition.x}px` : '50%',
+            top: metaPanelPosition ? `${metaPanelPosition.y}px` : '50%',
+            transform: metaPanelPosition ? 'none' : 'translate(-50%, -50%)',
+            resize: 'both'
+          }}
+          onMouseUp={syncMetaPanelSize}
+        >
+          <div
+            className="flex items-center justify-between px-3 py-2 border-b bg-gray-50 cursor-move select-none"
+            onMouseDown={startMetaPanelDrag}
+          >
+            <span className="text-xs font-semibold text-gray-600">メタ認知知識</span>
+            <button
+              type="button"
+              className="text-gray-400 hover:text-red-600 hover:bg-red-50 rounded px-1 text-base leading-none"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+              }}
+              onClick={() => setIsMetaPanelVisible(false)}
+              aria-label="閉じる"
+            >
+              ×
+            </button>
+          </div>
+          <div className="flex-1 overflow-auto p-2">
+            <MetaCognitionPanel
+              key={`${activeRowContext ? `${activeRowContext.slideIndex}-${activeRowContext.rowIndex}` : 'no-context'}-${metaCognitionContextMenu?.tripleId ?? 'no-triple'}-${metaCognitionContextMenu?.uid ?? 0}`}
+              highlightedIndices={highlightedMetaAreas}
+              onAreaClick={handleMetaAreaClick}
+              onAreaContextMenu={(index) => {
+                // -1 が渡された場合は右クリック記憶を解除
+                if (index === -1) {
+                  setMetaCognitionContextMenu(null);
+                  setMetaCognitionLinkArea(null);
+                  setHighlightedMetaAreas([]);
+                } else {
+                  setMetaCognitionLinkArea(index);
+                  setMetaCognitionContextMenu(null);
+                  setHighlightedMetaAreas([index]); // 右クリックでハイライト
+                }
+              }}
+              onShowGeneralStructure={() => setShowGeneralStructure(true)}
+              menuRequest={metaCognitionContextMenu}
+              metaCognitionNotes={metaCognitionNotes}
+              setMetaCognitionNotes={setMetaCognitionNotes}
+              onPersistAreaNote={persistMetaNoteForRow}
+              rowContextNotes={activeRowMetaNotes}
+              peerRowContextNotes={activeRowPeerMetaNotes}
+              peerInferenceContext={activePeerInferenceContext}
+              showPeerNotes={isViewingPeerMetaKnowledge}
+              isMetaCognitionActivityMode={isMetaCognitionActivityMode}
+              activeRowContext={activeRowContext}
+            />
+          </div>
+          <div
+            className="absolute right-0 top-0 h-full w-2 cursor-ew-resize"
+            onMouseDown={(e) => startMetaPanelResize(e, 'right')}
+          />
+          <div
+            className="absolute bottom-0 left-0 w-full h-2 cursor-ns-resize"
+            onMouseDown={(e) => startMetaPanelResize(e, 'bottom')}
+          />
+          <div
+            className="absolute right-0 bottom-0 w-3 h-3 cursor-nwse-resize"
+            onMouseDown={(e) => startMetaPanelResize(e, 'corner')}
+          />
+        </div>,
+        document.body
+      )}
       
       {contextMenu && (
         <ContextMenu

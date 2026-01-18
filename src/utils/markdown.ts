@@ -93,8 +93,8 @@ export const parseMarkdown = (markdown: any) => {
       }
       
       // 順序なしリスト
-      if (/^\*\s(.+)$/.test(processed)) {
-        return processed.replace(/^\*\s(.+)$/, `<li class="asterisk-item" style="list-style-type:circle"${indentAttr ? indentAttr.replace('style="', 'style="list-style-type:circle;') : ''}>$1</li>`);
+      if (/^\*\s*(.*)$/.test(processed)) {
+        return processed.replace(/^\*\s*(.*)$/, `<li class="asterisk-item" style="list-style-type:circle"${indentAttr ? indentAttr.replace('style="', 'style="list-style-type:circle;') : ''}>$1</li>`);
       }
       if (/^\+\s(.+)$/.test(processed)) {
         const plusIndentStyle = indentPx > 0 ? ` data-melage-indent="${indentPx}" style="list-style-type:square;margin-left:${indentPx}px"` : ' style="list-style-type:square"';

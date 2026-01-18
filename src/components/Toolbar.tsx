@@ -343,6 +343,17 @@ const Toolbar = ({
     tooltip: 'タイトル追加'
   };
 
+  const metaPanelButton = {
+    icon: Users,
+    action: () => {
+      if (typeof onToggleMetaPanel === 'function') {
+        onToggleMetaPanel();
+      }
+    },
+    tooltip: isMetaPanelVisible ? 'メタ認知パネルを閉じる' : 'メタ認知パネルを開く',
+    className: isMetaPanelVisible ? 'bg-blue-50 text-blue-700 hover:bg-blue-100' : ''
+  };
+
   const insertButtons = [
     { icon: Image, action: () => { document.dispatchEvent(new CustomEvent('melage-restore-selection')); if (typeof onInsertImage === 'function') onInsertImage(); else onInsert && onInsert('![画像](url)\n'); }, tooltip: '画像追加' },
   ];
@@ -581,30 +592,18 @@ const Toolbar = ({
               }
             }} />
           </div>
+          <ToolbarButtonGroup buttons={[metaPanelButton]} />
         </div>
         <span className="text-gray-300">｜</span>
       </div>
 
       <div className="flex items-center space-x-1 overflow-x-auto flex-1 justify-end">
-        <ToolbarButtonGroup buttons={fileButtons} className={'border-r border-gray-200 pr-3'} />
         <div className="flex items-center border-r border-gray-200 pr-3 pl-2">
           {/* メタ認知的推察活動（データベース）ボタンは削除済み */}
           {comparisonActivityControls}
           {peerMetaKnowledgeControls}
           {peerInferenceResultControls}
         </div>
-        {/* Shape picker inserted here */}
-        <div className="border-r border-gray-200 pr-3">
-          <ShapePicker onSelect={(type: string) => {
-            if (typeof (window as any).__melage_insert_shape === 'function') {
-              (window as any).__melage_insert_shape(type);
-            }
-          }} />
-        </div>
-        <ToolbarButtonGroup buttons={slideButtons} className={'border-r border-gray-200 pr-3'} />
-        <ToolbarButtonGroup buttons={insertButtons} className={'border-r border-gray-200 pr-3'} />
-        <ToolbarButtonGroup buttons={formatButtons} className={'border-r border-gray-200 pr-3'} />
-        <ToolbarButtonGroup buttons={alignButtons} className={'border-r border-gray-200 pr-3'} />
       </div>
     </div>
   );
