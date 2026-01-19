@@ -34,16 +34,20 @@ import StatusBar from './components/StatusBar';
 import ComparisonUserModal from './components/ComparisonUserModal';
 import NetworkVisualization from './components/NetworkVisualization';
 
+let currentUserIdForIds: string | null = null;
+
 const generateTripleId = () => {
   const timestamp = Date.now();
   const random = Math.random().toString(36).slice(2, 8);
-  return `tri-${timestamp}-${random}`;
+  const prefix = currentUserIdForIds ? `${currentUserIdForIds}-` : '';
+  return `${prefix}tri-${timestamp}-${random}`;
 };
 
 const generateNodeId = () => {
   const timestamp = Date.now();
   const random = Math.random().toString(36).slice(2, 8);
-  return `node-${timestamp}-${random}`;
+  const prefix = currentUserIdForIds ? `${currentUserIdForIds}-` : '';
+  return `${prefix}node-${timestamp}-${random}`;
 };
 
 const deriveRowMetaNotes = (row: any) => {
@@ -720,7 +724,8 @@ const UnifiedSemanticEditor = ({
   normalizedDbPayload = { markdownLines: [] },
   nodeIdByLabel = {},
   hoveredSlideContentSelection = null,
-  clearHoveredSlideContentSelection
+  clearHoveredSlideContentSelection,
+  userId
 }: any) => {
   void 0 && console.debug('[UnifiedSemanticEditor] Component rendered');
 
@@ -2514,6 +2519,7 @@ const UnifiedSemanticEditor = ({
           metaInferenceMetaByTriple={metaInferenceMetaByTriple}
           peerInferenceMetaByTriple={incomingPeerInferenceMetaByTriple}
           onPersistMetaInferenceMetacognition={onPersistMetaInferenceMetacognition}
+          userId={userId}
         />
       </div>
     </div>
@@ -3990,9 +3996,11 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
 // ==================== メインコンポーネント ====================
 type MelageEditorProps = {
   username?: string;
+  userId?: string | null;
 };
 
-function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
+function MelageEditor({ username = 'default_user', userId = null }: MelageEditorProps) {
+  currentUserIdForIds = userId || null;
   // メタ認知知識パネル外クリックでハイライト解除
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -4304,6 +4312,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
   const indentTargetRef = useRef<HTMLElement | null>(null);
   const [rulerLeftOffset, setRulerLeftOffset] = useState<number>(0);
   const slideContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const hasRestoredEditorRef = useRef<boolean>(false);
   
   // slide-content上の選択範囲を保存（semantic rowのドラッグ時に使用）
   const savedSelectionRangeRef = useRef<{ startBlockIdx: number; endBlockIdx: number } | null>(null);
@@ -4394,6 +4404,8 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         }
       } catch (error) {
         console.warn('[MelageEditor] Failed to load saved editor state', error);
+      } finally {
+        hasRestoredEditorRef.current = true;
       }
     };
     loadSavedState();
@@ -4412,6 +4424,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       // ignore parse errors
     }
   }, [markdown]);
+
 
   // Clean up any stale highlight attributes on mount and slide changes
   useEffect(() => {
@@ -4728,6 +4741,7 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
         }))
     };
   }, [semanticData, standaloneNodes, networkNodePositions, nodeIdByLabel, markdown, slides]);
+
   const [isPeerInferenceUserModalOpen, setIsPeerInferenceUserModalOpen] = useState(false);
   const peerInferenceUserPendingRef = useRef(false);
   const previousComparisonActivityModeRef = useRef(isComparisonActivityMode);
@@ -6695,6 +6709,22 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
       setIsSaving(false);
     }
   }, [isSaving, username, markdown, semanticData, currentSlideIndex, normalizedDbPayload, slides, textareaRef]);
+
+  useEffect(() => {
+    if (!username || isSaving) return;
+    if (!hasRestoredEditorRef.current) return;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void handleManualSave();
+    }, 800);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [username, markdown, semanticData, normalizedDbPayload, currentSlideIndex, isSaving, handleManualSave]);
 
 
   const handleExportEditorStateJson = useCallback(() => {
@@ -10503,10 +10533,10 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
           <div className="meta-semantic-container flex flex-col" style={{ height: '100%', width: '100%' }}>
             <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'auto' }}>
               {/* MetaCognitionPanelの領域数を取得して渡す */}
-              <UnifiedSemanticEditor
-                slides={slides}
-                currentSlideIndex={currentSlideIndex}
-                semanticData={semanticData}
+        <UnifiedSemanticEditor
+          slides={slides}
+          currentSlideIndex={currentSlideIndex}
+          semanticData={semanticData}
                 onSemanticChange={handleSemanticChange}
                 markdown={markdown}
                 selectedSemanticRow={selectedSemanticRow}
@@ -10551,12 +10581,13 @@ function MelageEditor({ username = 'default_user' }: MelageEditorProps) {
                 peerInferenceAuthorFilter={peerInferenceAuthorFilter}
                 onPersistMetaInferenceVisibility={persistMetaInferenceVisibility}
                 metaInferenceMetaByTriple={displayInferenceMetaByTriple}
-                onPersistMetaInferenceMetacognition={persistMetaInferenceMetacognition}
-                pendingMetaInferenceNotes={pendingMetaInferenceNotes}
-                isViewingPeerMetaKnowledge={isViewingPeerMetaKnowledge}
-                normalizedDbPayload={normalizedDbPayload}
-                nodeIdByLabel={nodeIdByLabel}
-              />
+          onPersistMetaInferenceMetacognition={persistMetaInferenceMetacognition}
+          pendingMetaInferenceNotes={pendingMetaInferenceNotes}
+          isViewingPeerMetaKnowledge={isViewingPeerMetaKnowledge}
+          normalizedDbPayload={normalizedDbPayload}
+          nodeIdByLabel={nodeIdByLabel}
+          userId={userId}
+        />
             </div>
           </div>
         </div>

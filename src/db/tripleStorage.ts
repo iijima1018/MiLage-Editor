@@ -144,13 +144,52 @@ const getDatabase = async (): Promise<Database | null> => {
         own_username TEXT NOT NULL,
         peer_username TEXT NOT NULL,
         edge_id TEXT NOT NULL,
-        slide_id INTEGER,
         highlight_line INTEGER,
         visibility TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (own_username, peer_username, edge_id, slide_id, highlight_line)
+        PRIMARY KEY (own_username, peer_username, edge_id, highlight_line)
       );`);
+      try {
+        const info = db.exec(`PRAGMA table_info(${PEER_EDGE_LINKS_TABLE});`);
+        const columns = info[0]?.values || [];
+        const hasSlideId = columns.some((row: any) => row[1] === 'slide_id');
+        if (hasSlideId) {
+          db.run(`CREATE TABLE IF NOT EXISTS ${PEER_EDGE_LINKS_TABLE}_new (
+            own_username TEXT NOT NULL,
+            peer_username TEXT NOT NULL,
+            edge_id TEXT NOT NULL,
+            highlight_line INTEGER,
+            visibility TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (own_username, peer_username, edge_id, highlight_line)
+          );`);
+          const rows = db.exec(`SELECT own_username, peer_username, edge_id, highlight_line, visibility, created_at, updated_at FROM ${PEER_EDGE_LINKS_TABLE};`);
+          if (rows.length > 0) {
+            rows[0].values.forEach((row: any) => {
+              db.run(
+                `INSERT OR REPLACE INTO ${PEER_EDGE_LINKS_TABLE}_new
+                 (own_username, peer_username, edge_id, highlight_line, visibility, created_at, updated_at)
+                 VALUES ($own, $peer, $edgeId, $line, $visibility, $createdAt, $updatedAt);`,
+                {
+                  $own: row[0],
+                  $peer: row[1],
+                  $edgeId: row[2],
+                  $line: row[3],
+                  $visibility: row[4],
+                  $createdAt: row[5],
+                  $updatedAt: row[6]
+                }
+              );
+            });
+          }
+          db.run(`DROP TABLE ${PEER_EDGE_LINKS_TABLE};`);
+          db.run(`ALTER TABLE ${PEER_EDGE_LINKS_TABLE}_new RENAME TO ${PEER_EDGE_LINKS_TABLE};`);
+        }
+      } catch (error) {
+        console.warn('[tripleStorage] Failed to migrate peer_edge_links', error);
+      }
       db.run(`CREATE TABLE IF NOT EXISTS ${PEER_EDGE_META_TABLE} (
         own_username TEXT NOT NULL,
         peer_username TEXT NOT NULL,
@@ -176,30 +215,26 @@ export const savePeerTripleRecord = async (record: PeerTripleRecord) => {
   const db = await getDatabase();
   if (!db) return;
   try {
-    const slideIndex = record.slideIndex !== undefined ? record.slideIndex : null;
     const startLine = record.startLine !== undefined ? record.startLine : null;
     const endLine = record.endLine !== undefined ? record.endLine : startLine;
     const visibility = record.visibility ?? '';
 
-    if (slideIndex !== null) {
-      db.run(
-        `DELETE FROM ${PEER_EDGE_LINKS_TABLE}
-         WHERE own_username = $own AND peer_username = $peer AND edge_id = $edgeId AND slide_id = $slideId;`,
-        { $own: record.ownUsername, $peer: record.peerUsername, $edgeId: record.tripleId, $slideId: slideIndex }
-      );
-    }
-    if (slideIndex !== null && startLine !== null && startLine > 0) {
+    db.run(
+      `DELETE FROM ${PEER_EDGE_LINKS_TABLE}
+       WHERE own_username = $own AND peer_username = $peer AND edge_id = $edgeId;`,
+      { $own: record.ownUsername, $peer: record.peerUsername, $edgeId: record.tripleId }
+    );
+    if (startLine !== null && startLine > 0) {
       const resolvedEnd = endLine && endLine > 0 ? endLine : startLine;
       for (let line = startLine; line <= resolvedEnd; line += 1) {
         db.run(
           `INSERT OR REPLACE INTO ${PEER_EDGE_LINKS_TABLE}
-           (own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at)
-           VALUES ($own, $peer, $edgeId, $slideId, $line, $visibility, datetime('now'), datetime('now'));`,
+           (own_username, peer_username, edge_id, highlight_line, visibility, created_at, updated_at)
+           VALUES ($own, $peer, $edgeId, $line, $visibility, datetime('now'), datetime('now'));`,
           {
             $own: record.ownUsername,
             $peer: record.peerUsername,
             $edgeId: record.tripleId,
-            $slideId: slideIndex,
             $line: line,
             $visibility: visibility ?? null
           }
@@ -231,7 +266,7 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
   if (!db) return [];
   try {
     const linkParams: any = { $own: ownUsername };
-    let linkQuery = `SELECT own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at
+    let linkQuery = `SELECT own_username, peer_username, edge_id, highlight_line, visibility, created_at, updated_at
       FROM ${PEER_EDGE_LINKS_TABLE} WHERE own_username = $own`;
     if (peerUsername) {
       linkQuery += ` AND peer_username = $peer`;
@@ -244,7 +279,7 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
     while (linkStmt.step()) {
       const row: any = linkStmt.getAsObject();
       const edgeId = String(row.edge_id);
-      const key = `${edgeId}-${row.slide_id}`;
+      const key = `${edgeId}`;
       const existing = linkMap.get(key);
       const line = Number(row.highlight_line) || 0;
       if (!existing) {
@@ -252,7 +287,7 @@ export const loadPeerTripleRecords = async (ownUsername: string, peerUsername?: 
           ownUsername: String(row.own_username),
           peerUsername: String(row.peer_username),
           tripleId: edgeId,
-          slideIndex: Number(row.slide_id) || 0,
+          slideIndex: 0,
           startLine: line,
           endLine: line,
           visibility: normalizeVisibility(row.visibility),
@@ -364,7 +399,7 @@ export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, a
   if (!db) return [];
   try {
     const linkParams: any = { $peer: peerUsername };
-    let linkQuery = `SELECT own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at
+    let linkQuery = `SELECT own_username, peer_username, edge_id, highlight_line, visibility, created_at, updated_at
       FROM ${PEER_EDGE_LINKS_TABLE} WHERE peer_username = $peer`;
     if (authorUsername) {
       linkQuery += ` AND own_username = $own`;
@@ -377,7 +412,7 @@ export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, a
     while (linkStmt.step()) {
       const row: any = linkStmt.getAsObject();
       const edgeId = String(row.edge_id);
-      const key = `${edgeId}-${row.slide_id}`;
+      const key = `${edgeId}`;
       const existing = linkMap.get(key);
       const line = Number(row.highlight_line) || 0;
       if (!existing) {
@@ -385,7 +420,7 @@ export const loadPeerTripleRecordsTargetingUser = async (peerUsername: string, a
           ownUsername: String(row.own_username),
           peerUsername: String(row.peer_username),
           tripleId: edgeId,
-          slideIndex: Number(row.slide_id) || 0,
+          slideIndex: 0,
           startLine: line,
           endLine: line,
           visibility: normalizeVisibility(row.visibility),

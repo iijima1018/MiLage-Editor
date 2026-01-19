@@ -2,8 +2,9 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 
 type AuthContextType = {
   username: string | null;
+  userId: string | null;
   isAuthenticated: boolean;
-  login: (username: string) => void;
+  login: (username: string, userId?: string | null) => void;
   logout: () => void;
 };
 
@@ -13,6 +14,7 @@ const SESSION_KEY = 'melage-editor/session';
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [username, setUsername] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
 
   // 起動時にセッションを復元
   useEffect(() => {
@@ -23,24 +25,29 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (session.username) {
           setUsername(session.username);
         }
+        if (session.userId) {
+          setUserId(session.userId);
+        }
       } catch {
         localStorage.removeItem(SESSION_KEY);
       }
     }
   }, []);
 
-  const login = (user: string) => {
+  const login = (user: string, id?: string | null) => {
     setUsername(user);
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ username: user, loginAt: new Date().toISOString() }));
+    setUserId(id || null);
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ username: user, userId: id || null, loginAt: new Date().toISOString() }));
   };
 
   const logout = () => {
     setUsername(null);
+    setUserId(null);
     localStorage.removeItem(SESSION_KEY);
   };
 
   return (
-    <AuthContext.Provider value={{ username, isAuthenticated: !!username, login, logout }}>
+    <AuthContext.Provider value={{ username, userId, isAuthenticated: !!username, login, logout }}>
       {children}
     </AuthContext.Provider>
   );

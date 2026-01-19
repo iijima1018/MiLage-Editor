@@ -11,7 +11,7 @@ const API_BASE_URL = getApiBaseUrl();
 
 // ========== ユーザー認証API ==========
 
-export const registerUserApi = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+export const registerUserApi = async (username: string, password: string): Promise<{ success: boolean; userId?: string | null; error?: string }> => {
   try {
     const response = await fetch(`${API_BASE_URL}/api/auth/register`, {
       method: 'POST',
@@ -26,7 +26,7 @@ export const registerUserApi = async (username: string, password: string): Promi
   }
 };
 
-export const authenticateUserApi = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+export const authenticateUserApi = async (username: string, password: string): Promise<{ success: boolean; userId?: string | null; error?: string }> => {
   try {
     const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
       method: 'POST',

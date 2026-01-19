@@ -36,6 +36,42 @@ const ensureColumnExists = (dbInstance, tableName, columnName, definition) => {
   }
 };
 
+const migrateUserScopedTable = (dbInstance, tableName, createSql, selectSql, mapRow) => {
+  if (!dbInstance) return;
+  try {
+    const info = dbInstance.exec(`PRAGMA table_info(${tableName});`);
+    const columns = info[0]?.values || [];
+    const hasUserId = columns.some((row) => row[1] === 'user_id');
+    const userIdPk = columns.some((row) => row[1] === 'user_id' && row[5] === 1);
+    if (hasUserId && userIdPk) {
+      return;
+    }
+    dbInstance.run(createSql.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
+    const rows = dbInstance.exec(selectSql);
+    if (rows.length > 0) {
+      rows[0].values.forEach((row) => {
+        mapRow(row);
+      });
+    }
+    dbInstance.run(`DROP TABLE ${tableName}`);
+    dbInstance.run(`ALTER TABLE ${tableName}_new RENAME TO ${tableName}`);
+  } catch (error) {
+    console.warn(`[Server] Failed to migrate ${tableName}`, error);
+  }
+};
+
+const getUserIdByUsername = (dbInstance, username) => {
+  if (!dbInstance || !username) return null;
+  try {
+    const result = dbInstance.exec(`SELECT user_id FROM users WHERE username = '${escapeSql(username)}'`);
+    if (result.length === 0 || result[0].values.length === 0) return null;
+    return result[0].values[0][0] || null;
+  } catch (error) {
+    console.warn('[Server] Failed to resolve user_id for username:', username, error);
+    return null;
+  }
+};
+
 // データベースをファイルに保存
 const saveDatabase = () => {
   if (!db) return;
@@ -58,6 +94,12 @@ const hashPassword = (password) => {
     hash = hash & hash;
   }
   return Math.abs(hash).toString(16).padStart(8, '0');
+};
+
+const generateUserId = () => {
+  const timestamp = Date.now();
+  const random = Math.random().toString(36).slice(2, 10);
+  return `usr-${timestamp}-${random}`;
 };
 
 // ミドルウェア
@@ -85,11 +127,12 @@ app.post('/api/auth/register', (req, res) => {
     }
     
     const passwordHash = hashPassword(password);
-    db.run(`INSERT INTO users (username, password_hash) VALUES ('${username.replace(/'/g, "''")}', '${passwordHash}')`);
+    const userId = generateUserId();
+    db.run(`INSERT INTO users (username, user_id, password_hash) VALUES ('${username.replace(/'/g, "''")}', '${userId}', '${passwordHash}')`);
     saveDatabase();
     
     console.log(`[Server] User registered: ${username}`);
-    res.json({ success: true });
+    res.json({ success: true, userId });
   } catch (error) {
     console.error('[Server] Registration error:', error);
     res.status(500).json({ success: false, error: '登録に失敗しました' });
@@ -101,14 +144,15 @@ app.post('/api/auth/login', (req, res) => {
   const { username, password } = req.body;
   
   try {
-    const result = db.exec(`SELECT username, password_hash FROM users WHERE username = '${username.replace(/'/g, "''")}'`);
+    const result = db.exec(`SELECT username, user_id, password_hash FROM users WHERE username = '${username.replace(/'/g, "''")}'`);
     if (result.length === 0 || result[0].values.length === 0) {
       return res.status(401).json({ success: false, error: 'ユーザー名またはパスワードが正しくありません' });
     }
     
     const user = {
       username: result[0].values[0][0],
-      password_hash: result[0].values[0][1]
+      user_id: result[0].values[0][1],
+      password_hash: result[0].values[0][2]
     };
     
     const passwordHash = hashPassword(password);
@@ -117,7 +161,7 @@ app.post('/api/auth/login', (req, res) => {
     }
     
     console.log(`[Server] User logged in: ${username}`);
-    res.json({ success: true });
+    res.json({ success: true, userId: user.user_id });
   } catch (error) {
     console.error('[Server] Login error:', error);
     res.status(500).json({ success: false, error: '認証に失敗しました' });
@@ -141,11 +185,16 @@ app.post('/api/editor/save', (req, res) => {
       : [];
     const persistedMarkdownLines = normalizedMarkdownLines.length > 0 ? normalizedMarkdownLines : fallbackMarkdownLines;
     
-    const escapedUsername = username.replace(/'/g, "''");
+    const userId = getUserIdByUsername(db, username);
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'ユーザーが見つかりません' });
+    }
+    const escapedUserId = escapeSql(userId);
+    const escapedUsername = escapeSql(username);
     const slideIndex = Number.isFinite(currentSlideIndex) ? currentSlideIndex : 0;
     db.run(`
-      INSERT OR REPLACE INTO current_slide_state (username, current_slide, created_at, updated_at)
-      VALUES ('${escapedUsername}', ${slideIndex}, datetime('now'), datetime('now'))
+      INSERT OR REPLACE INTO current_slide_state (user_id, current_slide, created_at, updated_at)
+      VALUES ('${escapedUserId}', ${slideIndex}, datetime('now'), datetime('now'))
     `);
 
     db.run(`DELETE FROM nodes WHERE username = '${escapedUsername}'`);
@@ -156,8 +205,8 @@ app.post('/api/editor/save', (req, res) => {
       const xVal = Number.isFinite(Number(node?.x)) ? Number(node?.x) : null;
       const yVal = Number.isFinite(Number(node?.y)) ? Number(node?.y) : null;
       db.run(`
-        INSERT OR REPLACE INTO nodes (username, node_id, label, x, y, created_at, updated_at)
-        VALUES ('${escapedUsername}', '${nodeId}', '${label}', ${xVal === null ? 'NULL' : xVal}, ${yVal === null ? 'NULL' : yVal}, datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO nodes (node_id, username, label, x, y, created_at, updated_at)
+        VALUES ('${nodeId}', '${escapedUsername}', '${label}', ${xVal === null ? 'NULL' : xVal}, ${yVal === null ? 'NULL' : yVal}, datetime('now'), datetime('now'))
       `);
     });
 
@@ -170,24 +219,23 @@ app.post('/api/editor/save', (req, res) => {
       const targetId = escapeSql(edge?.target_node_id);
       const visibility = escapeSql(edge?.visibility);
       db.run(`
-        INSERT OR REPLACE INTO edges (username, edge_id, label, source_node_id, target_node_id, visibility, created_at, updated_at)
-        VALUES ('${escapedUsername}', '${edgeId}', '${label}', '${sourceId}', '${targetId}', '${visibility}', datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO edges (edge_id, username, label, source_node_id, target_node_id, visibility, created_at, updated_at)
+        VALUES ('${edgeId}', '${escapedUsername}', '${label}', '${sourceId}', '${targetId}', '${visibility}', datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM edge_positions WHERE username = '${escapedUsername}'`);
+    db.run(`DELETE FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%'`);
     (Array.isArray(edgePositions) ? edgePositions : []).forEach((pos) => {
       const edgeId = escapeSql(pos?.edge_id);
-      const slideId = Number.isFinite(Number(pos?.slide_id)) ? Number(pos?.slide_id) : null;
       const highlightLine = Number.isFinite(Number(pos?.highlight_line)) ? Number(pos?.highlight_line) : null;
-      if (!edgeId || slideId === null || highlightLine === null) return;
+      if (!edgeId || highlightLine === null) return;
       db.run(`
-        INSERT OR REPLACE INTO edge_positions (username, edge_id, slide_id, highlight_line, created_at, updated_at)
-        VALUES ('${escapedUsername}', '${edgeId}', ${slideId}, ${highlightLine}, datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO edge_positions (edge_id, highlight_line, created_at, updated_at)
+        VALUES ('${edgeId}', ${highlightLine}, datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM edge_metacognition WHERE username = '${escapedUsername}'`);
+    db.run(`DELETE FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%'`);
     (Array.isArray(edgeMetacognition) ? edgeMetacognition : []).forEach((meta) => {
       const edgeId = escapeSql(meta?.edge_id);
       if (!edgeId) return;
@@ -196,19 +244,19 @@ app.post('/api/editor/save', (req, res) => {
       const meta2 = escapeSql(meta?.meta2);
       const meta3 = escapeSql(meta?.meta3);
       db.run(`
-        INSERT OR REPLACE INTO edge_metacognition (username, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
-        VALUES ('${escapedUsername}', '${edgeId}', '${metaText}', '${meta1}', '${meta2}', '${meta3}', datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO edge_metacognition (edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
+        VALUES ('${edgeId}', '${metaText}', '${meta1}', '${meta2}', '${meta3}', datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM markdown_lines WHERE username = '${escapedUsername}'`);
+    db.run(`DELETE FROM markdown_lines WHERE user_id = '${escapedUserId}'`);
     persistedMarkdownLines.forEach((row) => {
       const lineNumber = Number.isFinite(Number(row?.line_number)) ? Number(row?.line_number) : null;
       if (lineNumber == null) return;
       const content = String(row?.content ?? '').replace(/'/g, "''");
       db.run(`
-        INSERT OR REPLACE INTO markdown_lines (username, line_number, content, created_at, updated_at)
-        VALUES ('${escapedUsername}', ${lineNumber}, '${content}', datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO markdown_lines (user_id, line_number, content, created_at, updated_at)
+        VALUES ('${escapedUserId}', ${lineNumber}, '${content}', datetime('now'), datetime('now'))
       `);
     });
     saveDatabase();
@@ -226,7 +274,11 @@ app.get('/api/editor/load/:username', (req, res) => {
   const { username } = req.params;
   
   try {
-    const escapedUsername = username.replace(/'/g, "''");
+    const userId = getUserIdByUsername(db, username);
+    if (!userId) {
+      return res.json({ success: true, data: null });
+    }
+    const escapedUserId = escapeSql(userId);
     let semanticData = {};
     let standaloneNodes = [];
     let networkNodePositions = {};
@@ -240,7 +292,7 @@ app.get('/api/editor/load/:username', (req, res) => {
     
     try {
       const slideResult = db.exec(
-        `SELECT current_slide, updated_at FROM current_slide_state WHERE username = '${escapedUsername}'`
+        `SELECT current_slide, updated_at FROM current_slide_state WHERE user_id = '${escapedUserId}'`
       );
       if (slideResult.length > 0 && slideResult[0].values.length > 0) {
         currentSlideIndex = Number(slideResult[0].values[0][0]) || 0;
@@ -283,13 +335,13 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const positionsResult = db.exec(
-        `SELECT edge_id, slide_id, highlight_line FROM edge_positions WHERE username = '${escapedUsername}' ORDER BY rowid ASC`
+        `SELECT edge_id, highlight_line FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%' ORDER BY rowid ASC`
       );
       if (positionsResult.length > 0 && positionsResult[0].values.length > 0) {
         edgePositions = positionsResult[0].values.map((row) => ({
           edge_id: row[0],
-          slide_id: row[1],
-          highlight_line: row[2]
+          slide_id: 0,
+          highlight_line: row[1]
         }));
       }
     } catch (e) {
@@ -298,7 +350,7 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const metaResult = db.exec(
-        `SELECT edge_id, meta_text, meta1, meta2, meta3 FROM edge_metacognition WHERE username = '${escapedUsername}' ORDER BY rowid ASC`
+        `SELECT edge_id, meta_text, meta1, meta2, meta3 FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%' ORDER BY rowid ASC`
       );
       if (metaResult.length > 0 && metaResult[0].values.length > 0) {
         edgeMetacognition = metaResult[0].values.map((row) => ({
@@ -315,7 +367,7 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const markdownResult = db.exec(
-        `SELECT line_number, content FROM markdown_lines WHERE username = '${escapedUsername}' ORDER BY line_number ASC`
+        `SELECT line_number, content FROM markdown_lines WHERE user_id = '${escapedUserId}' ORDER BY line_number ASC`
       );
       if (markdownResult.length > 0 && markdownResult[0].values.length > 0) {
         markdownLines = markdownResult[0].values.map((value) => ({
@@ -402,61 +454,40 @@ app.post('/api/peer-triples/save', (req, res) => {
         return;
       }
       const escapedOwn = escapeSql(record.ownUsername);
-      const escapedPeer = escapeSql(record.peerUsername);
-      const edgeId = escapeSql(record.tripleId);
-      const slideIndex = Number.isFinite(Number(record.slideIndex)) ? Number(record.slideIndex) : null;
-      const startLine = toInteger(record.startLine, 0);
-      const endLine = toInteger(record.endLine, startLine);
-      const visibility = escapeSql(record.visibility);
-
-      if (slideIndex !== null) {
-        db.run(
-          `DELETE FROM peer_edge_links
-           WHERE own_username = '${escapedOwn}'
-             AND peer_username = '${escapedPeer}'
-             AND edge_id = '${edgeId}'
-             AND slide_id = ${slideIndex}`
-        );
-      } else {
-        db.run(
-          `DELETE FROM peer_edge_links
-           WHERE own_username = '${escapedOwn}'
-             AND peer_username = '${escapedPeer}'
-             AND edge_id = '${edgeId}'`
-        );
+      const escapedOwnUserId = escapeSql(getUserIdByUsername(db, record.ownUsername) || '');
+      if (!escapedOwnUserId) {
+        return;
       }
+      const edgeId = escapeSql(record.tripleId);
+      const startLine = toInteger(record.startLine, 0);
 
-      if (slideIndex !== null && startLine > 0) {
-        const resolvedEnd = endLine > 0 ? endLine : startLine;
-        for (let line = startLine; line <= resolvedEnd; line += 1) {
-          db.run(
-            `INSERT OR REPLACE INTO peer_edge_links (
-              own_username,
-              peer_username,
-              edge_id,
-              slide_id,
-              highlight_line,
-              visibility,
-              created_at,
-              updated_at
-            ) VALUES (
-              '${escapedOwn}',
-              '${escapedPeer}',
-              '${edgeId}',
-              ${slideIndex},
-              ${line},
-              '${visibility}',
-              datetime('now'),
-              datetime('now')
-            )`
-          );
-        }
+      db.run(
+        `DELETE FROM peer_edge_links
+         WHERE own_user_id = '${escapedOwnUserId}'
+           AND edge_id = '${edgeId}'`
+      );
+
+      if (startLine > 0) {
+        db.run(
+          `INSERT OR REPLACE INTO peer_edge_links (
+            own_user_id,
+            edge_id,
+            highlight_line,
+            created_at,
+            updated_at
+          ) VALUES (
+            '${escapedOwnUserId}',
+            '${edgeId}',
+            ${startLine},
+            datetime('now'),
+            datetime('now')
+          )`
+        );
       }
 
       db.run(
         `INSERT OR REPLACE INTO peer_edge_metacognition (
-          own_username,
-          peer_username,
+          own_user_id,
           edge_id,
           meta_text,
           meta1,
@@ -465,8 +496,7 @@ app.post('/api/peer-triples/save', (req, res) => {
           created_at,
           updated_at
         ) VALUES (
-          '${escapedOwn}',
-          '${escapedPeer}',
+          '${escapedOwnUserId}',
           '${edgeId}',
           '${escapeSql(record.metaCognition)}',
           '${escapeSql(record.metaCognition1)}',
@@ -501,69 +531,70 @@ app.get('/api/peer-triples/list', (req, res) => {
   }
 
   try {
-    const escapedOwn = escapeSql(ownUsername);
-    const escapedPeer = escapeSql(peerUsername);
-    const linkQuery = `
-      SELECT own_username, peer_username, edge_id, slide_id, highlight_line, visibility, created_at, updated_at
-      FROM peer_edge_links
-      WHERE own_username = '${escapedOwn}' AND peer_username = '${escapedPeer}'
-      ORDER BY updated_at DESC
-    `;
+    const ownUserId = getUserIdByUsername(db, ownUsername);
+    if (!ownUserId) {
+      return res.json({ success: true, records: [] });
+    }
+    const escapedOwnUserId = escapeSql(ownUserId);
     const metaQuery = `
-      SELECT own_username, peer_username, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at
+      SELECT edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at
       FROM peer_edge_metacognition
-      WHERE own_username = '${escapedOwn}' AND peer_username = '${escapedPeer}'
+      WHERE own_user_id = '${escapedOwnUserId}'
       ORDER BY updated_at DESC
     `;
-    const linkResult = db.exec(linkQuery);
     const metaResult = db.exec(metaQuery);
+    const edgeIdFilter = (metaResult[0]?.values || [])
+      .map((row) => row[0])
+      .filter((edgeId) => edgeId)
+      .map((edgeId) => `'${escapeSql(edgeId)}'`);
+    const linkQuery = edgeIdFilter.length > 0
+      ? `SELECT edge_id, highlight_line, created_at, updated_at
+         FROM peer_edge_links
+         WHERE own_user_id = '${escapedOwnUserId}' AND edge_id IN (${edgeIdFilter.join(',')})
+         ORDER BY updated_at DESC`
+      : `SELECT edge_id, highlight_line, created_at, updated_at
+         FROM peer_edge_links
+         WHERE own_user_id = '${escapedOwnUserId}'
+         ORDER BY updated_at DESC`;
+    const linkResult = db.exec(linkQuery);
 
     const linkMap = new Map();
     (linkResult[0]?.values || []).forEach((row) => {
-      const edgeId = row[2];
+      const edgeId = row[0];
       if (!edgeId) return;
       const key = String(edgeId);
-      const slideId = toInteger(row[3], 0);
-      const line = toInteger(row[4], 0);
-      const visibility = row[5] || '';
+      const line = toInteger(row[1], 0);
       const existing = linkMap.get(key);
       if (!existing) {
         linkMap.set(key, {
-          ownUsername: row[0],
-          peerUsername: row[1],
-          slideIndex: slideId,
+          ownUsername,
+          peerUsername,
           startLine: line,
           endLine: line,
-          visibility,
-          createdAt: row[6],
-          updatedAt: row[7]
+          visibility: '',
+          createdAt: row[2],
+          updatedAt: row[3]
         });
-        return;
-      }
-      if (existing.slideIndex !== slideId) {
         return;
       }
       existing.startLine = Math.min(existing.startLine, line);
       existing.endLine = Math.max(existing.endLine, line);
-      if (visibility) {
-        existing.visibility = visibility;
-      }
-      existing.updatedAt = row[7] || existing.updatedAt;
+      existing.updatedAt = row[3] || existing.updatedAt;
     });
 
     const metaMap = new Map();
     (metaResult[0]?.values || []).forEach((row) => {
-      const edgeId = row[2];
+      const edgeId = row[0];
       if (!edgeId) return;
       metaMap.set(String(edgeId), {
-        ownUsername: row[0],
-        peerUsername: row[1],
-        metaCognition: row[3] || '',
-        metaCognition1: row[4] || '',
-        metaCognition2: row[5] || '',
-        metaCognition3: row[6] || '',
-        createdAt: row[7],
-        updatedAt: row[8]
+        ownUsername,
+        peerUsername,
+        metaCognition: row[1] || '',
+        metaCognition1: row[2] || '',
+        metaCognition2: row[3] || '',
+        metaCognition3: row[4] || '',
+        createdAt: row[5],
+        updatedAt: row[6]
       });
     });
 
@@ -577,7 +608,7 @@ app.get('/api/peer-triples/list', (req, res) => {
         ownUsername: link?.ownUsername || meta?.ownUsername || ownUsername,
         peerUsername: link?.peerUsername || meta?.peerUsername || peerUsername,
         tripleId: edgeId,
-        slideIndex: link?.slideIndex ?? 0,
+        slideIndex: 0,
         startLine: link?.startLine ?? 0,
         endLine: link?.endLine ?? 0,
         subject: '',
@@ -612,13 +643,10 @@ app.get('/api/peer-triples/authors', (req, res) => {
   try {
     const escapedPeer = escapeSql(peerUsername);
     const query = `
-      SELECT own_username, MAX(updated_at) AS latest_at
-      FROM (
-        SELECT own_username, updated_at FROM peer_edge_links WHERE peer_username = '${escapedPeer}'
-        UNION ALL
-        SELECT own_username, updated_at FROM peer_edge_metacognition WHERE peer_username = '${escapedPeer}'
-      )
-      GROUP BY own_username
+      SELECT users.username, MAX(peer_edge_metacognition.updated_at) AS latest_at
+      FROM peer_edge_metacognition
+      LEFT JOIN users ON peer_edge_metacognition.own_user_id = users.user_id
+      GROUP BY users.username
       ORDER BY latest_at DESC
     `;
     const result = db.exec(query);
@@ -656,11 +684,53 @@ const startServer = async () => {
     // テーブル作成
     db.run(`
       CREATE TABLE IF NOT EXISTS users (
-        username TEXT PRIMARY KEY,
+        user_id TEXT PRIMARY KEY,
+        username TEXT UNIQUE,
         password_hash TEXT NOT NULL,
         created_at TEXT DEFAULT (datetime('now'))
       )
     `);
+    try {
+      const userInfo = db.exec(`PRAGMA table_info(users);`);
+      const columns = userInfo[0]?.values || [];
+      const hasUserId = columns.some((row) => row[1] === 'user_id');
+      const userIdPk = columns.some((row) => row[1] === 'user_id' && row[5] === 1);
+      if (!hasUserId || !userIdPk) {
+        db.run(`
+          CREATE TABLE IF NOT EXISTS users_new (
+            user_id TEXT PRIMARY KEY,
+            username TEXT UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now'))
+          )
+        `);
+        const existingUsers = hasUserId
+          ? db.exec(`SELECT username, user_id, password_hash, created_at FROM users`)
+          : db.exec(`SELECT username, password_hash, created_at FROM users`);
+        if (existingUsers.length > 0) {
+          existingUsers[0].values.forEach((row) => {
+            const username = row[0];
+            const userId = hasUserId ? (row[1] || generateUserId()) : generateUserId();
+            const passwordHash = hasUserId ? (row[2] || '') : (row[1] || '');
+            const createdAt = hasUserId ? (row[3] || null) : (row[2] || null);
+            db.run(
+              `INSERT OR REPLACE INTO users_new (user_id, username, password_hash, created_at)
+               VALUES ('${escapeSql(userId)}', '${escapeSql(username)}', '${escapeSql(passwordHash)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE users`);
+        db.run(`ALTER TABLE users_new RENAME TO users`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate users table', error);
+    }
+    try {
+      db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_user_id ON users(user_id);`);
+      db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);`);
+    } catch (error) {
+      console.warn('[Server] Failed to create users indexes', error);
+    }
     
     db.run(`
       CREATE TABLE IF NOT EXISTS editor_state (
@@ -673,78 +743,281 @@ const startServer = async () => {
       )
     `);
 
-    db.run(`
+    const currentSlideSchema = `
       CREATE TABLE IF NOT EXISTS current_slide_state (
-        username TEXT PRIMARY KEY,
+        user_id TEXT PRIMARY KEY,
         current_slide INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now'))
       )
-    `);
-
-    db.run(`
+    `;
+    const nodesSchema = `
       CREATE TABLE IF NOT EXISTS nodes (
-        username TEXT NOT NULL,
-        node_id TEXT NOT NULL,
+        node_id TEXT PRIMARY KEY,
+        username TEXT,
         label TEXT NOT NULL,
         x REAL,
         y REAL,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (username, node_id)
+        updated_at TEXT DEFAULT (datetime('now'))
       )
-    `);
-
-    db.run(`
+    `;
+    const edgesSchema = `
       CREATE TABLE IF NOT EXISTS edges (
-        username TEXT NOT NULL,
-        edge_id TEXT NOT NULL,
+        edge_id TEXT PRIMARY KEY,
+        username TEXT,
         label TEXT,
         source_node_id TEXT,
         target_node_id TEXT,
         visibility TEXT,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (username, edge_id)
+        updated_at TEXT DEFAULT (datetime('now'))
       )
-    `);
-
-    db.run(`
+    `;
+    const edgePositionsSchema = `
       CREATE TABLE IF NOT EXISTS edge_positions (
-        username TEXT NOT NULL,
-        edge_id TEXT NOT NULL,
-        slide_id INTEGER,
+        edge_id TEXT PRIMARY KEY,
         highlight_line INTEGER,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (username, edge_id, slide_id, highlight_line)
+        updated_at TEXT DEFAULT (datetime('now'))
       )
-    `);
-
-    db.run(`
+    `;
+    const edgeMetaSchema = `
       CREATE TABLE IF NOT EXISTS edge_metacognition (
-        username TEXT NOT NULL,
-        edge_id TEXT NOT NULL,
+        edge_id TEXT PRIMARY KEY,
         meta_text TEXT,
         meta1 TEXT,
         meta2 TEXT,
         meta3 TEXT,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (username, edge_id)
+        updated_at TEXT DEFAULT (datetime('now'))
       )
-    `);
-
-    db.run(`
+    `;
+    const markdownSchema = `
       CREATE TABLE IF NOT EXISTS markdown_lines (
-        username TEXT NOT NULL,
+        user_id TEXT NOT NULL,
         line_number INTEGER NOT NULL,
         content TEXT NOT NULL,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (username, line_number)
+        PRIMARY KEY (user_id, line_number)
       )
-    `);
+    `;
+
+    db.run(currentSlideSchema);
+    db.run(nodesSchema);
+    db.run(edgesSchema);
+    db.run(edgePositionsSchema);
+    db.run(edgeMetaSchema);
+    db.run(markdownSchema);
+
+    migrateUserScopedTable(
+      db,
+      'current_slide_state',
+      currentSlideSchema,
+      `SELECT current_slide_state.username, current_slide_state.current_slide, current_slide_state.created_at, current_slide_state.updated_at, users.user_id
+       FROM current_slide_state
+       JOIN users ON current_slide_state.username = users.username`,
+      (row) => {
+        const username = row[0];
+        const slide = row[1] ?? 0;
+        const createdAt = row[2] || null;
+        const updatedAt = row[3] || null;
+        const userId = row[4] || generateUserId();
+        db.run(
+          `INSERT OR REPLACE INTO current_slide_state_new (user_id, current_slide, created_at, updated_at)
+           VALUES ('${escapeSql(userId)}', ${Number(slide) || 0}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+        );
+      }
+    );
+
+    try {
+      const nodesInfo = db.exec(`PRAGMA table_info(nodes);`);
+      const nodesColumns = nodesInfo[0]?.values || [];
+      const hasNodeIdPk = nodesColumns.some((row) => row[1] === 'node_id' && row[5] === 1);
+      const hasUserIdCol = nodesColumns.some((row) => row[1] === 'user_id');
+      const hasUsernameCol = nodesColumns.some((row) => row[1] === 'username');
+      if (!hasNodeIdPk || hasUserIdCol) {
+        db.run(nodesSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
+        const baseSelect = [
+          'nodes.node_id',
+          'nodes.label',
+          'nodes.x',
+          'nodes.y',
+          'nodes.created_at',
+          'nodes.updated_at',
+          hasUsernameCol ? 'nodes.username' : 'NULL AS username',
+          'users.username AS resolved_username'
+        ].join(', ');
+        const joinClause = hasUserIdCol ? 'LEFT JOIN users ON nodes.user_id = users.user_id' : 'LEFT JOIN users ON 1=0';
+        const nodesRows = db.exec(`SELECT ${baseSelect} FROM nodes ${joinClause}`);
+        if (nodesRows.length > 0) {
+          nodesRows[0].values.forEach((row) => {
+            const nodeId = row[0];
+            const label = row[1];
+            const xVal = row[2];
+            const yVal = row[3];
+            const createdAt = row[4] || null;
+            const updatedAt = row[5] || null;
+            const existingUsername = row[6] || row[7] || null;
+            if (!nodeId || !label) return;
+            db.run(
+              `INSERT OR REPLACE INTO nodes_new (node_id, username, label, x, y, created_at, updated_at)
+               VALUES ('${escapeSql(nodeId)}', ${existingUsername ? `'${escapeSql(existingUsername)}'` : 'NULL'}, '${escapeSql(label)}', ${xVal == null ? 'NULL' : xVal}, ${yVal == null ? 'NULL' : yVal}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE nodes`);
+        db.run(`ALTER TABLE nodes_new RENAME TO nodes`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate nodes', error);
+    }
+
+    try {
+      const edgesInfo = db.exec(`PRAGMA table_info(edges);`);
+      const edgesColumns = edgesInfo[0]?.values || [];
+      const hasEdgeIdPk = edgesColumns.some((row) => row[1] === 'edge_id' && row[5] === 1);
+      const hasUsernameCol = edgesColumns.some((row) => row[1] === 'username');
+      const hasUserIdCol = edgesColumns.some((row) => row[1] === 'user_id');
+      if (!hasEdgeIdPk || hasUserIdCol) {
+        db.run(edgesSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
+        const baseSelect = [
+          'edges.edge_id',
+          'edges.label',
+          'edges.source_node_id',
+          'edges.target_node_id',
+          'edges.visibility',
+          'edges.created_at',
+          'edges.updated_at',
+          hasUsernameCol ? 'edges.username' : 'NULL AS username',
+          'users.username AS resolved_username'
+        ].join(', ');
+        const joinClause = hasUserIdCol ? 'LEFT JOIN users ON edges.user_id = users.user_id' : 'LEFT JOIN users ON 1=0';
+        const edgesRows = db.exec(`SELECT ${baseSelect} FROM edges ${joinClause}`);
+        if (edgesRows.length > 0) {
+          edgesRows[0].values.forEach((row) => {
+            const edgeId = row[0];
+            if (!edgeId) return;
+            const label = row[1] || '';
+            const sourceId = row[2] || '';
+            const targetId = row[3] || '';
+            const visibility = row[4] || '';
+            const createdAt = row[5] || null;
+            const updatedAt = row[6] || null;
+            const existingUsername = row[7] || row[8] || null;
+            db.run(
+              `INSERT OR REPLACE INTO edges_new (edge_id, username, label, source_node_id, target_node_id, visibility, created_at, updated_at)
+               VALUES ('${escapeSql(edgeId)}', ${existingUsername ? `'${escapeSql(existingUsername)}'` : 'NULL'}, '${escapeSql(label)}', '${escapeSql(sourceId)}', '${escapeSql(targetId)}', '${escapeSql(visibility)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE edges`);
+        db.run(`ALTER TABLE edges_new RENAME TO edges`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate edges', error);
+    }
+
+    try {
+      const edgePosInfo = db.exec(`PRAGMA table_info(edge_positions);`);
+      const edgePosColumns = edgePosInfo[0]?.values || [];
+      const hasEdgeIdPk = edgePosColumns.some((row) => row[1] === 'edge_id' && row[5] === 1);
+      const hasSlideId = edgePosColumns.some((row) => row[1] === 'slide_id');
+      const hasUserIdCol = edgePosColumns.some((row) => row[1] === 'user_id');
+      const hasUsernameCol = edgePosColumns.some((row) => row[1] === 'username');
+      if (!hasEdgeIdPk || hasSlideId || hasUserIdCol || hasUsernameCol) {
+        db.run(edgePositionsSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
+        const baseSelect = [
+          'edge_positions.edge_id',
+          'edge_positions.highlight_line',
+          'edge_positions.created_at',
+          'edge_positions.updated_at',
+          hasUsernameCol ? 'edge_positions.username' : 'NULL AS username'
+        ].join(', ');
+        const edgePosRows = db.exec(`SELECT ${baseSelect} FROM edge_positions`);
+        if (edgePosRows.length > 0) {
+          edgePosRows[0].values.forEach((row) => {
+            const edgeId = row[0];
+            const highlightLine = row[1];
+            const createdAt = row[2] || null;
+            const updatedAt = row[3] || null;
+            if (!edgeId || highlightLine == null) return;
+            db.run(
+              `INSERT OR REPLACE INTO edge_positions_new (edge_id, highlight_line, created_at, updated_at)
+               VALUES ('${escapeSql(edgeId)}', ${Number(highlightLine)}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE edge_positions`);
+        db.run(`ALTER TABLE edge_positions_new RENAME TO edge_positions`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate edge_positions', error);
+    }
+
+    try {
+      const edgeMetaInfo = db.exec(`PRAGMA table_info(edge_metacognition);`);
+      const edgeMetaColumns = edgeMetaInfo[0]?.values || [];
+      const hasEdgeIdPk = edgeMetaColumns.some((row) => row[1] === 'edge_id' && row[5] === 1);
+      const hasUserIdCol = edgeMetaColumns.some((row) => row[1] === 'user_id');
+      const hasUsernameCol = edgeMetaColumns.some((row) => row[1] === 'username');
+      if (!hasEdgeIdPk || hasUserIdCol || hasUsernameCol) {
+        db.run(edgeMetaSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
+        const baseSelect = [
+          'edge_metacognition.edge_id',
+          'edge_metacognition.meta_text',
+          'edge_metacognition.meta1',
+          'edge_metacognition.meta2',
+          'edge_metacognition.meta3',
+          'edge_metacognition.created_at',
+          'edge_metacognition.updated_at',
+          hasUsernameCol ? 'edge_metacognition.username' : 'NULL AS username'
+        ].join(', ');
+        const edgeMetaRows = db.exec(`SELECT ${baseSelect} FROM edge_metacognition`);
+        if (edgeMetaRows.length > 0) {
+          edgeMetaRows[0].values.forEach((row) => {
+            const edgeId = row[0];
+            if (!edgeId) return;
+            const metaText = row[1] || '';
+            const meta1 = row[2] || '';
+            const meta2 = row[3] || '';
+            const meta3 = row[4] || '';
+            const createdAt = row[5] || null;
+            const updatedAt = row[6] || null;
+            db.run(
+              `INSERT OR REPLACE INTO edge_metacognition_new (edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
+               VALUES ('${escapeSql(edgeId)}', '${escapeSql(metaText)}', '${escapeSql(meta1)}', '${escapeSql(meta2)}', '${escapeSql(meta3)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE edge_metacognition`);
+        db.run(`ALTER TABLE edge_metacognition_new RENAME TO edge_metacognition`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate edge_metacognition', error);
+    }
+
+    migrateUserScopedTable(
+      db,
+      'markdown_lines',
+      markdownSchema,
+      `SELECT markdown_lines.username, markdown_lines.line_number, markdown_lines.content, markdown_lines.created_at, markdown_lines.updated_at, users.user_id
+       FROM markdown_lines
+       JOIN users ON markdown_lines.username = users.username`,
+      (row) => {
+        const lineNumber = row[1];
+        const content = row[2] || '';
+        const createdAt = row[3] || null;
+        const updatedAt = row[4] || null;
+        const userId = row[5] || generateUserId();
+        if (lineNumber == null) return;
+        db.run(
+          `INSERT OR REPLACE INTO markdown_lines_new (user_id, line_number, content, created_at, updated_at)
+           VALUES ('${escapeSql(userId)}', ${Number(lineNumber)}, '${escapeSql(content)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+        );
+      }
+    );
 
     db.run(`
       CREATE TABLE IF NOT EXISTS peer_triple_records (
@@ -772,22 +1045,18 @@ const startServer = async () => {
 
     db.run(`
       CREATE TABLE IF NOT EXISTS peer_edge_links (
-        own_username TEXT NOT NULL,
-        peer_username TEXT NOT NULL,
+        own_user_id TEXT NOT NULL,
         edge_id TEXT NOT NULL,
-        slide_id INTEGER,
         highlight_line INTEGER,
-        visibility TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (own_username, peer_username, edge_id, slide_id, highlight_line)
+        PRIMARY KEY (own_user_id, edge_id)
       )
     `);
 
     db.run(`
       CREATE TABLE IF NOT EXISTS peer_edge_metacognition (
-        own_username TEXT NOT NULL,
-        peer_username TEXT NOT NULL,
+        own_user_id TEXT NOT NULL,
         edge_id TEXT NOT NULL,
         meta_text TEXT,
         meta1 TEXT,
@@ -795,9 +1064,107 @@ const startServer = async () => {
         meta3 TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (own_username, peer_username, edge_id)
+        PRIMARY KEY (own_user_id, edge_id)
       )
     `);
+
+    try {
+      const peerMetaInfo = db.exec(`PRAGMA table_info(peer_edge_metacognition);`);
+      const peerMetaCols = peerMetaInfo[0]?.values || [];
+      const hasOwnUserId = peerMetaCols.some((row) => row[1] === 'own_user_id');
+      const hasPeerUsername = peerMetaCols.some((row) => row[1] === 'peer_username');
+      const hasOwnUsername = peerMetaCols.some((row) => row[1] === 'own_username');
+      const needsMigration = !hasOwnUserId || hasPeerUsername || hasOwnUsername;
+      if (needsMigration) {
+        db.run(`
+          CREATE TABLE IF NOT EXISTS peer_edge_metacognition_new (
+            own_user_id TEXT NOT NULL,
+            edge_id TEXT NOT NULL,
+            meta_text TEXT,
+            meta1 TEXT,
+            meta2 TEXT,
+            meta3 TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (own_user_id, edge_id)
+          )
+        `);
+        const oldRows = db.exec(
+          `SELECT own_username, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at
+           FROM peer_edge_metacognition`
+        );
+        if (oldRows.length > 0) {
+          oldRows[0].values.forEach((row) => {
+            const own = row[0];
+            const edgeId = row[1];
+            if (!own || !edgeId) return;
+            const ownUserId = getUserIdByUsername(db, own) || '';
+            if (!ownUserId) return;
+            const metaText = row[2] || '';
+            const meta1 = row[3] || '';
+            const meta2 = row[4] || '';
+            const meta3 = row[5] || '';
+            const createdAt = row[6] || null;
+            const updatedAt = row[7] || null;
+            db.run(
+              `INSERT OR REPLACE INTO peer_edge_metacognition_new (own_user_id, edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
+               VALUES ('${escapeSql(ownUserId)}', '${escapeSql(edgeId)}', '${escapeSql(metaText)}', '${escapeSql(meta1)}', '${escapeSql(meta2)}', '${escapeSql(meta3)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE peer_edge_metacognition`);
+        db.run(`ALTER TABLE peer_edge_metacognition_new RENAME TO peer_edge_metacognition`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate peer_edge_metacognition', error);
+    }
+
+    try {
+      const peerLinksInfo = db.exec(`PRAGMA table_info(peer_edge_links);`);
+      const peerLinksCols = peerLinksInfo[0]?.values || [];
+      const hasPeerUsername = peerLinksCols.some((row) => row[1] === 'peer_username');
+      const hasOwnUserId = peerLinksCols.some((row) => row[1] === 'own_user_id');
+      const hasVisibility = peerLinksCols.some((row) => row[1] === 'visibility');
+      const needsMigration = hasPeerUsername || !hasOwnUserId || hasVisibility;
+      if (needsMigration) {
+        db.run(`
+          CREATE TABLE IF NOT EXISTS peer_edge_links_new (
+            own_user_id TEXT NOT NULL,
+            edge_id TEXT NOT NULL,
+            highlight_line INTEGER,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (own_user_id, edge_id)
+          )
+        `);
+        const oldRows = db.exec(
+          `SELECT own_username, edge_id, MIN(highlight_line) AS highlight_line, MAX(created_at) AS created_at, MAX(updated_at) AS updated_at
+           FROM peer_edge_links
+           WHERE edge_id IS NOT NULL
+           GROUP BY own_username, edge_id`
+        );
+        if (oldRows.length > 0) {
+          oldRows[0].values.forEach((row) => {
+            const own = row[0];
+            const edgeId = row[1];
+            const line = row[2];
+            const createdAt = row[3] || null;
+            const updatedAt = row[4] || null;
+            if (!own || !edgeId || line == null) return;
+            const ownUserId = getUserIdByUsername(db, own) || '';
+            if (!ownUserId) return;
+            db.run(
+              `INSERT OR REPLACE INTO peer_edge_links_new (own_user_id, edge_id, highlight_line, created_at, updated_at)
+               VALUES ('${escapeSql(ownUserId)}', '${escapeSql(edgeId)}', ${Number(line)}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+            );
+          });
+        }
+        db.run(`DROP TABLE peer_edge_links`);
+        db.run(`ALTER TABLE peer_edge_links_new RENAME TO peer_edge_links`);
+      }
+    } catch (error) {
+      console.warn('[Server] Failed to migrate peer_edge_links', error);
+    }
 
     ensureColumnExists(db, 'peer_triple_records', 'meta_cognition', 'TEXT');
     ensureColumnExists(db, 'peer_triple_records', 'is_inference', 'INTEGER DEFAULT 1');

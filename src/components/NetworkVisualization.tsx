@@ -241,7 +241,8 @@ export default function NetworkVisualization({
   onPersistMetaInferenceVisibility,
   onPersistMetaInferenceMetacognition,
   hoveredSlideContentSelection,
-  clearHoveredSlideContentSelection
+  clearHoveredSlideContentSelection,
+  userId
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -2368,6 +2369,7 @@ export default function NetworkVisualization({
       // 新しいセマンティック行を作成
       const newRow = {
         id: Date.now() + Math.random(),
+        tripleId: userId ? `${userId}-tri-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined,
         subject: fromNode.label,
         predicate: predicate.trim(),
         object: toNode.label,

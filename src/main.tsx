@@ -5,13 +5,13 @@ import MelageEditor from './melage-editor'
 import LoginPage from './components/LoginPage'
 
 const AppContent: React.FC = () => {
-  const { isAuthenticated, username } = useAuth();
+  const { isAuthenticated, username, userId } = useAuth();
   
   if (!isAuthenticated) {
     return <LoginPage />;
   }
   
-  return <MelageEditor username={username || 'default_user'} />;
+  return <MelageEditor username={username || 'default_user'} userId={userId} />;
 };
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

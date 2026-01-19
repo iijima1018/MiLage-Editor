@@ -28,7 +28,7 @@ const LoginPage: React.FC = () => {
         const result = await registerUserApi(username, password);
         if (result.success) {
           // 登録成功後、自動ログイン
-          login(username);
+          login(username, result.userId || null);
         } else {
           setError(result.error || '登録に失敗しました');
         }
@@ -36,7 +36,7 @@ const LoginPage: React.FC = () => {
         // ログインモード
         const result = await authenticateUserApi(username, password);
         if (result.success) {
-          login(username);
+          login(username, result.userId || null);
         } else {
           setError(result.error || 'ログインに失敗しました');
         }
