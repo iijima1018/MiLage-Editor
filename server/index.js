@@ -36,14 +36,17 @@ const ensureColumnExists = (dbInstance, tableName, columnName, definition) => {
   }
 };
 
-const migrateUserScopedTable = (dbInstance, tableName, createSql, selectSql, mapRow) => {
+const migrateUserScopedTable = (dbInstance, tableName, createSql, selectSql, mapRow, options = {}) => {
   if (!dbInstance) return;
   try {
     const info = dbInstance.exec(`PRAGMA table_info(${tableName});`);
     const columns = info[0]?.values || [];
     const hasUserId = columns.some((row) => row[1] === 'user_id');
     const userIdPk = columns.some((row) => row[1] === 'user_id' && row[5] === 1);
-    if (hasUserId && userIdPk) {
+    const requiredPk = Array.isArray(options.requiredPkColumns) ? options.requiredPkColumns : [];
+    const pkColumns = columns.filter((row) => row[5] > 0).map((row) => row[1]);
+    const hasRequiredPk = requiredPk.length === 0 || requiredPk.every((col) => pkColumns.includes(col));
+    if (!options.force && hasUserId && userIdPk && hasRequiredPk) {
       return;
     }
     dbInstance.run(createSql.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
@@ -190,27 +193,43 @@ app.post('/api/editor/save', (req, res) => {
       return res.status(400).json({ success: false, error: 'ユーザーが見つかりません' });
     }
     const escapedUserId = escapeSql(userId);
-    const escapedUsername = escapeSql(username);
     const slideIndex = Number.isFinite(currentSlideIndex) ? currentSlideIndex : 0;
     db.run(`
       INSERT OR REPLACE INTO current_slide_state (user_id, current_slide, created_at, updated_at)
       VALUES ('${escapedUserId}', ${slideIndex}, datetime('now'), datetime('now'))
     `);
 
-    db.run(`DELETE FROM nodes WHERE username = '${escapedUsername}'`);
+    const payloadPhase = (() => {
+      const candidates = []
+        .concat(Array.isArray(nodes) ? nodes : [])
+        .concat(Array.isArray(edges) ? edges : [])
+        .concat(Array.isArray(edgePositions) ? edgePositions : [])
+        .concat(Array.isArray(edgeMetacognition) ? edgeMetacognition : [])
+        .concat(Array.isArray(persistedMarkdownLines) ? persistedMarkdownLines : []);
+      for (const row of candidates) {
+        const phaseValue = Number(row?.phase);
+        if (Number.isFinite(phaseValue)) {
+          return phaseValue;
+        }
+      }
+      return 0;
+    })();
+
+    db.run(`DELETE FROM nodes WHERE user_id = '${escapedUserId}' AND phase = ${payloadPhase}`);
     (Array.isArray(nodes) ? nodes : []).forEach((node) => {
       const nodeId = escapeSql(node?.node_id);
       const label = escapeSql(node?.label);
       if (!nodeId || !label) return;
       const xVal = Number.isFinite(Number(node?.x)) ? Number(node?.x) : null;
       const yVal = Number.isFinite(Number(node?.y)) ? Number(node?.y) : null;
+      const phase = Number.isFinite(Number(node?.phase)) ? Number(node?.phase) : payloadPhase;
       db.run(`
-        INSERT OR REPLACE INTO nodes (node_id, username, label, x, y, created_at, updated_at)
-        VALUES ('${nodeId}', '${escapedUsername}', '${label}', ${xVal === null ? 'NULL' : xVal}, ${yVal === null ? 'NULL' : yVal}, datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO nodes (node_id, user_id, label, x, y, phase, created_at, updated_at)
+        VALUES ('${nodeId}', '${escapedUserId}', '${label}', ${xVal === null ? 'NULL' : xVal}, ${yVal === null ? 'NULL' : yVal}, ${phase}, datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM edges WHERE username = '${escapedUsername}'`);
+    db.run(`DELETE FROM edges WHERE user_id = '${escapedUserId}' AND phase = ${payloadPhase}`);
     (Array.isArray(edges) ? edges : []).forEach((edge) => {
       const edgeId = escapeSql(edge?.edge_id);
       if (!edgeId) return;
@@ -218,24 +237,26 @@ app.post('/api/editor/save', (req, res) => {
       const sourceId = escapeSql(edge?.source_node_id);
       const targetId = escapeSql(edge?.target_node_id);
       const visibility = escapeSql(edge?.visibility);
+      const phase = Number.isFinite(Number(edge?.phase)) ? Number(edge?.phase) : payloadPhase;
       db.run(`
-        INSERT OR REPLACE INTO edges (edge_id, username, label, source_node_id, target_node_id, visibility, created_at, updated_at)
-        VALUES ('${edgeId}', '${escapedUsername}', '${label}', '${sourceId}', '${targetId}', '${visibility}', datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO edges (edge_id, user_id, label, source_node_id, target_node_id, visibility, phase, created_at, updated_at)
+        VALUES ('${edgeId}', '${escapedUserId}', '${label}', '${sourceId}', '${targetId}', '${visibility}', ${phase}, datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%'`);
+    db.run(`DELETE FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${payloadPhase}`);
     (Array.isArray(edgePositions) ? edgePositions : []).forEach((pos) => {
       const edgeId = escapeSql(pos?.edge_id);
       const highlightLine = Number.isFinite(Number(pos?.highlight_line)) ? Number(pos?.highlight_line) : null;
       if (!edgeId || highlightLine === null) return;
+      const phase = Number.isFinite(Number(pos?.phase)) ? Number(pos?.phase) : payloadPhase;
       db.run(`
-        INSERT OR REPLACE INTO edge_positions (edge_id, highlight_line, created_at, updated_at)
-        VALUES ('${edgeId}', ${highlightLine}, datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO edge_positions (edge_id, highlight_line, phase, created_at, updated_at)
+        VALUES ('${edgeId}', ${highlightLine}, ${phase}, datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%'`);
+    db.run(`DELETE FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${payloadPhase}`);
     (Array.isArray(edgeMetacognition) ? edgeMetacognition : []).forEach((meta) => {
       const edgeId = escapeSql(meta?.edge_id);
       if (!edgeId) return;
@@ -243,20 +264,22 @@ app.post('/api/editor/save', (req, res) => {
       const meta1 = escapeSql(meta?.meta1);
       const meta2 = escapeSql(meta?.meta2);
       const meta3 = escapeSql(meta?.meta3);
+      const phase = Number.isFinite(Number(meta?.phase)) ? Number(meta?.phase) : payloadPhase;
       db.run(`
-        INSERT OR REPLACE INTO edge_metacognition (edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
-        VALUES ('${edgeId}', '${metaText}', '${meta1}', '${meta2}', '${meta3}', datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO edge_metacognition (edge_id, meta_text, meta1, meta2, meta3, phase, created_at, updated_at)
+        VALUES ('${edgeId}', '${metaText}', '${meta1}', '${meta2}', '${meta3}', ${phase}, datetime('now'), datetime('now'))
       `);
     });
 
-    db.run(`DELETE FROM markdown_lines WHERE user_id = '${escapedUserId}'`);
+    db.run(`DELETE FROM markdown_lines WHERE user_id = '${escapedUserId}' AND phase = ${payloadPhase}`);
     persistedMarkdownLines.forEach((row) => {
       const lineNumber = Number.isFinite(Number(row?.line_number)) ? Number(row?.line_number) : null;
       if (lineNumber == null) return;
       const content = String(row?.content ?? '').replace(/'/g, "''");
+      const phase = Number.isFinite(Number(row?.phase)) ? Number(row?.phase) : payloadPhase;
       db.run(`
-        INSERT OR REPLACE INTO markdown_lines (user_id, line_number, content, created_at, updated_at)
-        VALUES ('${escapedUserId}', ${lineNumber}, '${content}', datetime('now'), datetime('now'))
+        INSERT OR REPLACE INTO markdown_lines (user_id, line_number, content, phase, created_at, updated_at)
+        VALUES ('${escapedUserId}', ${lineNumber}, '${content}', ${phase}, datetime('now'), datetime('now'))
       `);
     });
     saveDatabase();
@@ -272,6 +295,9 @@ app.post('/api/editor/save', (req, res) => {
 // 読み込み
 app.get('/api/editor/load/:username', (req, res) => {
   const { username } = req.params;
+  const requestedPhase = Number.isFinite(Number(req.query.phase))
+    ? Number(req.query.phase)
+    : null;
   
   try {
     const userId = getUserIdByUsername(db, username);
@@ -302,14 +328,61 @@ app.get('/api/editor/load/:username', (req, res) => {
       console.warn('[Server] Failed to load current_slide_state');
     }
 
+    const phaseCandidates = [];
     try {
-      const nodesResult = db.exec(`SELECT node_id, label, x, y FROM nodes WHERE username = '${escapedUsername}' ORDER BY rowid ASC`);
+      const nodePhaseResult = db.exec(`SELECT MAX(phase) FROM nodes WHERE user_id = '${escapedUserId}'`);
+      const nodePhase = nodePhaseResult[0]?.values?.[0]?.[0];
+      if (Number.isFinite(Number(nodePhase))) phaseCandidates.push(Number(nodePhase));
+    } catch (e) {
+      console.warn('[Server] Failed to load nodes phase');
+    }
+    try {
+      const edgePhaseResult = db.exec(`SELECT MAX(phase) FROM edges WHERE user_id = '${escapedUserId}'`);
+      const edgePhase = edgePhaseResult[0]?.values?.[0]?.[0];
+      if (Number.isFinite(Number(edgePhase))) phaseCandidates.push(Number(edgePhase));
+    } catch (e) {
+      console.warn('[Server] Failed to load edges phase');
+    }
+    try {
+      const edgePosPhaseResult = db.exec(
+        `SELECT MAX(phase) FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%'`
+      );
+      const edgePosPhase = edgePosPhaseResult[0]?.values?.[0]?.[0];
+      if (Number.isFinite(Number(edgePosPhase))) phaseCandidates.push(Number(edgePosPhase));
+    } catch (e) {
+      console.warn('[Server] Failed to load edge_positions phase');
+    }
+    try {
+      const edgeMetaPhaseResult = db.exec(
+        `SELECT MAX(phase) FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%'`
+      );
+      const edgeMetaPhase = edgeMetaPhaseResult[0]?.values?.[0]?.[0];
+      if (Number.isFinite(Number(edgeMetaPhase))) phaseCandidates.push(Number(edgeMetaPhase));
+    } catch (e) {
+      console.warn('[Server] Failed to load edge_metacognition phase');
+    }
+    try {
+      const markdownPhaseResult = db.exec(
+        `SELECT MAX(phase) FROM markdown_lines WHERE user_id = '${escapedUserId}'`
+      );
+      const markdownPhase = markdownPhaseResult[0]?.values?.[0]?.[0];
+      if (Number.isFinite(Number(markdownPhase))) phaseCandidates.push(Number(markdownPhase));
+    } catch (e) {
+      console.warn('[Server] Failed to load markdown_lines phase');
+    }
+    const activePhase = requestedPhase !== null
+      ? requestedPhase
+      : (phaseCandidates.length > 0 ? Math.max(...phaseCandidates) : 0);
+
+    try {
+      const nodesResult = db.exec(`SELECT node_id, label, x, y, phase FROM nodes WHERE user_id = '${escapedUserId}' AND phase = ${activePhase} ORDER BY rowid ASC`);
       if (nodesResult.length > 0 && nodesResult[0].values.length > 0) {
         nodes = nodesResult[0].values.map((row) => ({
           node_id: row[0],
           label: row[1],
           x: typeof row[2] === 'number' ? row[2] : undefined,
-          y: typeof row[3] === 'number' ? row[3] : undefined
+          y: typeof row[3] === 'number' ? row[3] : undefined,
+          phase: Number.isFinite(Number(row[4])) ? Number(row[4]) : 0
         }));
       }
     } catch (e) {
@@ -318,7 +391,7 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const edgesResult = db.exec(
-        `SELECT edge_id, label, source_node_id, target_node_id, visibility FROM edges WHERE username = '${escapedUsername}' ORDER BY rowid ASC`
+        `SELECT edge_id, label, source_node_id, target_node_id, visibility, phase FROM edges WHERE user_id = '${escapedUserId}' AND phase = ${activePhase} ORDER BY rowid ASC`
       );
       if (edgesResult.length > 0 && edgesResult[0].values.length > 0) {
         edges = edgesResult[0].values.map((row) => ({
@@ -326,7 +399,8 @@ app.get('/api/editor/load/:username', (req, res) => {
           label: row[1],
           source_node_id: row[2],
           target_node_id: row[3],
-          visibility: row[4] || ''
+          visibility: row[4] || '',
+          phase: Number.isFinite(Number(row[5])) ? Number(row[5]) : 0
         }));
       }
     } catch (e) {
@@ -335,13 +409,14 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const positionsResult = db.exec(
-        `SELECT edge_id, highlight_line FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%' ORDER BY rowid ASC`
+        `SELECT edge_id, highlight_line, phase FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${activePhase} ORDER BY rowid ASC`
       );
       if (positionsResult.length > 0 && positionsResult[0].values.length > 0) {
         edgePositions = positionsResult[0].values.map((row) => ({
           edge_id: row[0],
           slide_id: 0,
-          highlight_line: row[1]
+          highlight_line: row[1],
+          phase: Number.isFinite(Number(row[2])) ? Number(row[2]) : 0
         }));
       }
     } catch (e) {
@@ -350,7 +425,7 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const metaResult = db.exec(
-        `SELECT edge_id, meta_text, meta1, meta2, meta3 FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%' ORDER BY rowid ASC`
+        `SELECT edge_id, meta_text, meta1, meta2, meta3, phase FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${activePhase} ORDER BY rowid ASC`
       );
       if (metaResult.length > 0 && metaResult[0].values.length > 0) {
         edgeMetacognition = metaResult[0].values.map((row) => ({
@@ -358,7 +433,8 @@ app.get('/api/editor/load/:username', (req, res) => {
           meta_text: row[1] || '',
           meta1: row[2] || '',
           meta2: row[3] || '',
-          meta3: row[4] || ''
+          meta3: row[4] || '',
+          phase: Number.isFinite(Number(row[5])) ? Number(row[5]) : 0
         }));
       }
     } catch (e) {
@@ -367,12 +443,13 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const markdownResult = db.exec(
-        `SELECT line_number, content FROM markdown_lines WHERE user_id = '${escapedUserId}' ORDER BY line_number ASC`
+        `SELECT line_number, content, phase FROM markdown_lines WHERE user_id = '${escapedUserId}' AND phase = ${activePhase} ORDER BY line_number ASC`
       );
       if (markdownResult.length > 0 && markdownResult[0].values.length > 0) {
         markdownLines = markdownResult[0].values.map((value) => ({
           line_number: value[0],
-          content: value[1]
+          content: value[1],
+          phase: Number.isFinite(Number(value[2])) ? Number(value[2]) : 0
         }));
       }
     } catch (e) {
@@ -473,12 +550,14 @@ app.post('/api/peer-triples/save', (req, res) => {
             own_user_id,
             edge_id,
             highlight_line,
+            visibility,
             created_at,
             updated_at
           ) VALUES (
             '${escapedOwnUserId}',
             '${edgeId}',
             ${startLine},
+            '${escapeSql(record.visibility || '')}',
             datetime('now'),
             datetime('now')
           )`
@@ -548,11 +627,11 @@ app.get('/api/peer-triples/list', (req, res) => {
       .filter((edgeId) => edgeId)
       .map((edgeId) => `'${escapeSql(edgeId)}'`);
     const linkQuery = edgeIdFilter.length > 0
-      ? `SELECT edge_id, highlight_line, created_at, updated_at
+      ? `SELECT edge_id, highlight_line, visibility, created_at, updated_at
          FROM peer_edge_links
          WHERE own_user_id = '${escapedOwnUserId}' AND edge_id IN (${edgeIdFilter.join(',')})
          ORDER BY updated_at DESC`
-      : `SELECT edge_id, highlight_line, created_at, updated_at
+      : `SELECT edge_id, highlight_line, visibility, created_at, updated_at
          FROM peer_edge_links
          WHERE own_user_id = '${escapedOwnUserId}'
          ORDER BY updated_at DESC`;
@@ -564,6 +643,7 @@ app.get('/api/peer-triples/list', (req, res) => {
       if (!edgeId) return;
       const key = String(edgeId);
       const line = toInteger(row[1], 0);
+      const visibility = row[2] || '';
       const existing = linkMap.get(key);
       if (!existing) {
         linkMap.set(key, {
@@ -571,15 +651,18 @@ app.get('/api/peer-triples/list', (req, res) => {
           peerUsername,
           startLine: line,
           endLine: line,
-          visibility: '',
-          createdAt: row[2],
-          updatedAt: row[3]
+          visibility,
+          createdAt: row[3],
+          updatedAt: row[4]
         });
         return;
       }
       existing.startLine = Math.min(existing.startLine, line);
       existing.endLine = Math.max(existing.endLine, line);
-      existing.updatedAt = row[3] || existing.updatedAt;
+      if (visibility) {
+        existing.visibility = visibility;
+      }
+      existing.updatedAt = row[4] || existing.updatedAt;
     });
 
     const metaMap = new Map();
@@ -753,44 +836,52 @@ const startServer = async () => {
     `;
     const nodesSchema = `
       CREATE TABLE IF NOT EXISTS nodes (
-        node_id TEXT PRIMARY KEY,
-        username TEXT,
+        node_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
         label TEXT NOT NULL,
         x REAL,
         y REAL,
+        phase INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now'))
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (node_id, phase)
       )
     `;
     const edgesSchema = `
       CREATE TABLE IF NOT EXISTS edges (
-        edge_id TEXT PRIMARY KEY,
-        username TEXT,
+        edge_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
         label TEXT,
         source_node_id TEXT,
         target_node_id TEXT,
         visibility TEXT,
+        phase INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now'))
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (edge_id, phase)
       )
     `;
     const edgePositionsSchema = `
       CREATE TABLE IF NOT EXISTS edge_positions (
-        edge_id TEXT PRIMARY KEY,
-        highlight_line INTEGER,
+        edge_id TEXT NOT NULL,
+        highlight_line INTEGER NOT NULL,
+        phase INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now'))
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (edge_id, highlight_line, phase)
       )
     `;
     const edgeMetaSchema = `
       CREATE TABLE IF NOT EXISTS edge_metacognition (
-        edge_id TEXT PRIMARY KEY,
+        edge_id TEXT NOT NULL,
         meta_text TEXT,
         meta1 TEXT,
         meta2 TEXT,
         meta3 TEXT,
+        phase INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now'))
+        updated_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (edge_id, phase)
       )
     `;
     const markdownSchema = `
@@ -798,9 +889,10 @@ const startServer = async () => {
         user_id TEXT NOT NULL,
         line_number INTEGER NOT NULL,
         content TEXT NOT NULL,
+        phase INTEGER DEFAULT 0,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now')),
-        PRIMARY KEY (user_id, line_number)
+        PRIMARY KEY (user_id, line_number, phase)
       )
     `;
 
@@ -834,22 +926,27 @@ const startServer = async () => {
     try {
       const nodesInfo = db.exec(`PRAGMA table_info(nodes);`);
       const nodesColumns = nodesInfo[0]?.values || [];
-      const hasNodeIdPk = nodesColumns.some((row) => row[1] === 'node_id' && row[5] === 1);
+      const pkColumns = nodesColumns.filter((row) => row[5] > 0).map((row) => row[1]);
+      const hasNodeIdPk = pkColumns.includes('node_id');
+      const hasPhasePk = pkColumns.includes('phase');
       const hasUserIdCol = nodesColumns.some((row) => row[1] === 'user_id');
       const hasUsernameCol = nodesColumns.some((row) => row[1] === 'username');
-      if (!hasNodeIdPk || hasUserIdCol) {
+      const hasPhaseCol = nodesColumns.some((row) => row[1] === 'phase');
+      if (!hasNodeIdPk || !hasPhasePk || !hasUserIdCol || hasUsernameCol) {
         db.run(nodesSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
         const baseSelect = [
           'nodes.node_id',
           'nodes.label',
           'nodes.x',
           'nodes.y',
+          hasPhaseCol ? 'nodes.phase' : '0 AS phase',
           'nodes.created_at',
           'nodes.updated_at',
+          hasUserIdCol ? 'nodes.user_id' : 'NULL AS user_id',
           hasUsernameCol ? 'nodes.username' : 'NULL AS username',
-          'users.username AS resolved_username'
+          'users.user_id AS resolved_user_id'
         ].join(', ');
-        const joinClause = hasUserIdCol ? 'LEFT JOIN users ON nodes.user_id = users.user_id' : 'LEFT JOIN users ON 1=0';
+        const joinClause = hasUsernameCol ? 'LEFT JOIN users ON nodes.username = users.username' : 'LEFT JOIN users ON 1=0';
         const nodesRows = db.exec(`SELECT ${baseSelect} FROM nodes ${joinClause}`);
         if (nodesRows.length > 0) {
           nodesRows[0].values.forEach((row) => {
@@ -857,13 +954,14 @@ const startServer = async () => {
             const label = row[1];
             const xVal = row[2];
             const yVal = row[3];
-            const createdAt = row[4] || null;
-            const updatedAt = row[5] || null;
-            const existingUsername = row[6] || row[7] || null;
-            if (!nodeId || !label) return;
+            const phase = row[4] ?? 0;
+            const createdAt = row[5] || null;
+            const updatedAt = row[6] || null;
+            const existingUserId = row[7] || row[9] || null;
+            if (!nodeId || !label || !existingUserId) return;
             db.run(
-              `INSERT OR REPLACE INTO nodes_new (node_id, username, label, x, y, created_at, updated_at)
-               VALUES ('${escapeSql(nodeId)}', ${existingUsername ? `'${escapeSql(existingUsername)}'` : 'NULL'}, '${escapeSql(label)}', ${xVal == null ? 'NULL' : xVal}, ${yVal == null ? 'NULL' : yVal}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+              `INSERT OR REPLACE INTO nodes_new (node_id, user_id, label, x, y, phase, created_at, updated_at)
+               VALUES ('${escapeSql(nodeId)}', '${escapeSql(existingUserId)}', '${escapeSql(label)}', ${xVal == null ? 'NULL' : xVal}, ${yVal == null ? 'NULL' : yVal}, ${Number(phase) || 0}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
             );
           });
         }
@@ -877,10 +975,13 @@ const startServer = async () => {
     try {
       const edgesInfo = db.exec(`PRAGMA table_info(edges);`);
       const edgesColumns = edgesInfo[0]?.values || [];
-      const hasEdgeIdPk = edgesColumns.some((row) => row[1] === 'edge_id' && row[5] === 1);
+      const pkColumns = edgesColumns.filter((row) => row[5] > 0).map((row) => row[1]);
+      const hasEdgeIdPk = pkColumns.includes('edge_id');
+      const hasPhasePk = pkColumns.includes('phase');
       const hasUsernameCol = edgesColumns.some((row) => row[1] === 'username');
       const hasUserIdCol = edgesColumns.some((row) => row[1] === 'user_id');
-      if (!hasEdgeIdPk || hasUserIdCol) {
+      const hasPhaseCol = edgesColumns.some((row) => row[1] === 'phase');
+      if (!hasEdgeIdPk || !hasPhasePk || !hasUserIdCol || hasUsernameCol) {
         db.run(edgesSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
         const baseSelect = [
           'edges.edge_id',
@@ -888,12 +989,14 @@ const startServer = async () => {
           'edges.source_node_id',
           'edges.target_node_id',
           'edges.visibility',
+          hasPhaseCol ? 'edges.phase' : '0 AS phase',
           'edges.created_at',
           'edges.updated_at',
+          hasUserIdCol ? 'edges.user_id' : 'NULL AS user_id',
           hasUsernameCol ? 'edges.username' : 'NULL AS username',
-          'users.username AS resolved_username'
+          'users.user_id AS resolved_user_id'
         ].join(', ');
-        const joinClause = hasUserIdCol ? 'LEFT JOIN users ON edges.user_id = users.user_id' : 'LEFT JOIN users ON 1=0';
+        const joinClause = hasUsernameCol ? 'LEFT JOIN users ON edges.username = users.username' : 'LEFT JOIN users ON 1=0';
         const edgesRows = db.exec(`SELECT ${baseSelect} FROM edges ${joinClause}`);
         if (edgesRows.length > 0) {
           edgesRows[0].values.forEach((row) => {
@@ -903,12 +1006,14 @@ const startServer = async () => {
             const sourceId = row[2] || '';
             const targetId = row[3] || '';
             const visibility = row[4] || '';
-            const createdAt = row[5] || null;
-            const updatedAt = row[6] || null;
-            const existingUsername = row[7] || row[8] || null;
+            const phase = row[5] ?? 0;
+            const createdAt = row[6] || null;
+            const updatedAt = row[7] || null;
+            const existingUserId = row[8] || row[10] || null;
+            if (!existingUserId) return;
             db.run(
-              `INSERT OR REPLACE INTO edges_new (edge_id, username, label, source_node_id, target_node_id, visibility, created_at, updated_at)
-               VALUES ('${escapeSql(edgeId)}', ${existingUsername ? `'${escapeSql(existingUsername)}'` : 'NULL'}, '${escapeSql(label)}', '${escapeSql(sourceId)}', '${escapeSql(targetId)}', '${escapeSql(visibility)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+              `INSERT OR REPLACE INTO edges_new (edge_id, user_id, label, source_node_id, target_node_id, visibility, phase, created_at, updated_at)
+               VALUES ('${escapeSql(edgeId)}', '${escapeSql(existingUserId)}', '${escapeSql(label)}', '${escapeSql(sourceId)}', '${escapeSql(targetId)}', '${escapeSql(visibility)}', ${Number(phase) || 0}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
             );
           });
         }
@@ -922,15 +1027,20 @@ const startServer = async () => {
     try {
       const edgePosInfo = db.exec(`PRAGMA table_info(edge_positions);`);
       const edgePosColumns = edgePosInfo[0]?.values || [];
-      const hasEdgeIdPk = edgePosColumns.some((row) => row[1] === 'edge_id' && row[5] === 1);
+      const pkColumns = edgePosColumns.filter((row) => row[5] > 0).map((row) => row[1]);
+      const hasEdgeIdPk = pkColumns.includes('edge_id');
+      const hasHighlightPk = pkColumns.includes('highlight_line');
+      const hasPhasePk = pkColumns.includes('phase');
       const hasSlideId = edgePosColumns.some((row) => row[1] === 'slide_id');
       const hasUserIdCol = edgePosColumns.some((row) => row[1] === 'user_id');
       const hasUsernameCol = edgePosColumns.some((row) => row[1] === 'username');
-      if (!hasEdgeIdPk || hasSlideId || hasUserIdCol || hasUsernameCol) {
+      const hasPhaseCol = edgePosColumns.some((row) => row[1] === 'phase');
+      if (!hasEdgeIdPk || !hasHighlightPk || !hasPhasePk || hasSlideId || hasUserIdCol || hasUsernameCol) {
         db.run(edgePositionsSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
         const baseSelect = [
           'edge_positions.edge_id',
           'edge_positions.highlight_line',
+          hasPhaseCol ? 'edge_positions.phase' : '0 AS phase',
           'edge_positions.created_at',
           'edge_positions.updated_at',
           hasUsernameCol ? 'edge_positions.username' : 'NULL AS username'
@@ -940,12 +1050,13 @@ const startServer = async () => {
           edgePosRows[0].values.forEach((row) => {
             const edgeId = row[0];
             const highlightLine = row[1];
-            const createdAt = row[2] || null;
-            const updatedAt = row[3] || null;
+            const phase = row[2] ?? 0;
+            const createdAt = row[3] || null;
+            const updatedAt = row[4] || null;
             if (!edgeId || highlightLine == null) return;
             db.run(
-              `INSERT OR REPLACE INTO edge_positions_new (edge_id, highlight_line, created_at, updated_at)
-               VALUES ('${escapeSql(edgeId)}', ${Number(highlightLine)}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+              `INSERT OR REPLACE INTO edge_positions_new (edge_id, highlight_line, phase, created_at, updated_at)
+               VALUES ('${escapeSql(edgeId)}', ${Number(highlightLine)}, ${Number(phase) || 0}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
             );
           });
         }
@@ -959,10 +1070,13 @@ const startServer = async () => {
     try {
       const edgeMetaInfo = db.exec(`PRAGMA table_info(edge_metacognition);`);
       const edgeMetaColumns = edgeMetaInfo[0]?.values || [];
-      const hasEdgeIdPk = edgeMetaColumns.some((row) => row[1] === 'edge_id' && row[5] === 1);
+      const pkColumns = edgeMetaColumns.filter((row) => row[5] > 0).map((row) => row[1]);
+      const hasEdgeIdPk = pkColumns.includes('edge_id');
+      const hasPhasePk = pkColumns.includes('phase');
       const hasUserIdCol = edgeMetaColumns.some((row) => row[1] === 'user_id');
       const hasUsernameCol = edgeMetaColumns.some((row) => row[1] === 'username');
-      if (!hasEdgeIdPk || hasUserIdCol || hasUsernameCol) {
+      const hasPhaseCol = edgeMetaColumns.some((row) => row[1] === 'phase');
+      if (!hasEdgeIdPk || !hasPhasePk || hasUserIdCol || hasUsernameCol) {
         db.run(edgeMetaSchema.replace(/CREATE TABLE IF NOT EXISTS\s+([^\s]+)/i, 'CREATE TABLE IF NOT EXISTS $1_new'));
         const baseSelect = [
           'edge_metacognition.edge_id',
@@ -970,6 +1084,7 @@ const startServer = async () => {
           'edge_metacognition.meta1',
           'edge_metacognition.meta2',
           'edge_metacognition.meta3',
+          hasPhaseCol ? 'edge_metacognition.phase' : '0 AS phase',
           'edge_metacognition.created_at',
           'edge_metacognition.updated_at',
           hasUsernameCol ? 'edge_metacognition.username' : 'NULL AS username'
@@ -983,11 +1098,12 @@ const startServer = async () => {
             const meta1 = row[2] || '';
             const meta2 = row[3] || '';
             const meta3 = row[4] || '';
-            const createdAt = row[5] || null;
-            const updatedAt = row[6] || null;
+            const phase = row[5] ?? 0;
+            const createdAt = row[6] || null;
+            const updatedAt = row[7] || null;
             db.run(
-              `INSERT OR REPLACE INTO edge_metacognition_new (edge_id, meta_text, meta1, meta2, meta3, created_at, updated_at)
-               VALUES ('${escapeSql(edgeId)}', '${escapeSql(metaText)}', '${escapeSql(meta1)}', '${escapeSql(meta2)}', '${escapeSql(meta3)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+              `INSERT OR REPLACE INTO edge_metacognition_new (edge_id, meta_text, meta1, meta2, meta3, phase, created_at, updated_at)
+               VALUES ('${escapeSql(edgeId)}', '${escapeSql(metaText)}', '${escapeSql(meta1)}', '${escapeSql(meta2)}', '${escapeSql(meta3)}', ${Number(phase) || 0}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
             );
           });
         }
@@ -998,25 +1114,36 @@ const startServer = async () => {
       console.warn('[Server] Failed to migrate edge_metacognition', error);
     }
 
+    const markdownInfo = db.exec(`PRAGMA table_info(markdown_lines);`);
+    const markdownColumns = markdownInfo[0]?.values || [];
+    const hasMarkdownPhase = markdownColumns.some((row) => row[1] === 'phase');
+    const hasMarkdownUsername = markdownColumns.some((row) => row[1] === 'username');
+    const hasMarkdownUserId = markdownColumns.some((row) => row[1] === 'user_id');
+    const markdownSelect = hasMarkdownUsername
+      ? `SELECT markdown_lines.username, markdown_lines.line_number, markdown_lines.content, ${hasMarkdownPhase ? 'markdown_lines.phase' : '0 AS phase'}, markdown_lines.created_at, markdown_lines.updated_at, users.user_id
+         FROM markdown_lines
+         JOIN users ON markdown_lines.username = users.username`
+      : `SELECT ${hasMarkdownUserId ? 'markdown_lines.user_id' : "'' AS user_id"}, markdown_lines.line_number, markdown_lines.content, ${hasMarkdownPhase ? 'markdown_lines.phase' : '0 AS phase'}, markdown_lines.created_at, markdown_lines.updated_at, ${hasMarkdownUserId ? 'markdown_lines.user_id' : "'' AS user_id"}
+         FROM markdown_lines`;
     migrateUserScopedTable(
       db,
       'markdown_lines',
       markdownSchema,
-      `SELECT markdown_lines.username, markdown_lines.line_number, markdown_lines.content, markdown_lines.created_at, markdown_lines.updated_at, users.user_id
-       FROM markdown_lines
-       JOIN users ON markdown_lines.username = users.username`,
+      markdownSelect,
       (row) => {
         const lineNumber = row[1];
         const content = row[2] || '';
-        const createdAt = row[3] || null;
-        const updatedAt = row[4] || null;
-        const userId = row[5] || generateUserId();
+        const phase = row[3] ?? 0;
+        const createdAt = row[4] || null;
+        const updatedAt = row[5] || null;
+        const userId = row[6] || generateUserId();
         if (lineNumber == null) return;
         db.run(
-          `INSERT OR REPLACE INTO markdown_lines_new (user_id, line_number, content, created_at, updated_at)
-           VALUES ('${escapeSql(userId)}', ${Number(lineNumber)}, '${escapeSql(content)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+          `INSERT OR REPLACE INTO markdown_lines_new (user_id, line_number, content, phase, created_at, updated_at)
+           VALUES ('${escapeSql(userId)}', ${Number(lineNumber)}, '${escapeSql(content)}', ${Number(phase) || 0}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
         );
-      }
+      },
+      { requiredPkColumns: ['user_id', 'line_number', 'phase'] }
     );
 
     db.run(`
@@ -1048,6 +1175,7 @@ const startServer = async () => {
         own_user_id TEXT NOT NULL,
         edge_id TEXT NOT NULL,
         highlight_line INTEGER,
+        visibility TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now')),
         PRIMARY KEY (own_user_id, edge_id)
@@ -1124,38 +1252,43 @@ const startServer = async () => {
       const peerLinksCols = peerLinksInfo[0]?.values || [];
       const hasPeerUsername = peerLinksCols.some((row) => row[1] === 'peer_username');
       const hasOwnUserId = peerLinksCols.some((row) => row[1] === 'own_user_id');
+      const hasOwnUsername = peerLinksCols.some((row) => row[1] === 'own_username');
       const hasVisibility = peerLinksCols.some((row) => row[1] === 'visibility');
-      const needsMigration = hasPeerUsername || !hasOwnUserId || hasVisibility;
+      const needsMigration = hasPeerUsername || !hasOwnUserId || !hasVisibility;
       if (needsMigration) {
         db.run(`
           CREATE TABLE IF NOT EXISTS peer_edge_links_new (
             own_user_id TEXT NOT NULL,
             edge_id TEXT NOT NULL,
             highlight_line INTEGER,
+            visibility TEXT,
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now')),
             PRIMARY KEY (own_user_id, edge_id)
           )
         `);
+        const identifierSelect = hasOwnUsername ? 'own_username' : 'own_user_id';
+        const visibilitySelect = hasVisibility ? 'visibility' : "''";
         const oldRows = db.exec(
-          `SELECT own_username, edge_id, MIN(highlight_line) AS highlight_line, MAX(created_at) AS created_at, MAX(updated_at) AS updated_at
+          `SELECT ${identifierSelect} AS owner_id, edge_id, MIN(highlight_line) AS highlight_line, MAX(${visibilitySelect}) AS visibility, MAX(created_at) AS created_at, MAX(updated_at) AS updated_at
            FROM peer_edge_links
            WHERE edge_id IS NOT NULL
-           GROUP BY own_username, edge_id`
+           GROUP BY ${identifierSelect}, edge_id`
         );
         if (oldRows.length > 0) {
           oldRows[0].values.forEach((row) => {
             const own = row[0];
             const edgeId = row[1];
             const line = row[2];
-            const createdAt = row[3] || null;
-            const updatedAt = row[4] || null;
+            const visibility = row[3] || '';
+            const createdAt = row[4] || null;
+            const updatedAt = row[5] || null;
             if (!own || !edgeId || line == null) return;
-            const ownUserId = getUserIdByUsername(db, own) || '';
+            const ownUserId = hasOwnUsername ? (getUserIdByUsername(db, own) || '') : own;
             if (!ownUserId) return;
             db.run(
-              `INSERT OR REPLACE INTO peer_edge_links_new (own_user_id, edge_id, highlight_line, created_at, updated_at)
-               VALUES ('${escapeSql(ownUserId)}', '${escapeSql(edgeId)}', ${Number(line)}, ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
+              `INSERT OR REPLACE INTO peer_edge_links_new (own_user_id, edge_id, highlight_line, visibility, created_at, updated_at)
+               VALUES ('${escapeSql(ownUserId)}', '${escapeSql(edgeId)}', ${Number(line)}, '${escapeSql(visibility)}', ${createdAt ? `'${escapeSql(createdAt)}'` : "datetime('now')"}, ${updatedAt ? `'${escapeSql(updatedAt)}'` : "datetime('now')"})`
             );
           });
         }
@@ -1168,6 +1301,13 @@ const startServer = async () => {
 
     ensureColumnExists(db, 'peer_triple_records', 'meta_cognition', 'TEXT');
     ensureColumnExists(db, 'peer_triple_records', 'is_inference', 'INTEGER DEFAULT 1');
+    ensureColumnExists(db, 'nodes', 'phase', 'INTEGER DEFAULT 0');
+    ensureColumnExists(db, 'nodes', 'user_id', "TEXT DEFAULT ''");
+    ensureColumnExists(db, 'edges', 'phase', 'INTEGER DEFAULT 0');
+    ensureColumnExists(db, 'edges', 'user_id', "TEXT DEFAULT ''");
+    ensureColumnExists(db, 'edge_positions', 'phase', 'INTEGER DEFAULT 0');
+    ensureColumnExists(db, 'edge_metacognition', 'phase', 'INTEGER DEFAULT 0');
+    ensureColumnExists(db, 'markdown_lines', 'phase', 'INTEGER DEFAULT 0');
     
     saveDatabase();
     

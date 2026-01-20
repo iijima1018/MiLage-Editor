@@ -6,6 +6,10 @@ export type EditorStateExportData = {
   networkNodePositions: Record<string, { x: number; y: number }>;
   standaloneNodes: string[];
   editorVersion?: string;
+  nodes?: Array<{ node_id: string; label: string; x?: number; y?: number; phase?: number }>;
+  edges?: Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string; phase?: number }>;
+  edgePositions?: Array<{ edge_id: string; slide_id: number; highlight_line: number; phase?: number }>;
+  edgeMetacognition?: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string; phase?: number }>;
 };
 
 function buildPayload(data: EditorStateExportData) {
@@ -17,7 +21,11 @@ function buildPayload(data: EditorStateExportData) {
     semanticData: data.semanticData,
     currentSlideIndex: data.currentSlideIndex,
     networkNodePositions: data.networkNodePositions,
-    standaloneNodes: data.standaloneNodes
+    standaloneNodes: data.standaloneNodes,
+    nodes: data.nodes ?? [],
+    edges: data.edges ?? [],
+    edgePositions: data.edgePositions ?? [],
+    edgeMetacognition: data.edgeMetacognition ?? []
   };
 }
 

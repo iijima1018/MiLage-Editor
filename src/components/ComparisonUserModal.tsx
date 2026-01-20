@@ -148,7 +148,9 @@ const ComparisonUserModal: React.FC<ComparisonUserModalProps> = ({
                         name={radioGroupName}
                         value={user.username}
                         checked={selectedUser === user.username}
-                        onChange={() => setSelectedUser(user.username)}
+                        onChange={() => {
+                          setSelectedUser(user.username);
+                        }}
                         className="text-blue-600"
                       />
                       <UserCircle2 size={20} className="text-gray-400" />

@@ -291,6 +291,8 @@ const Toolbar = ({
   onOpenPeerComparison,
   onExportJson,
   onImportJson,
+  isJsonMode,
+  onToggleJsonMode,
   isPeerComparisonMode,
   onTogglePeerComparisonMode,
   isMetaCognitionActivityMode,
@@ -300,6 +302,7 @@ const Toolbar = ({
   onOpenComparisonUserSelector,
   comparisonActivityUser,
   isComparisonUserLoading,
+  onEndActivity,
   isPeerMetaKnowledgeDisplayMode,
   onTogglePeerMetaKnowledgeDisplayMode,
   onSavePeerMetaKnowledge,
@@ -440,6 +443,17 @@ const Toolbar = ({
       <button
         type="button"
         onClick={() => {
+          if (typeof onOpenPeerComparison === 'function') {
+            onOpenPeerComparison();
+          }
+        }}
+        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 whitespace-nowrap shrink-0"
+      >
+        メタ認知的推察活動（JSON）
+      </button>
+      <button
+        type="button"
+        onClick={() => {
           if (!isComparisonActivityMode && typeof onToggleComparisonActivityMode === 'function') {
             onToggleComparisonActivityMode(true);
           }
@@ -466,6 +480,15 @@ const Toolbar = ({
           onClick={() => handleComparisonActivityToggle(false)}
         >
           解除
+        </button>
+      )}
+      {typeof onEndActivity === 'function' && (
+        <button
+          type="button"
+          className="ml-2 px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 whitespace-nowrap"
+          onClick={() => onEndActivity()}
+        >
+          この活動を終了する
         </button>
       )}
     </div>
@@ -553,6 +576,7 @@ const Toolbar = ({
     <div className="bg-white border-b border-gray-200 p-2 flex items-center justify-between gap-2">
       <div className="flex items-center space-x-1 flex-none shrink-0">
         <ToolbarButtonGroup buttons={saveButtons} className={'pr-1'} />
+        <ToolbarButtonGroup buttons={fileButtons} className={'pr-1'} />
         <span className="text-gray-300">｜</span>
         <div className="flex items-center space-x-1">
           <ToolbarButtonGroup buttons={[slideAddButton]} />

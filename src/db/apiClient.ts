@@ -50,11 +50,11 @@ export type EditorStatePayload = {
   standaloneNodes?: string[];
   networkNodePositions?: Record<string, { x: number; y: number }>;
   currentSlideIndex: number;
-  nodes?: Array<{ node_id: string; label: string; x?: number; y?: number }>;
-  edges?: Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string }>;
-  edgePositions?: Array<{ edge_id: string; slide_id: number; highlight_line: number }>;
-  edgeMetacognition?: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string }>;
-  markdownLines?: Array<{ line_number: number; content: string }>;
+  nodes?: Array<{ node_id: string; label: string; x?: number; y?: number; phase?: number }>;
+  edges?: Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string; phase?: number }>;
+  edgePositions?: Array<{ edge_id: string; slide_id: number; highlight_line: number; phase?: number }>;
+  edgeMetacognition?: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string; phase?: number }>;
+  markdownLines?: Array<{ line_number: number; content: string; phase?: number }>;
 };
 
 export type PersistedEditorState = EditorStatePayload & {
@@ -76,9 +76,10 @@ export const saveEditorStateApi = async (payload: EditorStatePayload): Promise<{
   }
 };
 
-export const loadEditorStateApi = async (username: string): Promise<PersistedEditorState | null> => {
+export const loadEditorStateApi = async (username: string, phase?: number): Promise<PersistedEditorState | null> => {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/editor/load/${encodeURIComponent(username)}`);
+    const phaseQuery = Number.isFinite(phase as number) ? `?phase=${Number(phase)}` : '';
+    const response = await fetch(`${API_BASE_URL}/api/editor/load/${encodeURIComponent(username)}${phaseQuery}`);
     const data = await response.json();
     if (data.success && data.data) {
       return data.data;
