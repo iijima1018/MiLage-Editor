@@ -129,6 +129,7 @@ export type PeerTripleRecordPayload = {
   slideIndex: number;
   startLine: number;
   endLine: number;
+  selectedLines?: string; // カンマ区切りの行番号リスト（例: "1,3,5"）
   subject: string;
   subjectPosition: number;
   predicate: string;

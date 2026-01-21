@@ -311,7 +311,9 @@ const Toolbar = ({
   onTogglePeerInferenceResultDisplayMode,
   isPeerInferenceResultLoading,
   peerInferenceResultUser,
-  onOpenPeerInferenceResultSelector
+  onOpenPeerInferenceResultSelector,
+  isMarkdownVisible,
+  onToggleMarkdownView
 }: any) => {
   
   const formatButtons = [
@@ -363,6 +365,12 @@ const Toolbar = ({
 
   const saveButtons = [
     { icon: Save, action: onSave, tooltip: isSaving ? '保存中...' : '保存', label: '', disabled: !onSave || isSaving }
+  ];
+  const endActivityButtons = [
+    { icon: null, action: onEndActivity, tooltip: '作成活動を終了する', label: '作成活動を終了する', disabled: typeof onEndActivity !== 'function' }
+  ];
+  const markdownToggleButtons = [
+    { icon: null, action: onToggleMarkdownView, tooltip: 'マークダウンを表示', label: 'マークダウンを表示', disabled: typeof onToggleMarkdownView !== 'function' }
   ];
 
   const fileButtons = [
@@ -440,17 +448,6 @@ const Toolbar = ({
         />
         <span className="whitespace-nowrap font-semibold">メタ認知的推察活動</span>
       </label>
-      <button
-        type="button"
-        onClick={() => {
-          if (typeof onOpenPeerComparison === 'function') {
-            onOpenPeerComparison();
-          }
-        }}
-        className="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 whitespace-nowrap shrink-0"
-      >
-        メタ認知的推察活動（JSON）
-      </button>
       <button
         type="button"
         onClick={() => {
@@ -575,8 +572,10 @@ const Toolbar = ({
   return (
     <div className="bg-white border-b border-gray-200 p-2 flex items-center justify-between gap-2">
       <div className="flex items-center space-x-1 flex-none shrink-0">
+        <ToolbarButtonGroup buttons={endActivityButtons} className={'pr-1'} />
         <ToolbarButtonGroup buttons={saveButtons} className={'pr-1'} />
         <ToolbarButtonGroup buttons={fileButtons} className={'pr-1'} />
+        <ToolbarButtonGroup buttons={markdownToggleButtons} className={'pr-1'} />
         <span className="text-gray-300">｜</span>
         <div className="flex items-center space-x-1">
           <ToolbarButtonGroup buttons={[slideAddButton]} />

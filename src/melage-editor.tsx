@@ -4345,6 +4345,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   const [metaPanelHeight, setMetaPanelHeight] = useState<number>(380);
   const [metaPanelWidth, setMetaPanelWidth] = useState<number>(620);
   const [metaPanelPosition, setMetaPanelPosition] = useState<{ x: number; y: number } | null>(null);
+  const [isMarkdownVisible, setIsMarkdownVisible] = useState<boolean>(false);
   const metaPanelRef = useRef<HTMLDivElement | null>(null);
   const prevMetaPanelVisibleRef = useRef(false);
   const [semanticEditorHeight, setSemanticEditorHeight] = useState<number>(360);
@@ -4376,9 +4377,9 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   const [isPeerInferenceResultDisplayMode, setIsPeerInferenceResultDisplayMode] = useState(false);
   const [peerInferenceCandidates, setPeerInferenceCandidates] = useState<Array<{ username: string; createdAt: string }>>([]);
   const [pendingMetaInferenceNotes, setPendingMetaInferenceNotes] = useState<Map<string, { goal: string; means: string; reason: string }>>(new Map());
-  const [pendingMetaInferenceAttributes, setPendingMetaInferenceAttributes] = useState<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number }>>(new Map());
+  const [pendingMetaInferenceAttributes, setPendingMetaInferenceAttributes] = useState<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number; selectedLines?: string }>>(new Map());
   const metaInferenceRowsRef = useRef<PeerTripleRecord[]>([]);
-  const pendingMetaInferenceAttributesRef = useRef<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number }>>(new Map());
+  const pendingMetaInferenceAttributesRef = useRef<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number; selectedLines?: string }>>(new Map());
   const latestMetaInferenceRefreshIdRef = useRef(0);
   
   // 「他者のメタ認知知識の表示」用: 自分のphase=0のデータを保持
@@ -4451,9 +4452,9 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     return map;
   }, [metaInferenceRows, pendingMetaInferenceNotes]);
   const metaInferenceAttributesByTriple = useMemo(() => {
-    const map = new Map<string, { visibility?: string; slideIndex?: number; startLine?: number; endLine?: number }>();
+    const map = new Map<string, { visibility?: string; slideIndex?: number; startLine?: number; endLine?: number; selectedLines?: string }>();
     metaInferenceRows.forEach((record) => {
-      if (!record.visibility && !record.createdAt && typeof record.startLine !== 'number' && typeof record.endLine !== 'number') {
+      if (!record.visibility && !record.createdAt && typeof record.startLine !== 'number' && typeof record.endLine !== 'number' && !record.selectedLines) {
         return;
       }
       const existing = map.get(record.tripleId) || {};
@@ -4463,7 +4464,8 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         visibility: record.visibility || existing.visibility || '',
         slideIndex: typeof record.slideIndex === 'number' ? record.slideIndex : existing.slideIndex,
         startLine: hasStoredStart ? record.startLine : existing.startLine,
-        endLine: hasStoredEnd ? record.endLine : existing.endLine
+        endLine: hasStoredEnd ? record.endLine : existing.endLine,
+        selectedLines: record.selectedLines || existing.selectedLines
       });
     });
     pendingMetaInferenceAttributes.forEach((attrs, tripleId) => {
@@ -4472,8 +4474,16 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         visibility: attrs.visibility ?? existing.visibility,
         slideIndex: attrs.slideIndex ?? existing.slideIndex,
         startLine: attrs.startLine ?? existing.startLine,
-        endLine: attrs.endLine ?? existing.endLine
+        endLine: attrs.endLine ?? existing.endLine,
+        selectedLines: attrs.selectedLines ?? existing.selectedLines
       });
+    });
+    // デバッグ用ログ
+    console.log('[metaInferenceAttributesByTriple] Recalculated, map size:', map.size);
+    map.forEach((v, k) => {
+      if (v.startLine != null || v.endLine != null || v.selectedLines) {
+        console.log('[metaInferenceAttributesByTriple] tripleId:', k, 'startLine:', v.startLine, 'endLine:', v.endLine, 'selectedLines:', v.selectedLines);
+      }
     });
     return map;
   }, [metaInferenceRows, pendingMetaInferenceAttributes, isPeerMetaCognitionMode]);
@@ -6029,34 +6039,50 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       const merged: PeerTripleRecord[] = baseRows.map((row) => {
         const stored = recordMap.get(row.tripleId) || localOnlyMap.get(row.tripleId);
         const localRecord = localRecordMap.get(row.tripleId);
-        if (!stored) {
+        // pendingMetaInferenceAttributesの値を優先（最新のローカル変更を保持）
+        const pendingAttrs = pendingMetaInferenceAttributesRef.current.get(row.tripleId);
+        if (!stored && !pendingAttrs) {
           return row;
         }
         recordMap.delete(row.tripleId);
         localOnlyMap.delete(row.tripleId);
-        const hasStoredStart = typeof stored.startLine === 'number' && stored.startLine > 0;
-        const hasStoredEnd = typeof stored.endLine === 'number' && stored.endLine > 0;
+        const hasStoredStart = typeof stored?.startLine === 'number' && stored.startLine > 0;
+        const hasStoredEnd = typeof stored?.endLine === 'number' && stored.endLine > 0;
         const hasLocalStart = typeof localRecord?.startLine === 'number' && localRecord.startLine > 0;
         const hasLocalEnd = typeof localRecord?.endLine === 'number' && localRecord.endLine > 0;
-        const resolvedVisibility = typeof stored.visibility === 'string' && stored.visibility.trim() !== ''
-          ? stored.visibility
-          : (localRecord?.visibility || row.visibility || '');
+        const hasPendingStart = typeof pendingAttrs?.startLine === 'number' && pendingAttrs.startLine > 0;
+        const hasPendingEnd = typeof pendingAttrs?.endLine === 'number' && pendingAttrs.endLine > 0;
+        const resolvedVisibility = pendingAttrs?.visibility 
+          || (typeof stored?.visibility === 'string' && stored.visibility.trim() !== '' ? stored.visibility : '')
+          || localRecord?.visibility 
+          || row.visibility 
+          || '';
+        // pendingAttrsを最優先、次にstored、最後にlocalRecordの順で値を解決
+        const resolvedStartLine = hasPendingStart
+          ? pendingAttrs.startLine
+          : (hasStoredStart ? stored!.startLine : (hasLocalStart ? localRecord!.startLine : row.startLine));
+        const resolvedEndLine = hasPendingEnd
+          ? pendingAttrs.endLine
+          : (hasStoredEnd ? stored!.endLine : (hasLocalEnd ? localRecord!.endLine : row.endLine));
+        // selectedLinesもpendingAttrsを最優先
+        const resolvedSelectedLines = pendingAttrs?.selectedLines 
+          || stored?.selectedLines 
+          || localRecord?.selectedLines 
+          || row.selectedLines 
+          || '';
         return {
           ...row,
-          slideIndex: typeof stored.slideIndex === 'number' ? stored.slideIndex : row.slideIndex,
-          startLine: hasStoredStart
-            ? stored.startLine
-            : (hasLocalStart ? localRecord?.startLine : row.startLine),
-          endLine: hasStoredEnd
-            ? stored.endLine
-            : (hasLocalEnd ? localRecord?.endLine : row.endLine),
+          slideIndex: pendingAttrs?.slideIndex ?? (typeof stored?.slideIndex === 'number' ? stored.slideIndex : row.slideIndex),
+          startLine: resolvedStartLine,
+          endLine: resolvedEndLine,
+          selectedLines: resolvedSelectedLines,
           visibility: resolvedVisibility,
-          metaCognition: stored.metaCognition || row.metaCognition || '',
-          metaCognition1: stored.metaCognition1 || '',
-          metaCognition2: stored.metaCognition2 || '',
-          metaCognition3: stored.metaCognition3 || '',
-          createdAt: stored.createdAt,
-          updatedAt: stored.updatedAt
+          metaCognition: stored?.metaCognition || row.metaCognition || '',
+          metaCognition1: stored?.metaCognition1 || '',
+          metaCognition2: stored?.metaCognition2 || '',
+          metaCognition3: stored?.metaCognition3 || '',
+          createdAt: stored?.createdAt,
+          updatedAt: stored?.updatedAt
         };
       });
 
@@ -6067,6 +6093,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         slideIndex: typeof record.slideIndex === 'number' ? record.slideIndex : undefined,
         startLine: typeof record.startLine === 'number' && record.startLine > 0 ? record.startLine : undefined,
         endLine: typeof record.endLine === 'number' && record.endLine > 0 ? record.endLine : undefined,
+        selectedLines: record.selectedLines || '',
         subject: record.subject || '',
         subjectPosition: typeof record.subjectPosition === 'number' ? record.subjectPosition : undefined,
         predicate: record.predicate || '',
@@ -6137,61 +6164,68 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
 
     const inferenceNote = metaInferenceNoteByTriple.get(tripleId) || { goal: '', means: '', reason: '' };
 
-    // 既存の範囲を取得（refを使用して最新の値を参照）
+    // 既存の選択行を取得（refを使用して最新の値を参照）
     const existingAttrs = pendingMetaInferenceAttributesRef.current.get(tripleId);
     const existingRow = metaInferenceRowsRef.current.find(row => row.tripleId === tripleId);
-    let existingStartLine = existingAttrs?.startLine ?? existingRow?.startLine ?? 0;
-    let existingEndLine = existingAttrs?.endLine ?? existingRow?.endLine ?? existingStartLine;
+    const existingSelectedLines = existingAttrs?.selectedLines ?? existingRow?.selectedLines ?? '';
+    
+    // 既存のstartLine/endLineを取得（selectedLinesがない場合の後方互換性用）
+    const existingStartLine = existingAttrs?.startLine ?? existingRow?.startLine ?? 0;
+    const existingEndLine = existingAttrs?.endLine ?? existingRow?.endLine ?? 0;
+    
+    // 既存の選択行をSetに変換
+    const selectedLinesSet = new Set<number>();
+    if (existingSelectedLines) {
+      // selectedLinesがある場合はそれを使用
+      existingSelectedLines.split(',').forEach(s => {
+        const n = parseInt(s, 10);
+        if (!isNaN(n) && n > 0) selectedLinesSet.add(n);
+      });
+    } else if (existingStartLine > 0) {
+      // selectedLinesがない場合は、既存のstartLineのみを追加
+      // （後方互換性: 範囲全体ではなく開始行のみを追加して、古いデータを単一行として扱う）
+      selectedLinesSet.add(existingStartLine);
+    }
     
     console.log('[persistMetaInferenceVisibility] Existing data:', {
       tripleId,
       existingAttrs,
-      existingRow: existingRow ? { startLine: existingRow.startLine, endLine: existingRow.endLine } : null,
+      existingRow: existingRow ? { selectedLines: existingRow.selectedLines, startLine: existingRow.startLine, endLine: existingRow.endLine } : null,
+      existingSelectedLines,
       existingStartLine,
       existingEndLine,
+      initialSelectedLinesSet: Array.from(selectedLinesSet),
       pendingMapSize: pendingMetaInferenceAttributesRef.current.size,
       rowsRefLength: metaInferenceRowsRef.current.length
     });
     
-    // 新しい行範囲を取得
-    let newStartLine = Number(targetRow?.startLine ?? targetRow?.start_line ?? 0) || 0;
-    let newEndLine = Number(targetRow?.endLine ?? targetRow?.end_line ?? newStartLine) || newStartLine;
+    // 新しい選択行を取得してSetに追加
     if (Array.isArray(context.lineRanges) && context.lineRanges.length > 0) {
-      const starts = context.lineRanges
-        .map((range) => (typeof range.start === 'number' ? range.start : NaN))
-        .filter((value) => Number.isFinite(value));
-      const ends = context.lineRanges
-        .map((range) => (typeof range.end === 'number' ? range.end : NaN))
-        .filter((value) => Number.isFinite(value));
-      if (starts.length > 0) {
-        newStartLine = Math.min(...starts);
-      }
-      if (ends.length > 0) {
-        newEndLine = Math.max(...ends);
-      }
-    }
-    
-    console.log('[persistMetaInferenceVisibility] New line range from context:', {
-      contextLineRanges: context.lineRanges,
-      newStartLine,
-      newEndLine
-    });
-
-    // 既存の範囲と新しい範囲をマージ（連続していなくても全体を包含する範囲に）
-    // 既存の範囲が有効な場合（0より大きい）のみマージ
-    let startLine = newStartLine;
-    let endLine = newEndLine;
-    if (existingStartLine > 0 && existingEndLine > 0) {
-      // 既存の範囲と新しい範囲の両方を包含する範囲を計算
-      // 1行目と3行目を対応づける場合は startLine=1, endLine=3 になる
-      startLine = Math.min(existingStartLine, newStartLine);
-      endLine = Math.max(existingEndLine, newEndLine);
-      console.log('[persistMetaInferenceVisibility] Merging line ranges:', {
-        existing: { start: existingStartLine, end: existingEndLine },
-        new: { start: newStartLine, end: newEndLine },
-        merged: { start: startLine, end: endLine }
+      context.lineRanges.forEach((range) => {
+        if (typeof range.start === 'number' && typeof range.end === 'number') {
+          const startLine = Math.min(range.start, range.end);
+          const endLine = Math.max(range.start, range.end);
+          for (let i = startLine; i <= endLine; i++) {
+            selectedLinesSet.add(i);
+          }
+        }
       });
     }
+    
+    // Setをソートしてカンマ区切り文字列に変換
+    const selectedLinesArray = Array.from(selectedLinesSet).sort((a, b) => a - b);
+    const selectedLines = selectedLinesArray.join(',');
+    
+    // startLine/endLineは後方互換性のため、最小値と最大値を設定
+    const startLine = selectedLinesArray.length > 0 ? Math.min(...selectedLinesArray) : 0;
+    const endLine = selectedLinesArray.length > 0 ? Math.max(...selectedLinesArray) : 0;
+    
+    console.log('[persistMetaInferenceVisibility] New selected lines:', {
+      contextLineRanges: context.lineRanges,
+      selectedLines,
+      startLine,
+      endLine
+    });
 
     try {
       await savePeerTripleRecord({
@@ -6201,6 +6235,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         slideIndex: selectionSlideIndex,
         startLine,
         endLine,
+        selectedLines,
         subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
         subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
         predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
@@ -6220,6 +6255,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
           slideIndex: selectionSlideIndex,
           startLine,
           endLine,
+          selectedLines,
           subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
           subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
           predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
@@ -6232,14 +6268,17 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
           metaCognition3: inferenceNote.reason || ''
         }]
       });
+      console.log('[persistMetaInferenceVisibility] Saving values:', { tripleId, selectedLines, startLine, endLine });
       setPendingMetaInferenceAttributes((prev) => {
         const next = new Map(prev);
         next.set(tripleId, {
           visibility: mode,
           slideIndex: selectionSlideIndex,
           startLine,
-          endLine
+          endLine,
+          selectedLines
         });
+        console.log('[persistMetaInferenceVisibility] setPendingMetaInferenceAttributes:', { tripleId, selectedLines, startLine, endLine, mapSize: next.size });
         // refも即座に更新（次の呼び出しで最新の値を参照できるように）
         pendingMetaInferenceAttributesRef.current = next;
         return next;
@@ -6256,6 +6295,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
             slideIndex: selectionSlideIndex,
             startLine,
             endLine,
+            selectedLines,
             subject: String(targetRow?.subject ?? targetRow?.subject_text ?? row.subject ?? ''),
             subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? row.subjectPosition ?? 0) || 0,
             predicate: String(targetRow?.predicate ?? targetRow?.relation ?? row.predicate ?? ''),
@@ -6278,6 +6318,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
             slideIndex: selectionSlideIndex,
             startLine,
             endLine,
+            selectedLines,
             subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
             subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
             predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
@@ -11616,6 +11657,8 @@ const applyImportedEditorState = useCallback((payload: any) => {
         isPeerInferenceResultLoading={isPeerInferenceResultLoading}
         peerInferenceResultUser={peerInferenceAuthorFilter}
         onOpenPeerInferenceResultSelector={() => openPeerInferenceUserModal(false)}
+        isMarkdownVisible={isMarkdownVisible}
+        onToggleMarkdownView={() => setIsMarkdownVisible((prev) => !prev)}
       />
       
       <div className="flex flex-1 overflow-hidden">
@@ -11625,7 +11668,7 @@ const applyImportedEditorState = useCallback((payload: any) => {
         >
           <div 
             className="border-b border-gray-300 bg-white p-4 overflow-auto"
-            style={{ height: `${previewHeight}%` }}
+            style={{ height: `${isMarkdownVisible ? previewHeight : 100}%` }}
           >
             <SlidePreview 
               currentSlideIndex={currentSlideIndex}
@@ -12086,23 +12129,26 @@ const applyImportedEditorState = useCallback((payload: any) => {
             </div>
           </div>
           
-          <Divider orientation="horizontal" onResize={handlePreviewResize} />
-          
-          <div className="flex-1 p-4 flex flex-col" style={{ minHeight: 0 }}>
-            <div className="flex-1 min-h-0">
-              <LineNumberTextarea
-                value={markdown}
-                onChange={handleMarkdownChange}
-                textareaRef={textareaRef}
-                placeholder="マークダウンを入力してください..."
-                highlightedLines={[
-                  ...highlightedLines.map(line => getCurrentSlideStartLine() + line),
-                  ...semanticHighlightedLines
-                ]}
-                onContextMenu={handleMarkdownContextMenu}
-              />
-            </div>
-          </div>
+          {isMarkdownVisible && (
+            <>
+              <Divider orientation="horizontal" onResize={handlePreviewResize} />
+              <div className="flex-1 p-4 flex flex-col" style={{ minHeight: 0 }}>
+                <div className="flex-1 min-h-0">
+                  <LineNumberTextarea
+                    value={markdown}
+                    onChange={handleMarkdownChange}
+                    textareaRef={textareaRef}
+                    placeholder="マークダウンを入力してください..."
+                    highlightedLines={[
+                      ...highlightedLines.map(line => getCurrentSlideStartLine() + line),
+                      ...semanticHighlightedLines
+                    ]}
+                    onContextMenu={handleMarkdownContextMenu}
+                  />
+                </div>
+              </div>
+            </>
+          )}
         </div>
         
         <Divider orientation="vertical" onResize={handleHorizontalResize} />

@@ -482,12 +482,27 @@ export default function NetworkVisualization({
     }
     const map = metaInferenceAttributesRef.current;
     if (!map || typeof map.get !== 'function') {
+      console.log('[getInferenceRangesForTriple] No map available for tripleId:', tripleId);
       return [];
     }
     const attrs = map.get(tripleId);
+    console.log('[getInferenceRangesForTriple] tripleId:', tripleId, 'attrs:', attrs, 'mapSize:', map.size);
     if (!attrs) {
       return [];
     }
+    
+    // selectedLinesがある場合は、個別の行を返す
+    if (attrs.selectedLines && typeof attrs.selectedLines === 'string') {
+      const lines = attrs.selectedLines.split(',')
+        .map(s => parseInt(s, 10))
+        .filter(n => !isNaN(n) && n > 0);
+      // 各行を個別の範囲として返す
+      const result = lines.map(line => ({ start: line, end: line }));
+      console.log('[getInferenceRangesForTriple] Returning selectedLines ranges:', result);
+      return result;
+    }
+    
+    // 後方互換性: startLine/endLineを使用
     const start = typeof attrs.startLine === 'number' ? attrs.startLine : undefined;
     const end = typeof attrs.endLine === 'number' ? attrs.endLine : undefined;
     if (start == null || end == null) {
@@ -495,7 +510,9 @@ export default function NetworkVisualization({
     }
     const normalizedStart = Math.min(start, end);
     const normalizedEnd = Math.max(start, end);
-    return [{ start: normalizedStart, end: normalizedEnd }];
+    const result = [{ start: normalizedStart, end: normalizedEnd }];
+    console.log('[getInferenceRangesForTriple] Returning startLine/endLine ranges:', result);
+    return result;
   }, []);
 
   const emitStandaloneNodesChange = useCallback((nextSet?: Set<string>) => {
@@ -1541,12 +1558,14 @@ export default function NetworkVisualization({
                           matchingRows.push(globalRowCounter);
                           const tripleIdForRow = getRowTripleId(row, slideIdx, idx);
                           const applyInferenceLines = shouldApplyInferenceVisibilityRef.current && !isViewingPeerMetaKnowledge;
+                          console.log('[Edge click] tripleIdForRow:', tripleIdForRow, 'applyInferenceLines:', applyInferenceLines, 'shouldApplyInferenceVisibilityRef.current:', shouldApplyInferenceVisibilityRef.current, 'isViewingPeerMetaKnowledge:', isViewingPeerMetaKnowledge);
                           // 「メタ認知的推察活動」モードで「他者の発揮したメタ認知知識の表示」がオフの場合は、
                           // 他者のlineRangesをハイライトしない（自分の推論範囲のみを使う）
                           const isPeerModeWithoutViewingPeerKnowledge = isPeerMetaCognitionMode && !isViewingPeerMetaKnowledge;
                           const rangesToUse = applyInferenceLines
                             ? getInferenceRangesForTriple(tripleIdForRow)
                             : (isPeerModeWithoutViewingPeerKnowledge ? [] : (Array.isArray(row.lineRanges) ? row.lineRanges : []));
+                          console.log('[Edge click] rangesToUse:', rangesToUse);
                           rangesToUse.forEach((range: any) => {
                             if (range && typeof range.start === 'number' && typeof range.end === 'number') {
                               const startLine = Math.min(range.start, range.end);
