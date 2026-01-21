@@ -252,7 +252,10 @@ export default function NetworkVisualization({
   nodePositionsByLabel = {},
   forceNeutralEdges = false,
   allowEdgeLinkingInReadOnly = false,
-  onNodeDeleted
+  onNodeDeleted,
+  ownTableEdges = [],
+  peerTableEdges = [],
+  readOnly = false
 }: any) {
   const networkRef = useRef(null);
   const networkInstanceRef = useRef<any>(null);
@@ -269,6 +272,16 @@ export default function NetworkVisualization({
   useEffect(() => {
     isViewingPeerMetaKnowledgeRef.current = isViewingPeerMetaKnowledge;
   }, [isViewingPeerMetaKnowledge]);
+  // 「比較活動」モード用のref
+  const isComparisonActivityModeRef = useRef(isComparisonActivityMode);
+  useEffect(() => {
+    isComparisonActivityModeRef.current = isComparisonActivityMode;
+  }, [isComparisonActivityMode]);
+  // readOnly用のref
+  const readOnlyRef = useRef(readOnly);
+  useEffect(() => {
+    readOnlyRef.current = readOnly;
+  }, [readOnly]);
   const resolveSubjectId = useCallback((row: any) => {
     const value = row?.subjectId ?? row?.subject;
     return String(value || '').trim();
@@ -289,6 +302,11 @@ export default function NetworkVisualization({
     // refを使って最新の値を参照（イベントハンドラのキャプチャ問題を回避）
     if (isPeerMetaCognitionModeRef.current) {
       console.log('[emitNodePositions] Blocked: isPeerMetaCognitionMode is on');
+      return;
+    }
+    // readOnlyモード時もノード位置を保存しない
+    if (readOnlyRef.current) {
+      console.log('[emitNodePositions] Blocked: readOnly is on');
       return;
     }
     if (!networkInstanceRef.current || typeof onNodePositionsChangeRef.current !== 'function') {
@@ -434,6 +452,30 @@ export default function NetworkVisualization({
   useEffect(() => {
     shouldUseMetaInferenceMetaRef.current = shouldUseMetaInferenceMeta;
   }, [shouldUseMetaInferenceMeta]);
+  
+  // 「比較活動」モードで自分と他者のvisibilityを比較するためのMap
+  const ownVisibilityByEdgeId = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!Array.isArray(ownTableEdges)) return map;
+    ownTableEdges.forEach((edge: any) => {
+      if (edge && edge.edge_id && edge.visibility) {
+        map.set(edge.edge_id, normalizeVisibility(edge.visibility));
+      }
+    });
+    return map;
+  }, [ownTableEdges]);
+  
+  const peerVisibilityByEdgeId = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!Array.isArray(peerTableEdges)) return map;
+    peerTableEdges.forEach((edge: any) => {
+      if (edge && edge.edge_id && edge.visibility) {
+        map.set(edge.edge_id, normalizeVisibility(edge.visibility));
+      }
+    });
+    return map;
+  }, [peerTableEdges]);
+  
   const getInferenceRangesForTriple = useCallback((tripleId: string | null | undefined) => {
     if (!tripleId) {
       return [] as Array<{ start: number; end: number }>;
@@ -535,8 +577,14 @@ export default function NetworkVisualization({
         const isHovered = hoveredBadgeIdRef.current === String(edge.id);
 
         // 「メタ認知的推察活動」モードで「他者の発揮したメタ認知知識の表示」がオンの場合
+        // または「比較活動」モードで「他者の発揮したメタ認知知識の表示」がオンの場合
         // 左に自分の推論結果、右に他者の元のメタ認知を表示
-        const showDual = isPeerMetaCognitionModeRef.current && isViewingPeerMetaKnowledgeRef.current && info.ownLabel && info.peerLabel;
+        const showDual = (
+          (isPeerMetaCognitionModeRef.current || isComparisonActivityModeRef.current) &&
+          isViewingPeerMetaKnowledgeRef.current &&
+          info.ownLabel &&
+          info.peerLabel
+        );
         
         if (showDual) {
           // 左右に並べて2つ表示
@@ -681,8 +729,8 @@ export default function NetworkVisualization({
       
       // 表示に使用するメタ認知情報を決定
       let metaSource: string | null = null;
-      if (isPeerMetaCognitionMode) {
-        // 「メタ認知的推察活動」モードの場合
+      if (isPeerMetaCognitionMode || isComparisonActivityMode) {
+        // 「メタ認知的推察活動」モードまたは「比較活動」モードの場合
         if (isViewingPeerMetaKnowledge) {
           // 「他者の発揮したメタ認知知識の表示」がオンの場合
           // 両方の情報を保持し、デフォルトは自分の推論結果
@@ -755,7 +803,7 @@ export default function NetworkVisualization({
     if (network) {
       try { network.redraw(); } catch (e) {}
     }
-  }, [semanticData, currentSlideIndex, getRowTripleId, shouldUseMetaInferenceMeta, resolveSubjectId, resolveObjectId, isPeerMetaCognitionMode, isViewingPeerMetaKnowledge]);
+  }, [semanticData, currentSlideIndex, getRowTripleId, shouldUseMetaInferenceMeta, resolveSubjectId, resolveObjectId, isPeerMetaCognitionMode, isComparisonActivityMode, isViewingPeerMetaKnowledge]);
 
   const getBaseNodeColor = useCallback((nodeId: string) => {
     const preferred = semanticNodeColorOverrides.current?.[nodeId];
@@ -918,12 +966,25 @@ export default function NetworkVisualization({
           if (!isInferenceContext) {
             effectiveVisibility = adjustedBaseVisibility;
           }
+          
+          // 「比較活動」モードでの顕在性比較
+          // ownVisibilityByEdgeIdとpeerVisibilityByEdgeIdを使って比較
+          const ownVis = ownVisibilityByEdgeId.get(tripleId) || '';
+          const peerVis = peerVisibilityByEdgeId.get(tripleId) || '';
+          const hasComparisonVisibilityMismatch = Boolean(
+            isComparisonActivityMode &&
+            isViewingPeerMetaKnowledge &&
+            ownVis &&
+            peerVis &&
+            ownVis !== peerVis
+          );
+          
           let hasVisibilityMismatch = Boolean(
             (isViewingPeerMetaKnowledge || isPeerInferenceResultDisplayMode) &&
             inferredVisibility &&
             adjustedBaseVisibility &&
             inferredVisibility !== adjustedBaseVisibility
-          );
+          ) || hasComparisonVisibilityMismatch;
           const metaSource = (() => {
             if (shouldUseMetaInferenceMeta) {
               const map = effectiveInferenceMetaByTriple as Map<string, string> | undefined;
@@ -987,9 +1048,15 @@ export default function NetworkVisualization({
           let edgeWidth = hasVisibilityMismatch ? 6 : 2;
           let hoverWidth = hasVisibilityMismatch ? 7 : 4;
           let selectionWidth = hasVisibilityMismatch ? 7 : 4;
-          let mismatchTooltip = hasVisibilityMismatch
-            ? `顕在性の差異\n推察: ${describeVisibility(inferredVisibility)} / 他者: ${describeVisibility(baseVisibility)}`
-            : undefined;
+          let mismatchTooltip = (() => {
+            if (hasComparisonVisibilityMismatch) {
+              return `顕在性の差異\n自分: ${describeVisibility(ownVis)} / 他者: ${describeVisibility(peerVis)}`;
+            }
+            if (hasVisibilityMismatch && inferredVisibility && adjustedBaseVisibility) {
+              return `顕在性の差異\n推察: ${describeVisibility(inferredVisibility)} / 他者: ${describeVisibility(adjustedBaseVisibility)}`;
+            }
+            return undefined;
+          })();
           if (forceNeutralEdges) {
             effectiveVisibility = '';
             inferredVisibility = '';
@@ -1161,7 +1228,11 @@ export default function NetworkVisualization({
     resolveObjectId,
     resolveSubjectLabel,
     resolveObjectLabel,
-    nodePositionsByLabel
+    nodePositionsByLabel,
+    ownVisibilityByEdgeId,
+    peerVisibilityByEdgeId,
+    isComparisonActivityMode,
+    isViewingPeerMetaKnowledge
   ]);
 
   useEffect(() => {
@@ -1690,8 +1761,8 @@ export default function NetworkVisualization({
           
           try {
             // ノードが優先：ノードがクリックされた場合は、ノードラベルを編集
-            // 比較モード中は編集操作を受け付けない
-            if (isComparisonActivityMode) {
+            // 比較モード中またはreadOnlyモード中は編集操作を受け付けない
+            if (isComparisonActivityMode || readOnlyRef.current) {
               return;
             }
             if (params.nodes && params.nodes.length > 0) {
@@ -1732,7 +1803,7 @@ export default function NetworkVisualization({
                 const left = params.pointer && params.pointer.DOM ? (params.pointer.DOM.x || 0) : 0;
                 const top = params.pointer && params.pointer.DOM ? (params.pointer.DOM.y || 0) : 0;
                 // 編集不可モードのときはラベル編集を開始しない
-                if (isComparisonActivityMode) return;
+                if (isComparisonActivityMode || readOnlyRef.current) return;
                 setEditingEdgeIdRef.current(edgeId);
                 setEditingEdgeValueRef.current(label);
                 setEditingEdgeStyleRef.current({ left: left - 60, top: top - 12 });
@@ -3479,14 +3550,14 @@ export default function NetworkVisualization({
           <EdgeContextMenu
             x={edgeContextMenu.x}
             y={edgeContextMenu.y}
-            showVisibilityOptions={showVisibilityMenu}
-            onSelectVisibility={allowVisibilitySelection ? handleEdgeVisibilitySelection : undefined}
-            onDelete={isComparisonActivityMode ? undefined : handleDeleteEdge}
+            showVisibilityOptions={showVisibilityMenu && !readOnly}
+            onSelectVisibility={(allowVisibilitySelection && !readOnly) ? handleEdgeVisibilitySelection : undefined}
+            onDelete={(isComparisonActivityMode || readOnly) ? undefined : handleDeleteEdge}
             onClose={handleEdgeContextMenuClose}
             onMetaCognition={handleEdgeOpenMetaCognition}
           />
         )}
-        {nodeContextMenu && (
+        {nodeContextMenu && !readOnly && (
           <NodeContextMenu
             x={nodeContextMenu.x}
             y={nodeContextMenu.y}

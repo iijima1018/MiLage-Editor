@@ -748,6 +748,7 @@ const UnifiedSemanticEditor = ({
   peerStandaloneNodes,
   peerMetaCognitionUser,
   peerTableEdges = [],
+  ownTableEdges = [],
   hidePeerMetaColumns,
   tableView = 'curriculum' as SemanticTableViewMode,
   onTableViewToggle,
@@ -2622,6 +2623,9 @@ const UnifiedSemanticEditor = ({
           nodePositionsByLabel={nodePositions}
           forceNeutralEdges={isPeerComparisonJsonImportMode}
           allowEdgeLinkingInReadOnly={isPeerComparisonJsonImportMode}
+          ownTableEdges={ownTableEdges}
+          peerTableEdges={peerTableEdges}
+          readOnly={isPeerInferenceResultDisplayMode || isViewingPeerMetaKnowledge}
         />
       </div>
     </div>
@@ -3700,6 +3704,10 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
   };
 
   const shouldShowPeerNotes = Boolean(showPeerNotes && peerRowContextNotes);
+  
+  // 「比較活動」または「メタ認知的推察活動」モードで「他者のメタ認知知識の表示」がオン時に
+  // 左右二分割（左=自分の緑、右=他者の青）表示にするかどうか
+  const shouldShowDualPanel = shouldShowPeerNotes;
 
   const buildFieldLayoutClass = (includePeerNotes: boolean, includePeerInference: boolean) => {
     const base = ['space-y-1'];
@@ -3909,6 +3917,108 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
           const peerNotes = shouldShowPeerNotes ? getPeerAreaNotes(areaMenu.index) : null;
           const inferenceNotes = getPeerInferenceAreaNotes(areaMenu.index);
           const showPeerInferenceNotes = Boolean(inferenceNotes);
+          
+          // 左右二分割表示の場合
+          if (shouldShowDualPanel && (peerNotes || inferenceNotes)) {
+            return (
+              <>
+                {/* 左右二分割ヘッダー */}
+                <div className="grid grid-cols-2 gap-3 mb-2">
+                  <div className="text-center py-1 bg-green-50 border border-green-200 rounded text-xs font-semibold text-green-700">
+                    自分の記録
+                  </div>
+                  <div className="text-center py-1 bg-blue-50 border border-blue-200 rounded text-xs font-semibold text-blue-700">
+                    他者の記録（閲覧のみ）
+                  </div>
+                </div>
+                
+                {/* Goal field - 左右二分割 */}
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-gray-600 flex items-center gap-1 flex-wrap">
+                    <span className="text-blue-600 text-sm font-bold">①</span>
+                    <span>テキストに書かれていなくても</span>
+                    <span className="text-blue-600 font-semibold">「　　　」</span>
+                    <span>を読み取れるようにする</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    {/* 左：自分（緑） */}
+                    <div className="bg-green-50 border border-green-200 rounded-md p-2">
+                      <input
+                        type="text"
+                        value={notes.goal}
+                        onChange={(e) => handleDraftNoteChange(areaMenu.index, 'goal', e)}
+                        onBlur={() => handleNoteBlur(areaMenu.index, 'goal')}
+                        placeholder="例：問題の解決方法"
+                        className="w-full border border-green-300 rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-green-400 bg-white"
+                      />
+                    </div>
+                    {/* 右：他者（青） */}
+                    <div className="bg-blue-50 border border-blue-200 rounded-md p-2">
+                      <div className="text-[12px] text-blue-800 whitespace-pre-wrap min-h-[28px]">
+                        {(peerNotes?.goal || inferenceNotes?.goal)?.trim() || '未入力'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                
+                {/* Means field - 左右二分割 */}
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                    <span className="text-blue-600 text-sm font-bold">②</span>
+                    <span>何を考えることで①を達成することにつながるか</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    {/* 左：自分（緑） */}
+                    <div className="bg-green-50 border border-green-200 rounded-md p-2">
+                      <textarea
+                        value={notes.means}
+                        onChange={(e) => handleDraftNoteChange(areaMenu.index, 'means', e)}
+                        onBlur={() => handleNoteBlur(areaMenu.index, 'means')}
+                        placeholder="例：代案の比較や条件の整理"
+                        className="w-full border border-green-300 rounded text-sm p-2 focus:outline-none focus:ring-2 focus:ring-green-400 bg-white"
+                        rows={3}
+                      />
+                    </div>
+                    {/* 右：他者（青） */}
+                    <div className="bg-blue-50 border border-blue-200 rounded-md p-2">
+                      <div className="text-[12px] text-blue-800 whitespace-pre-wrap min-h-[72px]">
+                        {(peerNotes?.means || inferenceNotes?.means)?.trim() || '未入力'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                
+                {/* Reason field - 左右二分割 */}
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
+                    <span className="text-blue-600 text-sm font-bold">③</span>
+                    <span>①を読み取るために②を考えることが有効な理由</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    {/* 左：自分（緑） */}
+                    <div className="bg-green-50 border border-green-200 rounded-md p-2">
+                      <textarea
+                        value={notes.reason}
+                        onChange={(e) => handleDraftNoteChange(areaMenu.index, 'reason', e)}
+                        onBlur={() => handleNoteBlur(areaMenu.index, 'reason')}
+                        placeholder="例：意思決定を追体験できるため"
+                        className="w-full border border-green-300 rounded text-sm p-2 focus:outline-none focus:ring-2 focus:ring-green-400 bg-white"
+                        rows={2}
+                      />
+                    </div>
+                    {/* 右：他者（青） */}
+                    <div className="bg-blue-50 border border-blue-200 rounded-md p-2">
+                      <div className="text-[12px] text-blue-800 whitespace-pre-wrap min-h-[48px]">
+                        {(peerNotes?.reason || inferenceNotes?.reason)?.trim() || '未入力'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            );
+          }
+          
+          // 通常表示（他者のノートがない場合）
           const fieldLayoutClass = buildFieldLayoutClass(shouldShowPeerNotes, showPeerInferenceNotes);
           return (
             <>
@@ -4268,7 +4378,18 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   const [pendingMetaInferenceNotes, setPendingMetaInferenceNotes] = useState<Map<string, { goal: string; means: string; reason: string }>>(new Map());
   const [pendingMetaInferenceAttributes, setPendingMetaInferenceAttributes] = useState<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number }>>(new Map());
   const metaInferenceRowsRef = useRef<PeerTripleRecord[]>([]);
+  const pendingMetaInferenceAttributesRef = useRef<Map<string, { visibility?: 'explicit' | 'implicit'; slideIndex?: number; startLine?: number; endLine?: number }>>(new Map());
   const latestMetaInferenceRefreshIdRef = useRef(0);
+  
+  // 「他者のメタ認知知識の表示」用: 自分のphase=0のデータを保持
+  const [ownPhase0Markdown, setOwnPhase0Markdown] = useState<string>('');
+  const [ownPhase0Slides, setOwnPhase0Slides] = useState<any[]>([]);
+  const [ownPhase0TableNodes, setOwnPhase0TableNodes] = useState<Array<{ node_id: string; label: string; x?: number; y?: number; phase?: number }>>([]);
+  const [ownPhase0TableEdges, setOwnPhase0TableEdges] = useState<Array<{ edge_id: string; label: string; source_node_id: string; target_node_id: string; visibility?: string; phase?: number }>>([]);
+  const [ownPhase0TableEdgePositions, setOwnPhase0TableEdgePositions] = useState<Array<{ edge_id: string; slide_id: number; highlight_line: number; phase?: number }>>([]);
+  const [ownPhase0TableEdgeMetacognition, setOwnPhase0TableEdgeMetacognition] = useState<Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string; phase?: number }>>([]);
+  const [ownPhase0NetworkNodePositions, setOwnPhase0NetworkNodePositions] = useState<Record<string, { x: number; y: number }>>({});
+  
   const semanticDataFromTables = useMemo(() => {
     return buildSemanticDataFromNormalizedTables(
       tableNodes || [],
@@ -4277,6 +4398,20 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       tableEdgeMetacognition || []
     );
   }, [tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition]);
+  
+  // 自分のphase=0のsemanticData（「他者のメタ認知知識の表示」用）
+  const ownPhase0SemanticData = useMemo(() => {
+    if (ownPhase0TableNodes.length === 0 && ownPhase0TableEdges.length === 0) {
+      return {};
+    }
+    return buildSemanticDataFromNormalizedTables(
+      ownPhase0TableNodes || [],
+      ownPhase0TableEdges || [],
+      ownPhase0TableEdgePositions || [],
+      ownPhase0TableEdgeMetacognition || []
+    );
+  }, [ownPhase0TableNodes, ownPhase0TableEdges, ownPhase0TableEdgePositions, ownPhase0TableEdgeMetacognition]);
+  
   const editorSemanticData = useMemo(() => {
     return Object.keys(semanticDataFromTables || {}).length > 0
       ? semanticDataFromTables
@@ -4418,6 +4553,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   useEffect(() => {
     metaInferenceRowsRef.current = metaInferenceRows;
   }, [metaInferenceRows]);
+
+  useEffect(() => {
+    pendingMetaInferenceAttributesRef.current = pendingMetaInferenceAttributes;
+  }, [pendingMetaInferenceAttributes]);
 
   useEffect(() => {
     if (!pendingMetaInferenceAttributes.size) {
@@ -5111,19 +5250,37 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     if (!force && !hasUserEditedRef.current && hasExistingTables && nextEmpty) {
       return;
     }
-    setTableNodes(nextTables.nodes);
-    setTableEdges(nextTables.edges);
-    setTableEdgePositions(nextTables.edgePositions);
-    setTableEdgeMetacognition(nextTables.edgeMetacognition);
+    
+    // 実際にデータが変わった場合のみsetStateを呼ぶ（不要な再レンダリングを防ぐ）
+    const nodesChanged = JSON.stringify(nextTables.nodes) !== JSON.stringify(tableNodes);
+    const edgesChanged = JSON.stringify(nextTables.edges) !== JSON.stringify(tableEdges);
+    const positionsChanged = JSON.stringify(nextTables.edgePositions) !== JSON.stringify(tableEdgePositions);
+    const metacognitionChanged = JSON.stringify(nextTables.edgeMetacognition) !== JSON.stringify(tableEdgeMetacognition);
+    
+    if (nodesChanged) {
+      setTableNodes(nextTables.nodes);
+    }
+    if (edgesChanged) {
+      setTableEdges(nextTables.edges);
+    }
+    if (positionsChanged) {
+      setTableEdgePositions(nextTables.edgePositions);
+    }
+    if (metacognitionChanged) {
+      setTableEdgeMetacognition(nextTables.edgeMetacognition);
+    }
   }, [buildTablesFromSemanticData, tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition]);
 
+  // semanticDataが変更されたときにtable系のステートを同期
+  // 以前は hasSemanticRows && !hasTables の条件でのみ同期していたが、
+  // これだと新しいエッジがsemanticDataに追加されてもtableEdgesに反映されず、DBに保存されなかった
   useEffect(() => {
     const hasSemanticRows = Object.values(semanticData || {}).some((rows: any) => Array.isArray(rows) && rows.length > 0);
-    const hasTables = tableNodes.length > 0 || tableEdges.length > 0 || tableEdgePositions.length > 0 || tableEdgeMetacognition.length > 0;
-    if (hasSemanticRows && !hasTables) {
-      syncTablesFromSemanticData(semanticData);
+    if (hasSemanticRows) {
+      // semanticDataからテーブルを再構築（強制同期）
+      syncTablesFromSemanticData(semanticData, true);
     }
-  }, [semanticData, tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition, syncTablesFromSemanticData]);
+  }, [semanticData, syncTablesFromSemanticData]);
 
   useEffect(() => {
     if (!Array.isArray(standaloneNodes) || standaloneNodes.length === 0) return;
@@ -5980,8 +6137,25 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
 
     const inferenceNote = metaInferenceNoteByTriple.get(tripleId) || { goal: '', means: '', reason: '' };
 
-    let startLine = Number(targetRow?.startLine ?? targetRow?.start_line ?? 0) || 0;
-    let endLine = Number(targetRow?.endLine ?? targetRow?.end_line ?? startLine) || startLine;
+    // 既存の範囲を取得（refを使用して最新の値を参照）
+    const existingAttrs = pendingMetaInferenceAttributesRef.current.get(tripleId);
+    const existingRow = metaInferenceRowsRef.current.find(row => row.tripleId === tripleId);
+    let existingStartLine = existingAttrs?.startLine ?? existingRow?.startLine ?? 0;
+    let existingEndLine = existingAttrs?.endLine ?? existingRow?.endLine ?? existingStartLine;
+    
+    console.log('[persistMetaInferenceVisibility] Existing data:', {
+      tripleId,
+      existingAttrs,
+      existingRow: existingRow ? { startLine: existingRow.startLine, endLine: existingRow.endLine } : null,
+      existingStartLine,
+      existingEndLine,
+      pendingMapSize: pendingMetaInferenceAttributesRef.current.size,
+      rowsRefLength: metaInferenceRowsRef.current.length
+    });
+    
+    // 新しい行範囲を取得
+    let newStartLine = Number(targetRow?.startLine ?? targetRow?.start_line ?? 0) || 0;
+    let newEndLine = Number(targetRow?.endLine ?? targetRow?.end_line ?? newStartLine) || newStartLine;
     if (Array.isArray(context.lineRanges) && context.lineRanges.length > 0) {
       const starts = context.lineRanges
         .map((range) => (typeof range.start === 'number' ? range.start : NaN))
@@ -5990,11 +6164,33 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         .map((range) => (typeof range.end === 'number' ? range.end : NaN))
         .filter((value) => Number.isFinite(value));
       if (starts.length > 0) {
-        startLine = Math.min(...starts);
+        newStartLine = Math.min(...starts);
       }
       if (ends.length > 0) {
-        endLine = Math.max(...ends);
+        newEndLine = Math.max(...ends);
       }
+    }
+    
+    console.log('[persistMetaInferenceVisibility] New line range from context:', {
+      contextLineRanges: context.lineRanges,
+      newStartLine,
+      newEndLine
+    });
+
+    // 既存の範囲と新しい範囲をマージ（連続していなくても全体を包含する範囲に）
+    // 既存の範囲が有効な場合（0より大きい）のみマージ
+    let startLine = newStartLine;
+    let endLine = newEndLine;
+    if (existingStartLine > 0 && existingEndLine > 0) {
+      // 既存の範囲と新しい範囲の両方を包含する範囲を計算
+      // 1行目と3行目を対応づける場合は startLine=1, endLine=3 になる
+      startLine = Math.min(existingStartLine, newStartLine);
+      endLine = Math.max(existingEndLine, newEndLine);
+      console.log('[persistMetaInferenceVisibility] Merging line ranges:', {
+        existing: { start: existingStartLine, end: existingEndLine },
+        new: { start: newStartLine, end: newEndLine },
+        merged: { start: startLine, end: endLine }
+      });
     }
 
     try {
@@ -6044,6 +6240,8 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
           startLine,
           endLine
         });
+        // refも即座に更新（次の呼び出しで最新の値を参照できるように）
+        pendingMetaInferenceAttributesRef.current = next;
         return next;
       });
       setMetaInferenceRows((prevRows) => {
@@ -6069,30 +6267,35 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
             metaCognition3: inferenceNote.reason || row.metaCognition3 || ''
           } as PeerTripleRecord;
         });
+        let result: PeerTripleRecord[];
         if (found) {
-          return updated;
+          result = updated;
+        } else {
+          const newRecord: PeerTripleRecord = {
+            ownUsername: username,
+            peerUsername: targetPeerUser,
+            tripleId,
+            slideIndex: selectionSlideIndex,
+            startLine,
+            endLine,
+            subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
+            subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
+            predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
+            object: String(targetRow?.object ?? targetRow?.object_text ?? ''),
+            objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? 0) || 0,
+            visibility: mode,
+            metaCognition: metaInferenceMetaByTriple.get(tripleId) || '',
+            metaCognition1: inferenceNote.goal || '',
+            metaCognition2: inferenceNote.means || '',
+            metaCognition3: inferenceNote.reason || '',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+          result = [...prevRows, newRecord];
         }
-        const newRecord: PeerTripleRecord = {
-          ownUsername: username,
-          peerUsername: targetPeerUser,
-          tripleId,
-          slideIndex: selectionSlideIndex,
-          startLine,
-          endLine,
-          subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
-          subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
-          predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
-          object: String(targetRow?.object ?? targetRow?.object_text ?? ''),
-          objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? 0) || 0,
-          visibility: mode,
-          metaCognition: metaInferenceMetaByTriple.get(tripleId) || '',
-          metaCognition1: inferenceNote.goal || '',
-          metaCognition2: inferenceNote.means || '',
-          metaCognition3: inferenceNote.reason || '',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-        return [...prevRows, newRecord];
+        // refも即座に更新（次の呼び出しで最新の値を参照できるように）
+        metaInferenceRowsRef.current = result;
+        return result;
       });
       if (!isPeerMetaCognitionMode) {
         refreshMetaInferenceRows(username, targetPeerUser);
@@ -6431,18 +6634,150 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
 
   const handlePeerInferenceResultUserSelect = useCallback(async (authorUsername: string) => {
     setPeerInferenceAuthorFilter(authorUsername);
-    setIsPeerInferenceResultDisplayMode(true);
     peerInferenceUserPendingRef.current = false;
-  }, []);
+    
+    // 自分のphase=0のデータを読み込んで表示
+    if (username) {
+      try {
+        const ownPhase0State = await loadEditorStateApi(username, 0);
+        if (ownPhase0State) {
+          // phase=0のmarkdownとslidesを保存
+          const phase0Markdown = ownPhase0State.markdown || '';
+          const phase0Slides = parseMarkdown(phase0Markdown);
+          setOwnPhase0Markdown(phase0Markdown);
+          setOwnPhase0Slides(phase0Slides);
+          
+          // phase=0のネットワークデータを保存
+          const phase0Nodes = (ownPhase0State.nodes || []).filter((node: any) => Number(node?.phase ?? 0) === 0);
+          const phase0Edges = (ownPhase0State.edges || []).filter((edge: any) => Number(edge?.phase ?? 0) === 0);
+          const phase0EdgePositions = (ownPhase0State.edgePositions || []).filter((pos: any) => Number(pos?.phase ?? 0) === 0);
+          const phase0EdgeMetacognition = (ownPhase0State.edgeMetacognition || []).filter((meta: any) => Number(meta?.phase ?? 0) === 0);
+          setOwnPhase0TableNodes(phase0Nodes);
+          setOwnPhase0TableEdges(phase0Edges);
+          setOwnPhase0TableEdgePositions(phase0EdgePositions);
+          setOwnPhase0TableEdgeMetacognition(phase0EdgeMetacognition);
+          setOwnPhase0NetworkNodePositions(ownPhase0State.networkNodePositions || {});
+          
+          // 表示をphase=0に切り替え（編集はできない）
+          setSlides(phase0Slides);
+          setMarkdown(phase0Markdown);
+          setTableNodes(phase0Nodes);
+          setTableEdges(phase0Edges);
+          setTableEdgePositions(phase0EdgePositions);
+          setTableEdgeMetacognition(phase0EdgeMetacognition);
+          setNetworkNodePositions(ownPhase0State.networkNodePositions || {});
+          
+          console.log('[handlePeerInferenceResultUserSelect] Loaded own phase=0 data:', {
+            markdown: phase0Markdown.length,
+            slides: phase0Slides.length,
+            nodes: phase0Nodes.length,
+            edges: phase0Edges.length,
+            positions: phase0EdgePositions.length,
+            metacognition: phase0EdgeMetacognition.length
+          });
+        }
+      } catch (error) {
+        console.error('[handlePeerInferenceResultUserSelect] Failed to load own phase=0 data:', error);
+      }
+    }
+    
+    setIsPeerInferenceResultDisplayMode(true);
+  }, [username, currentPhase]);
 
-  const handlePeerMetaKnowledgeDisplayToggle = useCallback((checked: boolean) => {
+  const handlePeerMetaKnowledgeDisplayToggle = useCallback(async (checked: boolean) => {
     if (!isComparisonActivityMode) {
       return;
     }
+    
+    if (checked && username) {
+      // オンにした時、自分のphase=0のデータを読み込んで表示
+      try {
+        const ownPhase0State = await loadEditorStateApi(username, 0);
+        if (ownPhase0State) {
+          // phase=0のmarkdownとslidesを保存
+          const phase0Markdown = ownPhase0State.markdown || '';
+          const phase0Slides = parseMarkdown(phase0Markdown);
+          setOwnPhase0Markdown(phase0Markdown);
+          setOwnPhase0Slides(phase0Slides);
+          
+          // phase=0のネットワークデータを保存
+          const phase0Nodes = (ownPhase0State.nodes || []).filter((node: any) => Number(node?.phase ?? 0) === 0);
+          const phase0Edges = (ownPhase0State.edges || []).filter((edge: any) => Number(edge?.phase ?? 0) === 0);
+          const phase0EdgePositions = (ownPhase0State.edgePositions || []).filter((pos: any) => Number(pos?.phase ?? 0) === 0);
+          const phase0EdgeMetacognition = (ownPhase0State.edgeMetacognition || []).filter((meta: any) => Number(meta?.phase ?? 0) === 0);
+          setOwnPhase0TableNodes(phase0Nodes);
+          setOwnPhase0TableEdges(phase0Edges);
+          setOwnPhase0TableEdgePositions(phase0EdgePositions);
+          setOwnPhase0TableEdgeMetacognition(phase0EdgeMetacognition);
+          setOwnPhase0NetworkNodePositions(ownPhase0State.networkNodePositions || {});
+          
+          // 表示をphase=0に切り替え（編集はできない）
+          setSlides(phase0Slides);
+          setMarkdown(phase0Markdown);
+          setTableNodes(phase0Nodes);
+          setTableEdges(phase0Edges);
+          setTableEdgePositions(phase0EdgePositions);
+          setTableEdgeMetacognition(phase0EdgeMetacognition);
+          setNetworkNodePositions(ownPhase0State.networkNodePositions || {});
+          
+          console.log('[handlePeerMetaKnowledgeDisplayToggle] Loaded own phase=0 data:', {
+            markdown: phase0Markdown.length,
+            slides: phase0Slides.length,
+            nodes: phase0Nodes.length,
+            edges: phase0Edges.length,
+            positions: phase0EdgePositions.length,
+            metacognition: phase0EdgeMetacognition.length
+          });
+        }
+      } catch (error) {
+        console.error('[handlePeerMetaKnowledgeDisplayToggle] Failed to load own phase=0 data:', error);
+      }
+    } else if (!checked && username) {
+      // オフにした時、phase=1（最新）のデータをDBから再読み込みして編集可能にする
+      try {
+        const currentPhaseState = await loadEditorStateApi(username, currentPhase);
+        if (currentPhaseState) {
+          const latestMarkdown = currentPhaseState.markdown || '';
+          const latestSlides = parseMarkdown(latestMarkdown);
+          const latestNodes = (currentPhaseState.nodes || []).filter((node: any) => Number(node?.phase ?? 0) === currentPhase);
+          const latestEdges = (currentPhaseState.edges || []).filter((edge: any) => Number(edge?.phase ?? 0) === currentPhase);
+          const latestEdgePositions = (currentPhaseState.edgePositions || []).filter((pos: any) => Number(pos?.phase ?? 0) === currentPhase);
+          const latestEdgeMetacognition = (currentPhaseState.edgeMetacognition || []).filter((meta: any) => Number(meta?.phase ?? 0) === currentPhase);
+          
+          // 最新の状態に戻す
+          setSlides(latestSlides);
+          setMarkdown(latestMarkdown);
+          setTableNodes(latestNodes);
+          setTableEdges(latestEdges);
+          setTableEdgePositions(latestEdgePositions);
+          setTableEdgeMetacognition(latestEdgeMetacognition);
+          setNetworkNodePositions(currentPhaseState.networkNodePositions || {});
+          
+          console.log('[handlePeerMetaKnowledgeDisplayToggle] Restored phase=' + currentPhase + ' data:', {
+            markdown: latestMarkdown.length,
+            slides: latestSlides.length,
+            nodes: latestNodes.length,
+            edges: latestEdges.length
+          });
+        }
+      } catch (error) {
+        console.error('[handlePeerMetaKnowledgeDisplayToggle] Failed to reload current phase data:', error);
+      }
+      
+      // phase=0データをクリア
+      setOwnPhase0Markdown('');
+      setOwnPhase0Slides([]);
+      setOwnPhase0TableNodes([]);
+      setOwnPhase0TableEdges([]);
+      setOwnPhase0TableEdgePositions([]);
+      setOwnPhase0TableEdgeMetacognition([]);
+      setOwnPhase0NetworkNodePositions({});
+    }
+    
     setIsPeerMetaKnowledgeDisplayMode(checked);
-  }, [isComparisonActivityMode]);
+  }, [isComparisonActivityMode, username, currentPhase]);
 
-  const handlePeerInferenceResultDisplayToggle = useCallback((checked: boolean) => {
+  const handlePeerInferenceResultDisplayToggle = useCallback(async (checked: boolean) => {
     if (checked) {
       setIsPeerInferenceResultDisplayMode(true);
       openPeerInferenceUserModal(true);
@@ -6451,8 +6786,50 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       setIsPeerInferenceResultDisplayMode(false);
       setPeerInferenceAuthorFilter(null);
       setIncomingPeerInferenceRows([]);
+      
+      // オフにした時、phase=1（最新）のデータをDBから再読み込みして編集可能にする
+      if (username) {
+        try {
+          const currentPhaseState = await loadEditorStateApi(username, currentPhase);
+          if (currentPhaseState) {
+            const latestMarkdown = currentPhaseState.markdown || '';
+            const latestSlides = parseMarkdown(latestMarkdown);
+            const latestNodes = (currentPhaseState.nodes || []).filter((node: any) => Number(node?.phase ?? 0) === currentPhase);
+            const latestEdges = (currentPhaseState.edges || []).filter((edge: any) => Number(edge?.phase ?? 0) === currentPhase);
+            const latestEdgePositions = (currentPhaseState.edgePositions || []).filter((pos: any) => Number(pos?.phase ?? 0) === currentPhase);
+            const latestEdgeMetacognition = (currentPhaseState.edgeMetacognition || []).filter((meta: any) => Number(meta?.phase ?? 0) === currentPhase);
+            
+            // 最新の状態に戻す
+            setSlides(latestSlides);
+            setMarkdown(latestMarkdown);
+            setTableNodes(latestNodes);
+            setTableEdges(latestEdges);
+            setTableEdgePositions(latestEdgePositions);
+            setTableEdgeMetacognition(latestEdgeMetacognition);
+            setNetworkNodePositions(currentPhaseState.networkNodePositions || {});
+            
+            console.log('[handlePeerInferenceResultDisplayToggle] Restored phase=' + currentPhase + ' data:', {
+              markdown: latestMarkdown.length,
+              slides: latestSlides.length,
+              nodes: latestNodes.length,
+              edges: latestEdges.length
+            });
+          }
+        } catch (error) {
+          console.error('[handlePeerInferenceResultDisplayToggle] Failed to reload current phase data:', error);
+        }
+        
+        // phase=0データをクリア
+        setOwnPhase0Markdown('');
+        setOwnPhase0Slides([]);
+        setOwnPhase0TableNodes([]);
+        setOwnPhase0TableEdges([]);
+        setOwnPhase0TableEdgePositions([]);
+        setOwnPhase0TableEdgeMetacognition([]);
+        setOwnPhase0NetworkNodePositions({});
+      }
     }
-  }, [openPeerInferenceUserModal]);
+  }, [openPeerInferenceUserModal, username, currentPhase]);
 
 const applyImportedEditorState = useCallback((payload: any) => {
     if (!payload || typeof payload !== 'object') {
@@ -11382,10 +11759,11 @@ const applyImportedEditorState = useCallback((payload: any) => {
                   onDrop={handleSlideDrop}
                 >
                   {/* ここをcontentEditableにしてスライドの内容を直接編集できるようにします。
-                      編集後は markdown を更新してスライドを再生成します。 */}
+                      編集後は markdown を更新してスライドを再生成します。
+                      「他者のメタ認知的推察活動の結果を表示」または「他者の発揮したメタ認知知識の表示」がオンの時は編集不可 */}
                   <div
                     className="w-full h-full text-lg leading-7 outline-none"
-                    contentEditable
+                    contentEditable={!isPeerInferenceResultDisplayMode && !isViewingPeerMetaKnowledge && !isPeerMetaCognitionMode}
                     suppressContentEditableWarning
                     onDragOver={handleSemanticRowDragOverOnSlide}
                     onDrop={handleSemanticRowDropOnSlide}
@@ -11773,6 +12151,7 @@ const applyImportedEditorState = useCallback((payload: any) => {
                 peerStandaloneNodes={peerStandaloneNodes}
                 peerMetaCognitionUser={peerMetaCognitionUser}
                 peerTableEdges={peerTableEdges}
+                ownTableEdges={isViewingPeerMetaKnowledge && ownPhase0TableEdges.length > 0 ? ownPhase0TableEdges : tableEdges}
                 hidePeerMetaColumns={shouldHidePeerMetaNotes}
                 metaInferenceRows={displayMetaInferenceRows}
                 comparisonActivityUser={comparisonActivityUser}
