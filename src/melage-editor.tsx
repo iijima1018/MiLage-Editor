@@ -6773,6 +6773,24 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       } catch (error) {
         console.error('[handlePeerMetaKnowledgeDisplayToggle] Failed to load own phase=0 data:', error);
       }
+      
+      // 比較対象ユーザーのphase=0エッジメタ認知データもロード
+      if (comparisonActivityUser) {
+        try {
+          const peerState = await loadEditorStateApi(comparisonActivityUser, 0);
+          if (peerState) {
+            const peerEdgeMetacognition = (peerState.edgeMetacognition || []).filter((meta: any) => Number(meta?.phase ?? 0) === 0);
+            setPeerTableEdgeMetacognition(peerEdgeMetacognition);
+            console.log('[handlePeerMetaKnowledgeDisplayToggle] Loaded peer phase=0 edgeMetacognition:', {
+              user: comparisonActivityUser,
+              count: peerEdgeMetacognition.length,
+              data: peerEdgeMetacognition
+            });
+          }
+        } catch (error) {
+          console.error('[handlePeerMetaKnowledgeDisplayToggle] Failed to load peer phase=0 edgeMetacognition:', error);
+        }
+      }
     } else if (!checked && username) {
       // オフにした時、phase=1（最新）のデータをDBから再読み込みして編集可能にする
       try {
@@ -6813,10 +6831,12 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       setOwnPhase0TableEdgePositions([]);
       setOwnPhase0TableEdgeMetacognition([]);
       setOwnPhase0NetworkNodePositions({});
+      // 比較対象ユーザーのエッジメタ認知データもクリア
+      setPeerTableEdgeMetacognition([]);
     }
     
     setIsPeerMetaKnowledgeDisplayMode(checked);
-  }, [isComparisonActivityMode, username, currentPhase]);
+  }, [isComparisonActivityMode, username, currentPhase, comparisonActivityUser]);
 
   const handlePeerInferenceResultDisplayToggle = useCallback(async (checked: boolean) => {
     if (checked) {
@@ -7129,20 +7149,20 @@ const applyImportedEditorState = useCallback((payload: any) => {
       setPeerTableEdgePositions([]);
       setPeerTableEdgeMetacognition([]);
       
-      // 自身のデータを再読み込み（phase=0のデータを取得）
+      // 自身のデータを再読み込み（現在のphaseのデータを取得）
       if (username) {
         try {
-          const restored = await loadEditorStateApi(username, 0);
+          const restored = await loadEditorStateApi(username, currentPhase);
           if (restored) {
-            // phase=0のデータのみをフィルタリング
+            // 現在phaseのデータのみをフィルタリング
             const restoredNodes = (Array.isArray((restored as any).nodes) ? (restored as any).nodes : [])
-              .filter((node: any) => Number(node?.phase ?? 0) === 0);
+              .filter((node: any) => Number(node?.phase ?? 0) === currentPhase);
             const restoredEdges = (Array.isArray((restored as any).edges) ? (restored as any).edges : [])
-              .filter((edge: any) => Number(edge?.phase ?? 0) === 0);
+              .filter((edge: any) => Number(edge?.phase ?? 0) === currentPhase);
             const restoredEdgePositions = (Array.isArray((restored as any).edgePositions) ? (restored as any).edgePositions : [])
-              .filter((pos: any) => Number(pos?.phase ?? 0) === 0);
+              .filter((pos: any) => Number(pos?.phase ?? 0) === currentPhase);
             const restoredEdgeMetacognition = (Array.isArray((restored as any).edgeMetacognition) ? (restored as any).edgeMetacognition : [])
-              .filter((meta: any) => Number(meta?.phase ?? 0) === 0);
+              .filter((meta: any) => Number(meta?.phase ?? 0) === currentPhase);
             const normalizedSemanticData = buildSemanticDataFromNormalizedTables(
               restoredNodes,
               restoredEdges,
