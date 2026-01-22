@@ -244,7 +244,13 @@ app.post('/api/editor/save', (req, res) => {
       `);
     });
 
-    db.run(`DELETE FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${payloadPhase}`);
+    db.run(
+      `DELETE FROM edge_positions
+        WHERE edge_id IN (
+          SELECT edge_id FROM edges WHERE user_id = '${escapedUserId}' AND phase = ${payloadPhase}
+        )
+        AND phase = ${payloadPhase}`
+    );
     (Array.isArray(edgePositions) ? edgePositions : []).forEach((pos) => {
       const edgeId = escapeSql(pos?.edge_id);
       const highlightLine = Number.isFinite(Number(pos?.highlight_line)) ? Number(pos?.highlight_line) : null;
@@ -256,7 +262,13 @@ app.post('/api/editor/save', (req, res) => {
       `);
     });
 
-    db.run(`DELETE FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${payloadPhase}`);
+    db.run(
+      `DELETE FROM edge_metacognition
+        WHERE edge_id IN (
+          SELECT edge_id FROM edges WHERE user_id = '${escapedUserId}' AND phase = ${payloadPhase}
+        )
+        AND phase = ${payloadPhase}`
+    );
     (Array.isArray(edgeMetacognition) ? edgeMetacognition : []).forEach((meta) => {
       const edgeId = escapeSql(meta?.edge_id);
       if (!edgeId) return;
@@ -345,7 +357,10 @@ app.get('/api/editor/load/:username', (req, res) => {
     }
     try {
       const edgePosPhaseResult = db.exec(
-        `SELECT MAX(phase) FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%'`
+        `SELECT MAX(edge_positions.phase)
+         FROM edge_positions
+         INNER JOIN edges ON edge_positions.edge_id = edges.edge_id
+         WHERE edges.user_id = '${escapedUserId}'`
       );
       const edgePosPhase = edgePosPhaseResult[0]?.values?.[0]?.[0];
       if (Number.isFinite(Number(edgePosPhase))) phaseCandidates.push(Number(edgePosPhase));
@@ -354,7 +369,10 @@ app.get('/api/editor/load/:username', (req, res) => {
     }
     try {
       const edgeMetaPhaseResult = db.exec(
-        `SELECT MAX(phase) FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%'`
+        `SELECT MAX(edge_metacognition.phase)
+         FROM edge_metacognition
+         INNER JOIN edges ON edge_metacognition.edge_id = edges.edge_id
+         WHERE edges.user_id = '${escapedUserId}'`
       );
       const edgeMetaPhase = edgeMetaPhaseResult[0]?.values?.[0]?.[0];
       if (Number.isFinite(Number(edgeMetaPhase))) phaseCandidates.push(Number(edgeMetaPhase));
@@ -409,7 +427,11 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const positionsResult = db.exec(
-        `SELECT edge_id, highlight_line, phase FROM edge_positions WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${activePhase} ORDER BY rowid ASC`
+        `SELECT edge_positions.edge_id, edge_positions.highlight_line, edge_positions.phase
+         FROM edge_positions
+         INNER JOIN edges ON edge_positions.edge_id = edges.edge_id
+         WHERE edges.user_id = '${escapedUserId}' AND edge_positions.phase = ${activePhase} AND edges.phase = ${activePhase}
+         ORDER BY edge_positions.rowid ASC`
       );
       if (positionsResult.length > 0 && positionsResult[0].values.length > 0) {
         edgePositions = positionsResult[0].values.map((row) => ({
@@ -425,7 +447,11 @@ app.get('/api/editor/load/:username', (req, res) => {
 
     try {
       const metaResult = db.exec(
-        `SELECT edge_id, meta_text, meta1, meta2, meta3, phase FROM edge_metacognition WHERE edge_id LIKE '${escapedUserId}_%' AND phase = ${activePhase} ORDER BY rowid ASC`
+        `SELECT edge_metacognition.edge_id, edge_metacognition.meta_text, edge_metacognition.meta1, edge_metacognition.meta2, edge_metacognition.meta3, edge_metacognition.phase
+         FROM edge_metacognition
+         INNER JOIN edges ON edge_metacognition.edge_id = edges.edge_id
+         WHERE edges.user_id = '${escapedUserId}' AND edge_metacognition.phase = ${activePhase} AND edges.phase = ${activePhase}
+         ORDER BY edge_metacognition.rowid ASC`
       );
       if (metaResult.length > 0 && metaResult[0].values.length > 0) {
         edgeMetacognition = metaResult[0].values.map((row) => ({

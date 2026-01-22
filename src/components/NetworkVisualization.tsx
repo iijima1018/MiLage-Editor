@@ -300,13 +300,13 @@ export default function NetworkVisualization({
   const emitNodePositions = useCallback(() => {
     // 「メタ認知的推察活動」モード時はノード位置を自分のデータとして保存しない
     // refを使って最新の値を参照（イベントハンドラのキャプチャ問題を回避）
-    if (isPeerMetaCognitionModeRef.current) {
-      console.log('[emitNodePositions] Blocked: isPeerMetaCognitionMode is on');
+    if (isPeerMetaCognitionModeRef.current || isComparisonActivityModeRef.current) {
+      console.warn('[emitNodePositions] Blocked: comparison/peer mode is on');
       return;
     }
     // readOnlyモード時もノード位置を保存しない
     if (readOnlyRef.current) {
-      console.log('[emitNodePositions] Blocked: readOnly is on');
+      console.warn('[emitNodePositions] Blocked: readOnly is on');
       return;
     }
     if (!networkInstanceRef.current || typeof onNodePositionsChangeRef.current !== 'function') {
