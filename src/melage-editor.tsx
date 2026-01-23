@@ -4159,7 +4159,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
               clearSelection();
             }}
           >
-            <h2 className="text-lg font-semibold text-blue-800">メタ認知知識 (Meta-cognitive Knowledge)</h2>
+            <h2 className="text-lg font-semibold text-blue-800">ドメイン固有メタ認知知識の具体例</h2>
             {onShowGeneralStructure && (
               <button
                 className="px-3 py-1 text-sm font-medium bg-blue-500 text-white hover:bg-blue-600 transition-colors rounded"
