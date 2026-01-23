@@ -12096,10 +12096,9 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
           onMouseUp={syncMetaPanelSize}
         >
           <div
-            className="flex items-center justify-between px-3 py-2 border-b bg-gray-50 cursor-move select-none"
+            className="flex items-center justify-end px-3 py-2 border-b bg-gray-50 cursor-move select-none"
             onMouseDown={startMetaPanelDrag}
           >
-            <span className="text-xs font-semibold text-gray-600">メタ認知知識</span>
             <button
               type="button"
               className="text-gray-400 hover:text-red-600 hover:bg-red-50 rounded px-1 text-base leading-none"
