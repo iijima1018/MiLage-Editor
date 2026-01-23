@@ -1832,17 +1832,7 @@ const UnifiedSemanticEditor = ({
     markdown: 'markdown'
   };
   const tableViewLabel = tableViewLabels[tableView] || 'セマンティクス一覧';
-  const tableViewOptions: Array<{ key: SemanticTableViewMode; label: string }> = [
-    { key: 'curriculum', label: 'セマンティクス' },
-    { key: 'meta', label: 'メタ認知推察' },
-    { key: 'nodes', label: 'nodes' },
-    { key: 'edges', label: 'edges' },
-    { key: 'edge_positions', label: 'edge_positions' },
-    { key: 'edge_metacognition', label: 'edge_metacognition' },
-    { key: 'peer_edge_links', label: 'peer_edge_links' },
-    { key: 'peer_edge_metacognition', label: 'peer_edge_metacognition' },
-    { key: 'markdown', label: 'markdown' }
-  ];
+  const tableViewOptions: Array<{ key: SemanticTableViewMode; label: string }> = [];
 
   const peerEdgeLinks = useMemo(() => {
     const rows: Array<{ own_username: string; peer_username: string; edge_id: string; highlight_line: number | null; visibility: string }> = [];
@@ -3903,8 +3893,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
         onMouseDown={beginPopoverDrag}
         style={{ cursor: 'move' }}
       >
-        <span>メタ認知知識</span>
-        <span className="text-[11px] text-gray-400">{areas[areaMenu.index].title}</span>
+        <span>ドメイン固有メタ認知知識</span>
       </div>
       <div className="px-4 py-3 space-y-3">
         {(() => {
