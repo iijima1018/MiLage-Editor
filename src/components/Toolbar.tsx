@@ -291,8 +291,6 @@ const Toolbar = ({
   onOpenPeerComparison,
   onExportJson,
   onImportJson,
-  isJsonMode,
-  onToggleJsonMode,
   isPeerComparisonMode,
   onTogglePeerComparisonMode,
   isMetaCognitionActivityMode,

@@ -294,6 +294,15 @@ app.post('/api/editor/save', (req, res) => {
         VALUES ('${escapedUserId}', ${lineNumber}, '${content}', ${phase}, datetime('now'), datetime('now'))
       `);
     });
+    const nodesCount = Array.isArray(nodes) ? nodes.length : 0;
+    const edgesCount = Array.isArray(edges) ? edges.length : 0;
+    const edgePositionsCount = Array.isArray(edgePositions) ? edgePositions.length : 0;
+    const edgeMetacognitionCount = Array.isArray(edgeMetacognition) ? edgeMetacognition.length : 0;
+    const markdownLinesCount = persistedMarkdownLines.length;
+    db.run(
+      `INSERT INTO save_logs (user_id, phase, nodes_count, edges_count, edge_positions_count, edge_metacognition_count, markdown_lines_count, created_at)
+       VALUES ('${escapedUserId}', ${payloadPhase}, ${nodesCount}, ${edgesCount}, ${edgePositionsCount}, ${edgeMetacognitionCount}, ${markdownLinesCount}, datetime('now'))`
+    );
     saveDatabase();
     
     console.log(`[Server] Editor state saved for user: ${username}`);
@@ -921,6 +930,19 @@ const startServer = async () => {
         PRIMARY KEY (user_id, line_number, phase)
       )
     `;
+    const saveLogSchema = `
+      CREATE TABLE IF NOT EXISTS save_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        phase INTEGER DEFAULT 0,
+        nodes_count INTEGER DEFAULT 0,
+        edges_count INTEGER DEFAULT 0,
+        edge_positions_count INTEGER DEFAULT 0,
+        edge_metacognition_count INTEGER DEFAULT 0,
+        markdown_lines_count INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now'))
+      )
+    `;
 
     db.run(currentSlideSchema);
     db.run(nodesSchema);
@@ -928,6 +950,7 @@ const startServer = async () => {
     db.run(edgePositionsSchema);
     db.run(edgeMetaSchema);
     db.run(markdownSchema);
+    db.run(saveLogSchema);
 
     migrateUserScopedTable(
       db,

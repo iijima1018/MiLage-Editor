@@ -770,7 +770,6 @@ const UnifiedSemanticEditor = ({
   hoveredSlideContentSelection = null,
   clearHoveredSlideContentSelection,
   userId,
-  isPeerComparisonJsonMode = false,
   isPeerComparisonJsonImportMode = false,
   readOnly = false,
   onNodeLabelChange,
@@ -1832,7 +1831,17 @@ const UnifiedSemanticEditor = ({
     markdown: 'markdown'
   };
   const tableViewLabel = tableViewLabels[tableView] || 'セマンティクス一覧';
-  const tableViewOptions: Array<{ key: SemanticTableViewMode; label: string }> = [];
+  const tableViewOptions: Array<{ key: SemanticTableViewMode; label: string }> = [
+    { key: 'curriculum', label: 'セマンティクス' },
+    { key: 'meta', label: 'メタ認知推察' },
+    { key: 'nodes', label: 'nodes' },
+    { key: 'edges', label: 'edges' },
+    { key: 'edge_positions', label: 'edge_positions' },
+    { key: 'edge_metacognition', label: 'edge_metacognition' },
+    { key: 'peer_edge_links', label: 'peer_edge_links' },
+    { key: 'peer_edge_metacognition', label: 'peer_edge_metacognition' },
+    { key: 'markdown', label: 'markdown' }
+  ];
 
   const peerEdgeLinks = useMemo(() => {
     const rows: Array<{ own_username: string; peer_username: string; edge_id: string; highlight_line: number | null; visibility: string }> = [];
@@ -4593,7 +4602,6 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   const hasRestoredEditorRef = useRef<boolean>(false);
   const hasUserEditedRef = useRef<boolean>(false);
   const lastLoadedTablesRef = useRef<{ nodes: number; edges: number; edgePositions: number; edgeMetacognition: number } | null>(null);
-  const [isPeerComparisonJsonMode, setIsPeerComparisonJsonMode] = useState(false);
   const [isPeerComparisonJsonImportMode, setIsPeerComparisonJsonImportMode] = useState(false);
   
   // slide-content上の選択範囲を保存（semantic rowのドラッグ時に使用）
@@ -4604,7 +4612,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   useEffect(() => {
     let isMounted = true;
     const loadSavedState = async () => {
-      if (!username || isPeerComparisonJsonMode) return;
+      if (!username) return;
       hasUserEditedRef.current = false;
       try {
         const restored = await loadEditorStateApi(username);
@@ -4714,7 +4722,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     return () => {
       isMounted = false;
     };
-  }, [username, isPeerComparisonJsonMode]);
+  }, [username]);
 
   // Initialize / keep slides in sync with markdown. Avoid clobbering while user edits the slide
   // directly because the editable div effect below checks document.activeElement.
@@ -5348,6 +5356,36 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       peerTableEdgeMetacognition || []
     );
   }, [peerTableNodes, peerTableEdges, peerTableEdgePositions, peerTableEdgeMetacognition]);
+  const peerStandaloneNodesForDisplay = useMemo(() => {
+    const base = Array.isArray(peerStandaloneNodes) ? peerStandaloneNodes : [];
+    if (!Array.isArray(peerTableNodes) || peerTableNodes.length === 0) {
+      return base;
+    }
+    const usedNodeIds = new Set<string>();
+    (peerTableEdges || []).forEach((edge) => {
+      if (edge?.source_node_id) usedNodeIds.add(String(edge.source_node_id));
+      if (edge?.target_node_id) usedNodeIds.add(String(edge.target_node_id));
+    });
+    const extras: string[] = [];
+    peerTableNodes.forEach((node) => {
+      const nodeId = String(node?.node_id || '').trim();
+      const label = String(node?.label || '').trim();
+      const display = label || nodeId;
+      if (!display) return;
+      if (nodeId && usedNodeIds.has(nodeId)) return;
+      extras.push(display);
+    });
+    return normalizeStandaloneNodes([...base, ...extras]);
+  }, [peerStandaloneNodes, peerTableNodes, peerTableEdges]);
+  useEffect(() => {
+    if (!isPeerMetaCognitionMode) return;
+    console.warn('[peerStandaloneNodesForDisplay]', {
+      peerStandaloneNodesCount: Array.isArray(peerStandaloneNodes) ? peerStandaloneNodes.length : 0,
+      peerTableNodesCount: Array.isArray(peerTableNodes) ? peerTableNodes.length : 0,
+      peerTableEdgesCount: Array.isArray(peerTableEdges) ? peerTableEdges.length : 0,
+      derivedStandaloneCount: peerStandaloneNodesForDisplay.length
+    });
+  }, [isPeerMetaCognitionMode, peerStandaloneNodes, peerTableNodes, peerTableEdges, peerStandaloneNodesForDisplay]);
 
   const [isPeerInferenceUserModalOpen, setIsPeerInferenceUserModalOpen] = useState(false);
   const peerInferenceUserPendingRef = useRef(false);
@@ -5494,17 +5532,6 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       setIsMetaCognitionActivityMode(isComparisonActivityMode);
     }
   }, [isComparisonActivityMode, isMetaCognitionActivityMode]);
-  useEffect(() => {
-    if (isComparisonActivityMode && isPeerComparisonJsonMode) {
-      setIsComparisonActivityMode(false);
-    }
-  }, [isComparisonActivityMode, isPeerComparisonJsonMode]);
-  useEffect(() => {
-    if (!isPeerComparisonJsonMode && isPeerComparisonJsonImportMode) {
-      setIsPeerComparisonJsonImportMode(false);
-    }
-  }, [isPeerComparisonJsonMode, isPeerComparisonJsonImportMode]);
-
   const isViewingPeerMetaKnowledge = Boolean(
     isPeerMetaKnowledgeDisplayMode &&
     ((isComparisonActivityMode && comparisonActivityUser) ||
@@ -6841,12 +6868,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     applyImportedEditorState(processedPayload);
     if (options?.source === 'json') {
       setIsComparisonActivityMode(true);
-      setIsPeerComparisonJsonMode(true);
       setIsPeerComparisonJsonImportMode(true);
       setComparisonActivityUser(null);
       setIsPeerMetaKnowledgeDisplayMode(false);
     } else {
-      setIsPeerComparisonJsonMode(false);
       setIsPeerComparisonJsonImportMode(false);
     }
   }, [applyImportedEditorState, setIsComparisonActivityMode, setComparisonActivityUser, setIsPeerMetaKnowledgeDisplayMode]);
@@ -7000,6 +7025,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   }, [peerMetaCognitionUser]);
 
   const handlePeerMetaCognitionToggle = useCallback(async (checked: boolean) => {
+    console.warn('[handlePeerMetaCognitionToggle]', { checked });
     setIsPeerMetaCognitionMode(checked);
     if (checked) {
       setIsPeerMetaCognitionModalOpen(true);
@@ -7974,7 +8000,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
 
   const handleManualSave = useCallback(async () => {
     // 「メタ認知的推察活動」モード時は保存しない（refで最新の値を参照）
-    if (isPeerComparisonJsonMode || isPeerMetaCognitionMode || isPeerMetaCognitionModeRef.current || isComparisonActivityModeRef.current) {
+    if (isPeerMetaCognitionMode || isPeerMetaCognitionModeRef.current || isComparisonActivityModeRef.current) {
       console.warn('[handleManualSave] Blocked: comparison/peer mode is on');
       return;
     }
@@ -8037,10 +8063,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     } finally {
       setIsSaving(false);
     }
-  }, [isPeerComparisonJsonMode, isPeerMetaCognitionMode, isSaving, username, markdown, semanticData, currentSlideIndex, normalizedDbPayload, slides, textareaRef, tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition, currentPhase, peerTableNodes]);
+  }, [isPeerMetaCognitionMode, isSaving, username, markdown, semanticData, currentSlideIndex, normalizedDbPayload, slides, textareaRef, tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition, currentPhase, peerTableNodes]);
 
   useEffect(() => {
-    if (!username || isSaving || isPeerComparisonJsonMode) return;
+    if (!username || isSaving) return;
     if (!hasRestoredEditorRef.current) return;
     if (!hasUserEditedRef.current) return;
     // 「メタ認知的推察活動」モード時は通常のデータ（nodes, edges等）を保存しない
@@ -8060,30 +8086,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         window.clearTimeout(autoSaveTimerRef.current);
       }
     };
-  }, [username, markdown, semanticData, normalizedDbPayload, currentSlideIndex, networkNodePositions, standaloneNodes, isSaving, isPeerComparisonJsonMode, isPeerMetaCognitionMode, isComparisonActivityMode, handleManualSave]);
+  }, [username, markdown, semanticData, normalizedDbPayload, currentSlideIndex, networkNodePositions, standaloneNodes, isSaving, isPeerMetaCognitionMode, isComparisonActivityMode, handleManualSave]);
 
 
   const handleExportEditorStateJson = useCallback(() => {
-    if (isPeerComparisonJsonMode) {
-      const baseSemantic = Object.keys(semanticDataFromTables || {}).length > 0
-        ? semanticDataFromTables
-        : semanticData;
-      const jsonTables = buildTablesFromSemanticData(baseSemantic);
-      exportEditorStateJson({
-        editorVersion: 'v1',
-        markdown,
-        slides,
-        semanticData: baseSemantic,
-        currentSlideIndex,
-        networkNodePositions,
-        standaloneNodes,
-        nodes: jsonTables.nodes,
-        edges: jsonTables.edges,
-        edgePositions: jsonTables.edgePositions,
-        edgeMetacognition: jsonTables.edgeMetacognition
-      });
-      return;
-    }
     exportEditorStateJson({
       editorVersion: 'v1',
       markdown,
@@ -8097,7 +8103,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       edgePositions: tableEdgePositions,
       edgeMetacognition: tableEdgeMetacognition
     });
-  }, [isPeerComparisonJsonMode, markdown, slides, semanticData, semanticDataFromTables, currentSlideIndex, networkNodePositions, standaloneNodes, tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition, buildTablesFromSemanticData]);
+  }, [markdown, slides, semanticData, currentSlideIndex, networkNodePositions, standaloneNodes, tableNodes, tableEdges, tableEdgePositions, tableEdgeMetacognition]);
 
   const handleOpenJsonImportDialog = useCallback(() => {
     if (jsonImportInputRef.current) {
@@ -8122,6 +8128,34 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
           throw new Error('Missing editor state payload');
         }
         applyImportedEditorState(payload);
+        if (username) {
+          const importedMarkdown = typeof payload.markdown === 'string' ? payload.markdown : '';
+          const importedSlides = Array.isArray(payload.slides) ? payload.slides : [];
+          const resolvedMarkdown = importedMarkdown && importedMarkdown.length > 0
+            ? importedMarkdown
+            : slidesToMarkdown(importedSlides);
+          const normalizedSemantic = normalizeSemanticData(payload.semanticData);
+          const derivedTables = buildTablesFromSemanticData(normalizedSemantic);
+          const nodes = Array.isArray(payload.nodes) ? payload.nodes : derivedTables.nodes;
+          const edges = Array.isArray(payload.edges) ? payload.edges : derivedTables.edges;
+          const edgePositions = Array.isArray(payload.edgePositions) ? payload.edgePositions : derivedTables.edgePositions;
+          const edgeMetacognition = Array.isArray(payload.edgeMetacognition) ? payload.edgeMetacognition : derivedTables.edgeMetacognition;
+          const markdownLinesPayload = Array.isArray(payload.markdownLines) && payload.markdownLines.length > 0
+            ? payload.markdownLines
+            : buildMarkdownLinesPayload(resolvedMarkdown || '', currentPhase);
+          const currentSlideIndex = Number.isFinite(Number(payload.currentSlideIndex)) ? Number(payload.currentSlideIndex) : 0;
+          void saveEditorStateApi({
+            username,
+            markdown: resolvedMarkdown,
+            semanticData: normalizedSemantic,
+            currentSlideIndex,
+            nodes,
+            edges,
+            edgePositions,
+            edgeMetacognition,
+            markdownLines: markdownLinesPayload
+          });
+        }
       } catch (error) {
         console.error('[MelageEditor] Failed to import editor state JSON', error);
         alert('JSONファイルの読み込みに失敗しました');
@@ -8139,7 +8173,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       }
     };
     reader.readAsText(file, 'utf-8');
-  }, [applyImportedEditorState]);
+  }, [applyImportedEditorState, username, buildTablesFromSemanticData, currentPhase]);
 
   const handleOpenPeerComparisonDialog = useCallback(() => {
     if (peerComparisonInputRef.current) {
@@ -11050,10 +11084,6 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   
 
   const handleSavePeerMetaKnowledge = useCallback(async () => {
-    if (isPeerComparisonJsonMode) {
-      alert('JSONモードではデータベースに保存できません。');
-      return;
-    }
     if (!username) {
       alert('推察したメタ認知知識を保存するにはログインが必要です。');
       return;
@@ -11100,17 +11130,14 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     } finally {
       setIsSavingPeerMetaKnowledge(false);
     }
-  }, [isPeerComparisonJsonMode, username, isComparisonActivityMode, comparisonActivityUser, refreshMetaInferenceRows]);
+  }, [username, isComparisonActivityMode, comparisonActivityUser, refreshMetaInferenceRows]);
 
   const handleUnifiedSave = useCallback(async () => {
-    if (isPeerComparisonJsonMode) {
-      return;
-    }
     await handleManualSave();
     if (isComparisonActivityMode && comparisonActivityUser) {
       await handleSavePeerMetaKnowledge();
     }
-  }, [isPeerComparisonJsonMode, handleManualSave, isComparisonActivityMode, comparisonActivityUser, handleSavePeerMetaKnowledge]);
+  }, [handleManualSave, isComparisonActivityMode, comparisonActivityUser, handleSavePeerMetaKnowledge]);
 
   const handleEndActivity = useCallback(async () => {
     if (currentPhase === 0) {
@@ -11490,8 +11517,6 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         onOpenPeerComparison={handleOpenPeerComparisonDialog}
         onExportJson={handleExportEditorStateJson}
         onImportJson={handleOpenJsonImportDialog}
-        isJsonMode={isPeerComparisonJsonMode}
-        onToggleJsonMode={setIsPeerComparisonJsonMode}
         isPeerComparisonMode={isPeerComparisonMode}
         onTogglePeerComparisonMode={setIsPeerComparisonMode}
         isMetaCognitionActivityMode={isMetaCognitionActivityMode}
@@ -12033,7 +12058,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
                 peerSlides={peerSlides}
                 peerMarkdown={peerMarkdown}
                 peerNetworkNodePositions={peerNetworkNodePositions}
-                peerStandaloneNodes={peerStandaloneNodes}
+                peerStandaloneNodes={peerStandaloneNodesForDisplay}
                 peerMetaCognitionUser={peerMetaCognitionUser}
                 peerTableEdges={peerTableEdges}
                 ownTableEdges={isViewingPeerMetaKnowledge && ownPhase0TableEdges.length > 0 ? ownPhase0TableEdges : tableEdges}
@@ -12054,7 +12079,6 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
                 normalizedDbPayload={normalizedDbPayload}
                 nodeIdByLabel={nodeIdByLabel}
                 userId={userId}
-                isPeerComparisonJsonMode={isPeerComparisonJsonMode}
                 isPeerComparisonJsonImportMode={isPeerComparisonJsonImportMode}
                 onNodeLabelChange={handleNodeLabelChange}
                 onEdgeLabelChange={handleEdgeLabelChange}
