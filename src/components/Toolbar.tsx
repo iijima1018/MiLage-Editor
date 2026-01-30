@@ -477,15 +477,6 @@ const Toolbar = ({
           解除
         </button>
       )}
-      {typeof onEndActivity === 'function' && (
-        <button
-          type="button"
-          className="ml-2 px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-100 whitespace-nowrap"
-          onClick={() => onEndActivity()}
-        >
-          この活動を終了する
-        </button>
-      )}
     </div>
   );
 
