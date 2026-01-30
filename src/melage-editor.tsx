@@ -12045,7 +12045,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
                 setMetaCognitionContextMenu={setMetaCognitionContextMenu}
                 setMetaCognitionLinkArea={setMetaCognitionLinkArea}
                 clearSavedSelection={clearSavedSelection}
-                showTable={isSemanticTableVisible}
+                showTable={false}
                 tableView={semanticTableView}
                 onTableViewToggle={handleSemanticTableViewToggle}
                 onNodePositionsChange={handleNodePositionsChange}
