@@ -1956,7 +1956,7 @@ const UnifiedSemanticEditor = ({
     return rows;
   }, [metaInferenceRows, metaInferenceMetaByTriple, metaInferenceNotesByTriple, isPeerInferenceResultDisplayMode]);
 
-  const tableViewButtons = typeof onTableViewToggle === 'function' ? (
+  const tableViewButtons = isTableVisible && typeof onTableViewToggle === 'function' ? (
     <div className="flex flex-wrap gap-2">
       {tableViewOptions.map(({ key, label }) => {
         const isActiveView = tableView === key;
@@ -2006,19 +2006,13 @@ const UnifiedSemanticEditor = ({
       className="h-full flex flex-col"
       onContextMenu={(e) => e.preventDefault()}
     >
-      {isTableVisible ? (
+      {isTableVisible && (
         <div className="flex flex-wrap items-center gap-2 mb-4">
           <h3 className="text-lg font-semibold mr-auto">{tableViewLabel}</h3>
           <div className="flex items-center gap-2">
             {tableViewButtons}
           </div>
         </div>
-      ) : (
-        tableViewButtons && (
-          <div className="flex justify-end mb-4">
-            {tableViewButtons}
-          </div>
-        )
       )}
 
       {isTableVisible && tableView === 'curriculum' && (
