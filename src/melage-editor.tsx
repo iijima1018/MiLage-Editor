@@ -3952,7 +3952,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                 <div className="space-y-1">
                   <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
                     <span className="text-blue-600 text-sm font-bold">②</span>
-                    <span>何を考えることで①を達成することにつながるか</span>
+                    <span>どのように考えれば①を読み取れるか</span>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     {/* 左：自分（緑） */}
@@ -4053,7 +4053,7 @@ const MetaCognitionPanel = ({ highlightedIndices, onAreaClick, onAreaContextMenu
                 <div className="space-y-1">
                   <div className="text-xs font-semibold text-gray-600 flex items-center gap-2">
                     <span className="text-blue-600 text-sm font-bold">②</span>
-                    <span>何を考えることで①を達成することにつながるか</span>
+                    <span>どのように考えれば①を読み取れるか</span>
                   </div>
                   <textarea
                     value={notes.means}
@@ -12377,7 +12377,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
             </div>
             <div className="flex bg-white p-2 rounded">
               <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">②</span>
-              <span>（手段）：何を考えることで①を達成することにつながるか</span>
+              <span>（手段）：どのように考えれば①を読み取れるか</span>
             </div>
             <div className="flex bg-white p-2 rounded">
               <span className="font-semibold flex-shrink-0 mr-2 text-blue-600">③</span>
