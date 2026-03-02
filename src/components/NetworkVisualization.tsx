@@ -1211,7 +1211,17 @@ export default function NetworkVisualization({
 
       void 0 && console.debug('[NetworkVisualization] rebuilt nodes=', nodes.length, 'edges=', edges.length);
 
-      nodesDS.update(nodes);
+      // 既存ノードのx/yを除外してupdateすることで、ドラッグ後の位置がリセットされるフリッカーを防止
+      // vis-networkが既に正しい位置を保持しているため、既存ノードにはx/yを渡さない
+      const existingNodeIds = new Set(nodesDS.getIds());
+      const nodesForUpdate = nodes.map((n: any) => {
+        if (existingNodeIds.has(n.id)) {
+          const { x, y, ...rest } = n;
+          return rest;
+        }
+        return n;
+      });
+      nodesDS.update(nodesForUpdate);
       const currentNodes = nodesDS.get();
       const desiredNodeIds = new Set(nodes.map((n: any) => n.id));
       const nodesToRemove = currentNodes
