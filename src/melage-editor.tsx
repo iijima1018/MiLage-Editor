@@ -5123,7 +5123,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       if (edgeId == null) return;
       hasUserEditedRef.current = true;
       setTableEdges((prev) => prev.map((edge) => (
-        edge?.edge_id === edgeId ? { ...edge, label: newLabel } : edge
+        String(edge?.edge_id ?? '') === String(edgeId) ? { ...edge, label: newLabel } : edge
       )));
     } catch (e) {
       console.error('[MelageEditor] handleEdgeLabelChange error:', e);

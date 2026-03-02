@@ -840,13 +840,14 @@ export default function NetworkVisualization({
   ) => {
     const targetType = override && NODE_COLORS[override] ? override : getBaseNodeColor(source.id).metaColorType;
     const palette = NODE_COLORS[targetType];
-    // 優先順位: 1) nodePositionsByLabel (props) - モード切替時に正しい位置を適用するため最優先
-    //          2) fallbackPositionsById - 同一モード内でのドラッグ位置を保持
-    //          3) fallbackPositionsByLabel
-    const fallbackPosition = (nodePositionsByLabel && nodePositionsByLabel[source.label])
-      || (nodePositionsByLabel && nodePositionsByLabel[source.id])
-      || fallbackPositionsById?.get(source.id)
-      || fallbackPositionsByLabel?.get(source.label);
+    // 優先順位: 1) fallbackPositionsById - 現在ネットワーク上の最新位置（ドラッグ直後）
+    //          2) fallbackPositionsByLabel - 既存ノードの表示位置維持
+    //          3) nodePositionsByLabel (props) - モード切替時などの復元位置
+    // これにより、親のstate反映が遅れる瞬間でも「古い保存位置」への一時巻き戻りを防ぐ
+    const fallbackPosition = fallbackPositionsById?.get(source.id)
+      || fallbackPositionsByLabel?.get(source.label)
+      || (nodePositionsByLabel && nodePositionsByLabel[source.label])
+      || (nodePositionsByLabel && nodePositionsByLabel[source.id]);
     const hasPosition = fallbackPosition && typeof fallbackPosition.x === 'number' && typeof fallbackPosition.y === 'number';
     return {
       node: {
@@ -1173,11 +1174,11 @@ export default function NetworkVisualization({
             ? semanticNodeColorOverrides.current[orphanId]
             : 'default';
           const palette = NODE_COLORS[overrideType];
-          // 孤立ノードの位置を取得（nodePositionsByLabelを優先）
-          const orphanPosition = (nodePositionsByLabel && nodePositionsByLabel[resolvedLabel])
-            || (nodePositionsByLabel && nodePositionsByLabel[orphanId])
-            || fallbackPositionsById.get(orphanId)
-            || fallbackPositionsByLabel.get(resolvedLabel);
+          // 孤立ノードは現在ネットワーク上の位置を優先し、保存位置はフォールバックで使う
+          const orphanPosition = fallbackPositionsById.get(orphanId)
+            || fallbackPositionsByLabel.get(resolvedLabel)
+            || (nodePositionsByLabel && nodePositionsByLabel[resolvedLabel])
+            || (nodePositionsByLabel && nodePositionsByLabel[orphanId]);
           const orphanNode: any = {
             id: orphanId,
             label: resolvedLabel,
@@ -3522,6 +3523,10 @@ export default function NetworkVisualization({
               onChange={(e) => setEditingNodeValue(e.target.value)}
               onBlur={() => { commitNodeEdit(); }}
               onKeyDown={(e) => {
+                const native = e.nativeEvent as any;
+                if (native?.isComposing || native?.keyCode === 229) {
+                  return;
+                }
                 if (e.key === 'Enter') { e.preventDefault(); commitNodeEdit(); }
                 if (e.key === 'Escape') { e.preventDefault(); cancelNodeEdit(); }
               }}
@@ -3542,6 +3547,10 @@ export default function NetworkVisualization({
               onChange={(e) => setEditingEdgeValue(e.target.value)}
               onBlur={() => { commitEdgeEdit(); }}
               onKeyDown={(e) => {
+                const native = e.nativeEvent as any;
+                if (native?.isComposing || native?.keyCode === 229) {
+                  return;
+                }
                 if (e.key === 'Enter') { e.preventDefault(); commitEdgeEdit(); }
                 if (e.key === 'Escape') { e.preventDefault(); cancelEdgeEdit(); }
               }}
