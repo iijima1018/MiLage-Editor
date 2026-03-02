@@ -572,6 +572,8 @@ app.post('/api/peer-triples/save', (req, res) => {
       }
       const edgeId = escapeSql(record.tripleId);
       const startLine = toInteger(record.startLine, 0);
+      const endLine = toInteger(record.endLine, 0);
+      const selectedLines = escapeSql(record.selectedLines || '');
 
       db.run(
         `DELETE FROM peer_edge_links
@@ -579,13 +581,15 @@ app.post('/api/peer-triples/save', (req, res) => {
            AND edge_id = '${edgeId}'`
       );
 
-      if (startLine > 0) {
+      // selectedLinesがある場合、または startLine > 0 の場合は保存
+      if (selectedLines || startLine > 0) {
         db.run(
           `INSERT OR REPLACE INTO peer_edge_links (
             own_user_id,
             edge_id,
             highlight_line,
             visibility,
+            selected_lines,
             created_at,
             updated_at
           ) VALUES (
@@ -593,6 +597,7 @@ app.post('/api/peer-triples/save', (req, res) => {
             '${edgeId}',
             ${startLine},
             '${escapeSql(record.visibility || '')}',
+            '${selectedLines}',
             datetime('now'),
             datetime('now')
           )`
@@ -662,11 +667,11 @@ app.get('/api/peer-triples/list', (req, res) => {
       .filter((edgeId) => edgeId)
       .map((edgeId) => `'${escapeSql(edgeId)}'`);
     const linkQuery = edgeIdFilter.length > 0
-      ? `SELECT edge_id, highlight_line, visibility, created_at, updated_at
+      ? `SELECT edge_id, highlight_line, visibility, selected_lines, created_at, updated_at
          FROM peer_edge_links
          WHERE own_user_id = '${escapedOwnUserId}' AND edge_id IN (${edgeIdFilter.join(',')})
          ORDER BY updated_at DESC`
-      : `SELECT edge_id, highlight_line, visibility, created_at, updated_at
+      : `SELECT edge_id, highlight_line, visibility, selected_lines, created_at, updated_at
          FROM peer_edge_links
          WHERE own_user_id = '${escapedOwnUserId}'
          ORDER BY updated_at DESC`;
@@ -679,6 +684,7 @@ app.get('/api/peer-triples/list', (req, res) => {
       const key = String(edgeId);
       const line = toInteger(row[1], 0);
       const visibility = row[2] || '';
+      const selectedLines = row[3] || '';
       const existing = linkMap.get(key);
       if (!existing) {
         linkMap.set(key, {
@@ -686,18 +692,23 @@ app.get('/api/peer-triples/list', (req, res) => {
           peerUsername,
           startLine: line,
           endLine: line,
+          selectedLines,
           visibility,
-          createdAt: row[3],
-          updatedAt: row[4]
+          createdAt: row[4],
+          updatedAt: row[5]
         });
         return;
       }
       existing.startLine = Math.min(existing.startLine, line);
       existing.endLine = Math.max(existing.endLine, line);
+      // 新しいselectedLinesがある場合は上書き（最新の値を使用）
+      if (selectedLines) {
+        existing.selectedLines = selectedLines;
+      }
       if (visibility) {
         existing.visibility = visibility;
       }
-      existing.updatedAt = row[4] || existing.updatedAt;
+      existing.updatedAt = row[5] || existing.updatedAt;
     });
 
     const metaMap = new Map();
@@ -729,6 +740,7 @@ app.get('/api/peer-triples/list', (req, res) => {
         slideIndex: 0,
         startLine: link?.startLine ?? 0,
         endLine: link?.endLine ?? 0,
+        selectedLines: link?.selectedLines || '', // 個別の選択行（カンマ区切り）
         subject: '',
         subjectPosition: 0,
         predicate: '',
@@ -1350,6 +1362,8 @@ const startServer = async () => {
 
     ensureColumnExists(db, 'peer_triple_records', 'meta_cognition', 'TEXT');
     ensureColumnExists(db, 'peer_triple_records', 'is_inference', 'INTEGER DEFAULT 1');
+    ensureColumnExists(db, 'peer_triple_records', 'selected_lines', 'TEXT');
+    ensureColumnExists(db, 'peer_edge_links', 'selected_lines', 'TEXT');
     ensureColumnExists(db, 'nodes', 'phase', 'INTEGER DEFAULT 0');
     ensureColumnExists(db, 'nodes', 'user_id', "TEXT DEFAULT ''");
     ensureColumnExists(db, 'edges', 'phase', 'INTEGER DEFAULT 0');

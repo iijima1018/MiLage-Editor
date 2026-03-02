@@ -323,6 +323,7 @@ export default function NetworkVisualization({
   const [isLoading, setIsLoading] = useState(true);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editingNodeValue, setEditingNodeValue] = useState<string>('');
+  const [editingNodeOriginalLabel, setEditingNodeOriginalLabel] = useState<string>(''); // 元のラベルを保持
   const [editingNodeStyle, setEditingNodeStyle] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const [editingEdgeId, setEditingEdgeId] = useState<any>(null);
   const [editingEdgeValue, setEditingEdgeValue] = useState<string>('');
@@ -356,6 +357,7 @@ export default function NetworkVisualization({
   // 状態更新関数への参照を保持
   const setEditingNodeIdRef = useRef(setEditingNodeId);
   const setEditingNodeValueRef = useRef(setEditingNodeValue);
+  const setEditingNodeOriginalLabelRef = useRef(setEditingNodeOriginalLabel);
   const setEditingNodeStyleRef = useRef(setEditingNodeStyle);
   const setEditingEdgeIdRef = useRef(setEditingEdgeId);
   const setEditingEdgeValueRef = useRef(setEditingEdgeValue);
@@ -838,11 +840,13 @@ export default function NetworkVisualization({
   ) => {
     const targetType = override && NODE_COLORS[override] ? override : getBaseNodeColor(source.id).metaColorType;
     const palette = NODE_COLORS[targetType];
-    // 優先順位: 1) fallbackPositionsById, 2) fallbackPositionsByLabel, 3) nodePositionsByLabel (props)
-    const fallbackPosition = fallbackPositionsById?.get(source.id)
-      || fallbackPositionsByLabel?.get(source.label)
-      || (nodePositionsByLabel && nodePositionsByLabel[source.label])
-      || (nodePositionsByLabel && nodePositionsByLabel[source.id]);
+    // 優先順位: 1) nodePositionsByLabel (props) - モード切替時に正しい位置を適用するため最優先
+    //          2) fallbackPositionsById - 同一モード内でのドラッグ位置を保持
+    //          3) fallbackPositionsByLabel
+    const fallbackPosition = (nodePositionsByLabel && nodePositionsByLabel[source.label])
+      || (nodePositionsByLabel && nodePositionsByLabel[source.id])
+      || fallbackPositionsById?.get(source.id)
+      || fallbackPositionsByLabel?.get(source.label);
     const hasPosition = fallbackPosition && typeof fallbackPosition.x === 'number' && typeof fallbackPosition.y === 'number';
     return {
       node: {
@@ -966,7 +970,9 @@ export default function NetworkVisualization({
           const peerVisibility = typeof row.visibility === 'string' ? row.visibility : '';
           const baseVisibility = normalizeVisibility(peerVisibility);
           const isInferenceContext = isPeerMetaCognitionMode || (isComparisonActivityMode && isMetaCognitionActivityMode);
-          let effectiveVisibility = isInferenceContext ? '' : baseVisibility;
+          // 「メタ認知的推察活動」モードでは、まず他者のvisibilityをベースとして使用する
+          // その後、推論結果（inferredVisibility）があればそれで上書きする
+          let effectiveVisibility = isPeerMetaCognitionMode ? baseVisibility : (isInferenceContext ? '' : baseVisibility);
           let inferredVisibility = '';
           if (effectiveInferenceAttributesByTriple instanceof Map) {
             const overrides = effectiveInferenceAttributesByTriple.get(tripleId);
@@ -974,13 +980,14 @@ export default function NetworkVisualization({
               inferredVisibility = normalizeVisibility(overrides.visibility);
             }
           }
-        if (shouldApplyInferenceVisibility && inferredVisibility) {
-          effectiveVisibility = inferredVisibility;
-        }
+          // 推論結果がある場合は上書き
+          if (shouldApplyInferenceVisibility && inferredVisibility) {
+            effectiveVisibility = inferredVisibility;
+          }
           const adjustedBaseVisibility = (isPeerMetaCognitionMode && !isViewingPeerMetaKnowledge)
             ? ''
             : baseVisibility;
-          if (!isInferenceContext) {
+          if (!isInferenceContext && !isPeerMetaCognitionMode) {
             effectiveVisibility = adjustedBaseVisibility;
           }
           
@@ -1166,11 +1173,11 @@ export default function NetworkVisualization({
             ? semanticNodeColorOverrides.current[orphanId]
             : 'default';
           const palette = NODE_COLORS[overrideType];
-          // 孤立ノードの位置を取得
-          const orphanPosition = fallbackPositionsById.get(orphanId)
-            || fallbackPositionsByLabel.get(resolvedLabel)
-            || (nodePositionsByLabel && nodePositionsByLabel[resolvedLabel])
-            || (nodePositionsByLabel && nodePositionsByLabel[orphanId]);
+          // 孤立ノードの位置を取得（nodePositionsByLabelを優先）
+          const orphanPosition = (nodePositionsByLabel && nodePositionsByLabel[resolvedLabel])
+            || (nodePositionsByLabel && nodePositionsByLabel[orphanId])
+            || fallbackPositionsById.get(orphanId)
+            || fallbackPositionsByLabel.get(resolvedLabel);
           const orphanNode: any = {
             id: orphanId,
             label: resolvedLabel,
@@ -1280,6 +1287,7 @@ export default function NetworkVisualization({
     setTempValueRef.current = setTempValue;
     setEditingNodeIdRef.current = setEditingNodeId;
     setEditingNodeValueRef.current = setEditingNodeValue;
+    setEditingNodeOriginalLabelRef.current = setEditingNodeOriginalLabel;
     setEditingNodeStyleRef.current = setEditingNodeStyle;
     setEditingEdgeIdRef.current = setEditingEdgeId;
     setEditingEdgeValueRef.current = setEditingEdgeValue;
@@ -1807,6 +1815,7 @@ export default function NetworkVisualization({
 
               setEditingNodeIdRef.current(nodeId);
               setEditingNodeValueRef.current(label);
+              setEditingNodeOriginalLabelRef.current(label); // 元のラベルを保存
               // adjust so input is centered-ish
               setEditingNodeStyleRef.current({ left: left - 60, top: top - 12 });
               return;
@@ -2110,7 +2119,11 @@ export default function NetworkVisualization({
           
           // 右クリックされたノードを左クリック同様に選択＋ハイライト状態を同期
           if (clickedNodeId && network) {
-            try { network.unselectAll(); } catch (e) {}
+            // 前の選択状態を確実に解除
+            try { 
+              network.unselectAll(); 
+              network.setSelection({ nodes: [], edges: [] });
+            } catch (e) {}
             try { network.selectNodes([clickedNodeId]); } catch (e) {}
             if (nodesDS && !isAddingEdgeRef.current) {
               const allNodes = nodesDS.get();
@@ -2139,7 +2152,12 @@ export default function NetworkVisualization({
             }
           }
           if (!clickedNodeId && edgeContextInfo && network) {
-            try { network.unselectAll(); } catch (e) {}
+            // 前のエッジの選択状態を確実に解除してから新しいエッジを選択
+            try { 
+              network.unselectAll(); 
+              // 選択状態を確実にクリアするため、setSelectionも使用
+              network.setSelection({ nodes: [], edges: [] });
+            } catch (e) {}
             try { network.selectEdges([edgeContextInfo.edgeId]); } catch (e) {}
           }
           
@@ -2481,9 +2499,11 @@ export default function NetworkVisualization({
     if (isComparisonActivityMode) {
       setEditingNodeId(null);
       setEditingNodeValue('');
+      setEditingNodeOriginalLabel('');
       return;
     }
     const newLabel = (editingNodeValue || '').trim();
+    const oldLabel = editingNodeOriginalLabel; // 元のラベルを使用
     const oldId = editingNodeId;
     try {
       // update node label in-place for immediate feedback
@@ -2496,15 +2516,17 @@ export default function NetworkVisualization({
         }
       }
       // notify parent to update semantic data (this will cause a full rebuild)
+      // oldLabel（元のラベル）とnewLabel（新しいラベル）を渡す
       if (typeof onNodeLabelChange === 'function') {
-        onNodeLabelChange(oldId, newLabel);
+        onNodeLabelChange(oldLabel || oldId, newLabel);
       }
     } catch (e) {
       console.error('[NetworkVisualization] commitNodeEdit error:', e);
     }
     setEditingNodeId(null);
     setEditingNodeValue('');
-  }, [editingNodeId, editingNodeValue, onNodeLabelChange]);
+    setEditingNodeOriginalLabel('');
+  }, [editingNodeId, editingNodeValue, editingNodeOriginalLabel, onNodeLabelChange]);
 
   const commitEdgeEdit = useCallback(() => {
     if (editingEdgeId == null) return;
@@ -2792,6 +2814,7 @@ export default function NetworkVisualization({
   const cancelNodeEdit = useCallback(() => {
     setEditingNodeId(null);
     setEditingNodeValue('');
+    setEditingNodeOriginalLabel('');
   }, []);
 
   const handleDeleteNode = useCallback(() => {

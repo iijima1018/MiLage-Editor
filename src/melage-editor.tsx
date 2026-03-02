@@ -2608,7 +2608,7 @@ const UnifiedSemanticEditor = ({
           peerInferenceMetaByTriple={incomingPeerInferenceMetaByTriple}
           onPersistMetaInferenceMetacognition={onPersistMetaInferenceMetacognition}
           userId={userId}
-          nodePositionsByLabel={nodePositions}
+          nodePositionsByLabel={isPeerMetaCognitionMode ? effectiveNodePositions : nodePositions}
           forceNeutralEdges={isPeerComparisonJsonImportMode}
           allowEdgeLinkingInReadOnly={isPeerComparisonJsonImportMode}
           ownTableEdges={ownTableEdges}
@@ -5342,6 +5342,26 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     });
     return map;
   }, [tableNodes, networkNodePositions]);
+  // 他者のノード位置をテーブルから取得
+  const peerNodePositionsFromTables = useMemo(() => {
+    const map: Record<string, { x: number; y: number }> = {};
+    if (peerNetworkNodePositions && typeof peerNetworkNodePositions === 'object') {
+      Object.entries(peerNetworkNodePositions).forEach(([label, pos]) => {
+        if (!label) return;
+        if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
+          map[label] = { x: pos.x, y: pos.y };
+        }
+      });
+    }
+    (peerTableNodes || []).forEach((node) => {
+      const label = String(node?.label || '').trim();
+      if (!label) return;
+      if (typeof node.x === 'number' && typeof node.y === 'number') {
+        map[label] = { x: node.x, y: node.y };
+      }
+    });
+    return map;
+  }, [peerTableNodes, peerNetworkNodePositions]);
   const peerSemanticDataFromTables = useMemo(() => {
     return buildSemanticDataFromNormalizedTables(
       peerTableNodes || [],
@@ -5911,6 +5931,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         slideIndex: typeof record.slideIndex === 'number' ? record.slideIndex : undefined,
         startLine: typeof record.startLine === 'number' ? record.startLine : undefined,
         endLine: typeof record.endLine === 'number' ? record.endLine : undefined,
+        selectedLines: record.selectedLines || '', // 個別の選択行（カンマ区切り）
         subject: record.subject || '',
         subjectPosition: typeof record.subjectPosition === 'number' ? record.subjectPosition : undefined,
         predicate: record.predicate || '',
@@ -10573,14 +10594,44 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     // 2) テキストブロック(li, h1-3, p)のハイライト
     const el = (rawTarget.closest && (rawTarget.closest('li,h1,h2,h3,p') as HTMLElement)) || null;
     
-    // DEBUG: ホバー時のブロック検出ログ
-    try {
-    } catch {}
+    // slide-content内のブロック要素のみを対象とする
+    const wrapper = slideEditableRef.current as HTMLElement | null;
+    const slideContentContainer = wrapper?.querySelector('.slide-content') as HTMLElement | null;
     
-    // CRITICAL FIX: Only highlight if the rawTarget itself is the block element or a direct child
-    // This prevents highlighting block[0] when hovering over slide-content container margins/padding
-    if (!el || (el !== rawTarget && !el.contains(rawTarget))) {
-      // ブロック要素がない、またはマウスが実際にブロック内にない場合はハイライトしない
+    // CRITICAL FIX: Only highlight if:
+    // 1) el exists
+    // 2) el is inside .slide-content (not outside)
+    // 3) rawTarget is actually inside or equal to el (not in margins/padding around el)
+    // Check that el is a descendant of slide-content to avoid highlighting elements outside
+    if (!el || !slideContentContainer || !slideContentContainer.contains(el)) {
+      // ブロック要素がない、またはslide-contentの外にある場合はハイライトしない
+      if (lastHoveredEl.current) {
+        try {
+          if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
+              !lastHoveredEl.current.hasAttribute('data-semantic-highlight') &&
+              !lastHoveredEl.current.hasAttribute('data-inference-highlight')) {
+            lastHoveredEl.current.style.backgroundColor = '';
+          }
+          (lastHoveredEl.current.style as any).outline = '';
+          lastHoveredEl.current.style.boxShadow = '';
+        } catch (e) {}
+        lastHoveredEl.current = null;
+      }
+      setHighlightedLines([]);
+      setHoveredSlideContentSelection(null);
+      return;
+    }
+    
+    // マウス位置が実際にブロック要素の境界内にあるか確認
+    // （パディングや余白ではなく、実際のコンテンツ領域をホバーしているか）
+    const elRect = el.getBoundingClientRect();
+    const mouseX = event.clientX;
+    const mouseY = event.clientY;
+    const isInsideRect = mouseX >= elRect.left && mouseX <= elRect.right && 
+                         mouseY >= elRect.top && mouseY <= elRect.bottom;
+    
+    if (!isInsideRect) {
+      // マウスがブロック要素の外にある（closestは見つけたが、実際にはホバーしていない）
       if (lastHoveredEl.current) {
         try {
           if (!lastHoveredEl.current.hasAttribute('data-saved-selection') && 
@@ -10612,13 +10663,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       } catch (e) {}
     }
 
-    // Find block index for debugging
-    const wrapper = slideEditableRef.current as HTMLElement | null;
+    // Find block index (wrapper and slideContentContainer are already defined above)
     let blockIdx = -1;
-    if (wrapper) {
-      const slideContent = wrapper.querySelector('.slide-content') as HTMLElement | null;
-      const searchRoot = slideContent || wrapper;
-      const blocks = Array.from(searchRoot.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
+    if (slideContentContainer) {
+      const blocks = Array.from(slideContentContainer.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6')) as HTMLElement[];
       blockIdx = blocks.indexOf(el);
     }
 
@@ -10649,6 +10697,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
         slideIndex: currentSlideIndex,
         lineIndices: [globalLineIdx]
       });
+      // ホバー時はセマンティックハイライトをクリアして、ホバーしている行のみを表示
+      setSemanticHighlightedLines([]);
+      setInferenceHighlightedLines([]);
+      setHighlightedSemanticRows([]);
       return;
     }
     setHighlightedLines([]);
@@ -12051,7 +12103,7 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
                 peerSemanticData={(Object.keys(peerSemanticDataFromTables || {}).length > 0) ? peerSemanticDataFromTables : peerSemanticData}
                 peerSlides={peerSlides}
                 peerMarkdown={peerMarkdown}
-                peerNetworkNodePositions={peerNetworkNodePositions}
+                peerNetworkNodePositions={peerNodePositionsFromTables}
                 peerStandaloneNodes={peerStandaloneNodesForDisplay}
                 peerMetaCognitionUser={peerMetaCognitionUser}
                 peerTableEdges={peerTableEdges}
