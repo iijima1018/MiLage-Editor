@@ -2986,7 +2986,7 @@ export default function NetworkVisualization({
     }
 
     if (allowInferencePersistence && typeof onPersistMetaInferenceVisibility === 'function') {
-      onPersistMetaInferenceVisibility(mode, {
+      const persistResult = onPersistMetaInferenceVisibility(mode, {
         slideIndex,
         rowIndex,
         lineRanges,
@@ -2995,6 +2995,21 @@ export default function NetworkVisualization({
           ? edgeContextMenu.lineSelectionSlideIndex
           : undefined
       });
+      Promise.resolve(persistResult)
+        .then((ok) => {
+          if (ok === false) {
+            console.warn('[NetworkVisualization] onPersistMetaInferenceVisibility returned false', {
+              mode,
+              slideIndex,
+              rowIndex,
+              tripleId: edgeContextMenu.tripleId || null,
+              lineRangesCount: Array.isArray(lineRanges) ? lineRanges.length : 0
+            });
+          }
+        })
+        .catch((error) => {
+          console.warn('[NetworkVisualization] onPersistMetaInferenceVisibility rejected', error);
+        });
       if (lineRanges.length > 0) {
         clearSlideContentSelectionState();
       }
