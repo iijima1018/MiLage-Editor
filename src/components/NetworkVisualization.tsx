@@ -887,6 +887,8 @@ export default function NetworkVisualization({
       const fallbackPositionsByLabel = new Map<string, { x: number; y: number }>();
       const fallbackPositionsById = new Map<string, { x: number; y: number }>();
       const fallbackLabelsById = new Map<string, string>();
+      const preferredLabelById = new Map<string, string>();
+      const warnedNodeIdFallbacks = new Set<string>();
       try {
         const existingNodes = nodesDS.get();
         // vis-network から現在のノード位置を取得（ドラッグ後の位置を含む）
@@ -915,6 +917,59 @@ export default function NetworkVisualization({
         // ignore fallback lookup errors
       }
 
+      const registerPreferredNodeLabel = (nodeId: string, labelRaw: string) => {
+        const id = String(nodeId || '').trim();
+        const label = String(labelRaw || '').trim();
+        if (!id || !label || label === id) return;
+        const existing = preferredLabelById.get(id);
+        if (!existing || existing === id) {
+          preferredLabelById.set(id, label);
+        }
+      };
+
+      fallbackLabelsById.forEach((label, nodeId) => {
+        registerPreferredNodeLabel(nodeId, label);
+      });
+
+      Object.entries((effectiveSemanticData as any) || {}).forEach(([, slideData]: any) => {
+        (Array.isArray(slideData) ? slideData : []).forEach((row: any) => {
+          if (!row) return;
+          const subjectId = resolveSubjectId(row);
+          const objectId = resolveObjectId(row);
+          registerPreferredNodeLabel(subjectId, resolveSubjectLabel(row));
+          registerPreferredNodeLabel(objectId, resolveObjectLabel(row));
+        });
+      });
+
+      const resolveDisplayNodeLabel = (nodeId: string, labelRaw?: string) => {
+        const id = String(nodeId || '').trim();
+        const directLabel = String(labelRaw || '').trim();
+        if (directLabel && directLabel !== id) {
+          return directLabel;
+        }
+        const preferred = preferredLabelById.get(id);
+        if (preferred) {
+          return preferred;
+        }
+        const fallbackLabel = fallbackLabelsById.get(id);
+        if (fallbackLabel && fallbackLabel.trim()) {
+          return fallbackLabel.trim();
+        }
+        if (directLabel) {
+          return directLabel;
+        }
+        if ((isPeerMetaCognitionMode || isComparisonActivityMode) && id && !warnedNodeIdFallbacks.has(id)) {
+          warnedNodeIdFallbacks.add(id);
+          console.warn('[NetworkVisualization] Node label fallback to nodeId', {
+            nodeId: id,
+            isPeerMetaCognitionMode,
+            isComparisonActivityMode,
+            currentSlideIndex
+          });
+        }
+        return id;
+      };
+
       const selectedNodeIds = new Set<string>();
       try {
         if (typeof selectedSemanticRow === 'number' && selectedSemanticRow !== null) {
@@ -940,7 +995,20 @@ export default function NetworkVisualization({
       }
 
       const ensureNodeExists = (nodeId: string, label: string) => {
-        if (!nodeId || nodeMap.has(nodeId)) return;
+        if (!nodeId) return;
+        if (nodeMap.has(nodeId)) {
+          const existingNode = nodeMap.get(nodeId);
+          const nextLabel = String(label || '').trim();
+          if (
+            existingNode &&
+            nextLabel &&
+            nextLabel !== nodeId &&
+            String(existingNode.label || '').trim() === nodeId
+          ) {
+            existingNode.label = nextLabel;
+          }
+          return;
+        }
         const override = semanticNodeColorOverrides.current[nodeId];
         const { node, type } = buildNodeFromData({ id: nodeId, label }, override, fallbackPositionsByLabel, fallbackPositionsById);
         if (!override) {
@@ -959,8 +1027,8 @@ export default function NetworkVisualization({
           if (!row) return;
           const subjectId = resolveSubjectId(row);
           const objectId = resolveObjectId(row);
-          const subjectLabel = resolveSubjectLabel(row) || subjectId;
-          const objectLabel = resolveObjectLabel(row) || objectId;
+          const subjectLabel = resolveDisplayNodeLabel(subjectId, resolveSubjectLabel(row));
+          const objectLabel = resolveDisplayNodeLabel(objectId, resolveObjectLabel(row));
           if (!subjectId || !objectId) return;
           const predicateLabel = row.predicate || '';
 
@@ -1212,7 +1280,17 @@ export default function NetworkVisualization({
 
       void 0 && console.debug('[NetworkVisualization] rebuilt nodes=', nodes.length, 'edges=', edges.length);
 
-      nodesDS.update(nodes);
+      // 既存ノードのx/yを除外してupdateすることで、ドラッグ後の位置がリセットされるフリッカーを防止
+      // vis-networkが既に正しい位置を保持しているため、既存ノードにはx/yを渡さない
+      const existingNodeIds = new Set(nodesDS.getIds());
+      const nodesForUpdate = nodes.map((n: any) => {
+        if (existingNodeIds.has(n.id)) {
+          const { x, y, ...rest } = n;
+          return rest;
+        }
+        return n;
+      });
+      nodesDS.update(nodesForUpdate);
       const currentNodes = nodesDS.get();
       const desiredNodeIds = new Set(nodes.map((n: any) => n.id));
       const nodesToRemove = currentNodes
@@ -2977,7 +3055,7 @@ export default function NetworkVisualization({
     }
 
     if (allowInferencePersistence && typeof onPersistMetaInferenceVisibility === 'function') {
-      onPersistMetaInferenceVisibility(mode, {
+      const persistResult = onPersistMetaInferenceVisibility(mode, {
         slideIndex,
         rowIndex,
         lineRanges,
@@ -2986,6 +3064,21 @@ export default function NetworkVisualization({
           ? edgeContextMenu.lineSelectionSlideIndex
           : undefined
       });
+      Promise.resolve(persistResult)
+        .then((ok) => {
+          if (ok === false) {
+            console.warn('[NetworkVisualization] onPersistMetaInferenceVisibility returned false', {
+              mode,
+              slideIndex,
+              rowIndex,
+              tripleId: edgeContextMenu.tripleId || null,
+              lineRangesCount: Array.isArray(lineRanges) ? lineRanges.length : 0
+            });
+          }
+        })
+        .catch((error) => {
+          console.warn('[NetworkVisualization] onPersistMetaInferenceVisibility rejected', error);
+        });
       if (lineRanges.length > 0) {
         clearSlideContentSelectionState();
       }

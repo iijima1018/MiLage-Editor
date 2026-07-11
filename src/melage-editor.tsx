@@ -4937,8 +4937,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       rows.forEach((row: any) => {
         const subject = (row?.subject || '').trim();
         const object = (row?.object || '').trim();
-        if (subject) labels.add(subject);
-        if (object) labels.add(object);
+        const subjectId = String(row?.subjectId || '').trim();
+        const objectId = String(row?.objectId || '').trim();
+        if (subject && subject !== subjectId) labels.add(subject);
+        if (object && object !== objectId) labels.add(object);
       });
     });
     (standaloneNodes || []).forEach((label) => {
@@ -4993,14 +4995,57 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     const edgeMetacognition: Array<{ edge_id: string; meta_text: string; meta1: string; meta2: string; meta3: string }> = [];
     const edgePositionSeen = new Set<string>();
 
-    const addNode = (label?: string | null) => {
-      const key = (label || '').trim();
-      if (!key) return;
-      if (nodesMap.has(key)) return;
-      const pos = networkNodePositions && typeof networkNodePositions === 'object' ? (networkNodePositions as any)[key] : null;
-      nodesMap.set(key, {
-        node_id: nodeIdByLabel[key] || key,
-        label: key,
+    const labelByNodeId = new Map<string, string>();
+    Object.entries(nodeIdByLabel || {}).forEach(([label, nodeId]) => {
+      const normalizedLabel = String(label || '').trim();
+      const normalizedId = String(nodeId || '').trim();
+      if (!normalizedLabel || !normalizedId) return;
+      if (!labelByNodeId.has(normalizedId)) {
+        labelByNodeId.set(normalizedId, normalizedLabel);
+      }
+    });
+    (tableNodes || []).forEach((node: any) => {
+      const nodeId = String(node?.node_id || '').trim();
+      const label = String(node?.label || '').trim();
+      if (!nodeId || !label) return;
+      if (!labelByNodeId.has(nodeId)) {
+        labelByNodeId.set(nodeId, label);
+      }
+    });
+
+    const resolveNode = (labelRaw?: string | null, idRaw?: string | null) => {
+      const rawLabel = String(labelRaw || '').trim();
+      const rawId = String(idRaw || '').trim();
+      const resolvedId = rawId || (rawLabel ? (nodeIdByLabel[rawLabel] || rawLabel) : '');
+      const mappedLabel = resolvedId ? labelByNodeId.get(resolvedId) || '' : '';
+      const resolvedLabel = (rawLabel && rawLabel !== resolvedId)
+        ? rawLabel
+        : (mappedLabel || rawLabel || resolvedId);
+      return { id: resolvedId, label: resolvedLabel };
+    };
+
+    const addNode = (nodeId?: string | null, label?: string | null) => {
+      const id = String(nodeId || '').trim();
+      const resolvedLabel = String(label || '').trim();
+      if (!id) return;
+      const pos = networkNodePositions && typeof networkNodePositions === 'object'
+        ? ((networkNodePositions as any)[resolvedLabel] || (networkNodePositions as any)[id] || null)
+        : null;
+      const existing = nodesMap.get(id);
+      if (existing) {
+        const existingLabel = String(existing.label || '').trim();
+        if ((existingLabel === id || !existingLabel) && resolvedLabel && resolvedLabel !== id) {
+          existing.label = resolvedLabel;
+        }
+        if (typeof pos?.x === 'number' && typeof pos?.y === 'number') {
+          existing.x = pos.x;
+          existing.y = pos.y;
+        }
+        return;
+      }
+      nodesMap.set(id, {
+        node_id: id,
+        label: resolvedLabel || id,
         x: pos && typeof pos.x === 'number' ? pos.x : undefined,
         y: pos && typeof pos.y === 'number' ? pos.y : undefined
       });
@@ -5011,15 +5056,15 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       if (!Array.isArray(rows)) return;
       rows.forEach((row: any, rowIndex: number) => {
         const edge_id = getRowTripleId(row, Number.isNaN(slideIndex) ? 0 : slideIndex, rowIndex);
-        const subject = (row?.subject || '').trim();
-        const object = (row?.object || '').trim();
-        addNode(subject);
-        addNode(object);
+        const subjectNode = resolveNode(row?.subject, row?.subjectId);
+        const objectNode = resolveNode(row?.object, row?.objectId);
+        addNode(subjectNode.id, subjectNode.label);
+        addNode(objectNode.id, objectNode.label);
         edges.push({
           edge_id,
           label: row?.predicate || '',
-          source_node_id: nodeIdByLabel[subject] || subject,
-          target_node_id: nodeIdByLabel[object] || object,
+          source_node_id: subjectNode.id,
+          target_node_id: objectNode.id,
           visibility: row?.visibility || ''
         });
         const ranges = getRowHighlightRanges(row);
@@ -5044,7 +5089,10 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       });
     });
 
-    (standaloneNodes || []).forEach((label) => addNode(label));
+    (standaloneNodes || []).forEach((label) => {
+      const resolved = resolveNode(label, undefined);
+      addNode(resolved.id, resolved.label);
+    });
 
     return {
       nodes: Array.from(nodesMap.values()),
@@ -6146,13 +6194,29 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
       lineSelectionSlideIndex?: number | null;
     }
   ) => {
-    const targetPeerUser = isComparisonActivityMode
-      ? comparisonActivityUser
-      : (isPeerMetaCognitionMode ? peerMetaCognitionUser : null);
+    const targetPeerUser = (() => {
+      if (isPeerMetaCognitionMode && peerMetaCognitionUser) {
+        return peerMetaCognitionUser;
+      }
+      if (isComparisonActivityMode && comparisonActivityUser) {
+        return comparisonActivityUser;
+      }
+      return null;
+    })();
+    const localPeerUser = targetPeerUser || peerMetaCognitionUser || comparisonActivityUser || '';
     if (!targetPeerUser) {
-      return false;
+      console.warn('[persistMetaInferenceVisibility] skip: no target peer user', {
+        isPeerMetaCognitionMode,
+        peerMetaCognitionUser,
+        isComparisonActivityMode,
+        comparisonActivityUser
+      });
     }
     if (!isMetaCognitionActivityMode && !isPeerMetaCognitionMode) {
+      console.warn('[persistMetaInferenceVisibility] skip: activity mode disabled', {
+        isMetaCognitionActivityMode,
+        isPeerMetaCognitionMode
+      });
       return false;
     }
     if (!username) {
@@ -6221,6 +6285,78 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
     const startLine = selectedLinesArray.length > 0 ? Math.min(...selectedLinesArray) : 0;
     const endLine = selectedLinesArray.length > 0 ? Math.max(...selectedLinesArray) : 0;
 
+    setPendingMetaInferenceAttributes((prev) => {
+        const next = new Map(prev);
+        next.set(tripleId, {
+          visibility: mode,
+          slideIndex: selectionSlideIndex,
+          startLine,
+          endLine,
+          selectedLines
+        });
+        // refも即座に更新（次の呼び出しで最新の値を参照できるように）
+        pendingMetaInferenceAttributesRef.current = next;
+        return next;
+      });
+    setMetaInferenceRows((prevRows) => {
+        let found = false;
+        const updated = prevRows.map((row) => {
+          if (row.tripleId !== tripleId) {
+            return row;
+          }
+          found = true;
+          return {
+            ...row,
+            slideIndex: selectionSlideIndex,
+            startLine,
+            endLine,
+            selectedLines,
+            subject: String(targetRow?.subject ?? targetRow?.subject_text ?? row.subject ?? ''),
+            subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? row.subjectPosition ?? 0) || 0,
+            predicate: String(targetRow?.predicate ?? targetRow?.relation ?? row.predicate ?? ''),
+            object: String(targetRow?.object ?? targetRow?.object_text ?? row.object ?? ''),
+            objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? row.objectPosition ?? 0) || 0,
+            visibility: mode,
+            metaCognition1: inferenceNote.goal || row.metaCognition1 || '',
+            metaCognition2: inferenceNote.means || row.metaCognition2 || '',
+            metaCognition3: inferenceNote.reason || row.metaCognition3 || ''
+          } as PeerTripleRecord;
+        });
+        let result: PeerTripleRecord[];
+        if (found) {
+          result = updated;
+        } else {
+          const newRecord: PeerTripleRecord = {
+            ownUsername: username,
+            peerUsername: localPeerUser,
+            tripleId,
+            slideIndex: selectionSlideIndex,
+            startLine,
+            endLine,
+            selectedLines,
+            subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
+            subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
+            predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
+            object: String(targetRow?.object ?? targetRow?.object_text ?? ''),
+            objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? 0) || 0,
+            visibility: mode,
+            metaCognition: metaInferenceMetaByTriple.get(tripleId) || '',
+            metaCognition1: inferenceNote.goal || '',
+            metaCognition2: inferenceNote.means || '',
+            metaCognition3: inferenceNote.reason || '',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+          result = [...prevRows, newRecord];
+        }
+        // refも即座に更新（次の呼び出しで最新の値を参照できるように）
+        metaInferenceRowsRef.current = result;
+        return result;
+      });
+    if (!targetPeerUser) {
+      return true;
+    }
+
     try {
       await savePeerTripleRecord({
         ownUsername: username,
@@ -6262,74 +6398,6 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
           metaCognition3: inferenceNote.reason || ''
         }]
       });
-      setPendingMetaInferenceAttributes((prev) => {
-        const next = new Map(prev);
-        next.set(tripleId, {
-          visibility: mode,
-          slideIndex: selectionSlideIndex,
-          startLine,
-          endLine,
-          selectedLines
-        });
-        // refも即座に更新（次の呼び出しで最新の値を参照できるように）
-        pendingMetaInferenceAttributesRef.current = next;
-        return next;
-      });
-      setMetaInferenceRows((prevRows) => {
-        let found = false;
-        const updated = prevRows.map((row) => {
-          if (row.tripleId !== tripleId) {
-            return row;
-          }
-          found = true;
-          return {
-            ...row,
-            slideIndex: selectionSlideIndex,
-            startLine,
-            endLine,
-            selectedLines,
-            subject: String(targetRow?.subject ?? targetRow?.subject_text ?? row.subject ?? ''),
-            subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? row.subjectPosition ?? 0) || 0,
-            predicate: String(targetRow?.predicate ?? targetRow?.relation ?? row.predicate ?? ''),
-            object: String(targetRow?.object ?? targetRow?.object_text ?? row.object ?? ''),
-            objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? row.objectPosition ?? 0) || 0,
-            visibility: mode,
-            metaCognition1: inferenceNote.goal || row.metaCognition1 || '',
-            metaCognition2: inferenceNote.means || row.metaCognition2 || '',
-            metaCognition3: inferenceNote.reason || row.metaCognition3 || ''
-          } as PeerTripleRecord;
-        });
-        let result: PeerTripleRecord[];
-        if (found) {
-          result = updated;
-        } else {
-          const newRecord: PeerTripleRecord = {
-            ownUsername: username,
-            peerUsername: targetPeerUser,
-            tripleId,
-            slideIndex: selectionSlideIndex,
-            startLine,
-            endLine,
-            selectedLines,
-            subject: String(targetRow?.subject ?? targetRow?.subject_text ?? ''),
-            subjectPosition: Number(targetRow?.subjectPosition ?? targetRow?.subject_position ?? 0) || 0,
-            predicate: String(targetRow?.predicate ?? targetRow?.relation ?? ''),
-            object: String(targetRow?.object ?? targetRow?.object_text ?? ''),
-            objectPosition: Number(targetRow?.objectPosition ?? targetRow?.object_position ?? 0) || 0,
-            visibility: mode,
-            metaCognition: metaInferenceMetaByTriple.get(tripleId) || '',
-            metaCognition1: inferenceNote.goal || '',
-            metaCognition2: inferenceNote.means || '',
-            metaCognition3: inferenceNote.reason || '',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          };
-          result = [...prevRows, newRecord];
-        }
-        // refも即座に更新（次の呼び出しで最新の値を参照できるように）
-        metaInferenceRowsRef.current = result;
-        return result;
-      });
       if (!isPeerMetaCognitionMode) {
         refreshMetaInferenceRows(username, targetPeerUser);
       }
@@ -6356,13 +6424,29 @@ function MelageEditor({ username = 'default_user', userId = null }: MelageEditor
   const persistMetaInferenceMetacognition = useCallback(async (
     context: { slideIndex: number; rowIndex: number; areaIndex: number; tripleId?: string | null }
   ) => {
-    const targetPeerUser = isComparisonActivityMode
-      ? comparisonActivityUser
-      : (isPeerMetaCognitionMode ? peerMetaCognitionUser : null);
+    const targetPeerUser = (() => {
+      if (isPeerMetaCognitionMode && peerMetaCognitionUser) {
+        return peerMetaCognitionUser;
+      }
+      if (isComparisonActivityMode && comparisonActivityUser) {
+        return comparisonActivityUser;
+      }
+      return null;
+    })();
     if (!targetPeerUser) {
+      console.warn('[persistMetaInferenceMetacognition] skip: no target peer user', {
+        isPeerMetaCognitionMode,
+        peerMetaCognitionUser,
+        isComparisonActivityMode,
+        comparisonActivityUser
+      });
       return false;
     }
     if (!isMetaCognitionActivityMode && !isPeerMetaCognitionMode) {
+      console.warn('[persistMetaInferenceMetacognition] skip: activity mode disabled', {
+        isMetaCognitionActivityMode,
+        isPeerMetaCognitionMode
+      });
       return false;
     }
     if (context.areaIndex == null || context.areaIndex < 0) {
